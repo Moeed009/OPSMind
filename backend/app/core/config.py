@@ -21,7 +21,6 @@ class Settings(BaseSettings):
     supabase_url: str = ""
     supabase_anon_key: str = ""
     supabase_service_role_key: str = ""
-    supabase_cv_bucket: str = "hr-cvs"
     supabase_knowledge_bucket: str = "knowledge-docs"
     supabase_jwt_secret: str = ""
     supabase_jwt_audience: str = "authenticated"
