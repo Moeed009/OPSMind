@@ -72,6 +72,8 @@ export default defineConfig({
       '/tenants': { target: BACKEND_URL, changeOrigin: false },
       '/tenant': { target: BACKEND_URL, changeOrigin: false },
       '/departments': spaProxy,
+      '/department-workflows': { target: BACKEND_URL, changeOrigin: false },
+      '/ai': { target: BACKEND_URL, changeOrigin: false },
       '/members': spaProxy,
       '/invitations': { target: BACKEND_URL, changeOrigin: false },
       '/connections': { target: BACKEND_URL, changeOrigin: false },

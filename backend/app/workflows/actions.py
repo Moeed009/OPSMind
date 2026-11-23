@@ -218,7 +218,30 @@ class ActionDispatcher:
             or config.get("message")
             or "OpsMind automated event alert."
         )
-        data = _post_slack_message(_slack_token(conn), channel, str(message_text))
+        token = _slack_token(conn)
+        if token.startswith("composio_"):
+            from app.services import composio_service
+
+            if not composio_service.is_composio_configured():
+                raise ActionError("Slack Composio connection requires COMPOSIO_API_KEY.")
+            scoped_uid = (
+                f"{tenant_id}:dept:{department_id}" if department_id else str(tenant_id)
+            )
+            comp_res = composio_service.execute_tool(
+                user_id=scoped_uid,
+                tool_slug="SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL",
+                arguments={
+                    "channel": str(channel).lstrip("#"),
+                    "text": str(message_text),
+                },
+            )
+            return conn.id, f"composio_slack_{uuid.uuid4().hex[:12]}", {
+                "ok": True,
+                "channel": channel,
+                "message_preview": str(message_text)[:120],
+                "composio": comp_res,
+            }
+        data = _post_slack_message(token, channel, str(message_text))
         return conn.id, str(data.get("ts") or ""), {
             "ok": True,
             "channel": data.get("channel", channel),
