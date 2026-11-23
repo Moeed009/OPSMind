@@ -16,20 +16,21 @@ type Json = Record<string, unknown> | unknown[];
 
 export interface ApiOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
-  body?: Json;
+  body?: Json | FormData;
   tenantId?: string;
 }
 
 function send(path: string, { method = 'GET', body, tenantId }: ApiOptions): Promise<Response> {
   const headers = new Headers({ Accept: 'application/json' });
-  if (body !== undefined) headers.set('Content-Type', 'application/json');
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
+  if (body !== undefined && !isFormData) headers.set('Content-Type', 'application/json');
   const tenant = tenantId ?? getTenantId();
   if (tenant) headers.set('X-Tenant-ID', tenant);
   return fetch(`${BASE}${path}`, {
     method,
     headers,
     credentials: 'include',
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? undefined : isFormData ? body : JSON.stringify(body),
   });
 }
 

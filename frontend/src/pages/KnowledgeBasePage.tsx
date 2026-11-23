@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BookOpen, CheckCircle2, FileText, Plus, Trash2 } from 'lucide-react';
+import { BookOpen, CheckCircle2, Cloud, FileText, Plus, Trash2, Upload } from 'lucide-react';
 import {
   createKnowledgeDocument,
   deleteKnowledgeDocument,
   fetchKnowledgeDocuments,
+  uploadKnowledgeDocumentFile,
   type KnowledgeDocument,
 } from '../lib/knowledgeApi';
 import { getErrorMessage } from '../lib/api';
@@ -35,6 +36,8 @@ export default function KnowledgeBasePage() {
   const canEdit =
     active?.role === 'owner' || active?.role === 'admin' || active?.role === 'builder';
 
+  const [inputMode, setInputMode] = useState<'file' | 'text'>('file');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [sourceUrl, setSourceUrl] = useState('');
@@ -58,19 +61,40 @@ export default function KnowledgeBasePage() {
     enabled: Boolean(active?.id),
   });
 
+  const resetForm = () => {
+    setTitle('');
+    setContent('');
+    setSourceUrl('');
+    setSelectedFile(null);
+    setFormOpen(false);
+    setFormError(null);
+  };
+
   const createMut = useMutation({
     mutationFn: createKnowledgeDocument,
     onSuccess: () => {
-      setTitle('');
-      setContent('');
-      setSourceUrl('');
-      setFormOpen(false);
-      setFormError(null);
+      resetForm();
       void queryClient.invalidateQueries({ queryKey: ['knowledge', active?.id] });
       toast({
         variant: 'success',
         title: 'Document indexed',
-        description: 'Knowledge chunks are ready for workflow Retrieve nodes.',
+        description: 'Saved to Supabase Storage and indexed for workflow Retrieve nodes.',
+      });
+    },
+    onError: (err: unknown) => {
+      setFormError(getErrorMessage(err));
+    },
+  });
+
+  const uploadMut = useMutation({
+    mutationFn: uploadKnowledgeDocumentFile,
+    onSuccess: () => {
+      resetForm();
+      void queryClient.invalidateQueries({ queryKey: ['knowledge', active?.id] });
+      toast({
+        variant: 'success',
+        title: 'File uploaded & indexed',
+        description: 'Document saved to Supabase Storage (knowledge-docs) and chunks embedded.',
       });
     },
     onError: (err: unknown) => {
@@ -99,6 +123,26 @@ export default function KnowledgeBasePage() {
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (scope === 'department_private' && !departmentId) {
+      setFormError('Please select a department for Department Private scope.');
+      return;
+    }
+
+    if (inputMode === 'file') {
+      if (!selectedFile) {
+        setFormError('Please choose a document file (.pdf, .docx, .txt, or .md) to upload.');
+        return;
+      }
+      uploadMut.mutate({
+        file: selectedFile,
+        title: title.trim() || undefined,
+        source_url: sourceUrl.trim() || undefined,
+        scope,
+        department_id: scope === 'department_private' && departmentId ? departmentId : null,
+      });
+      return;
+    }
+
     if (!title.trim() || content.trim().length < 10) {
       setFormError('Please provide a title and at least 10 characters of content.');
       return;
@@ -178,6 +222,12 @@ export default function KnowledgeBasePage() {
                       </h3>
                     </div>
                     <div className="flex items-center gap-1.5">
+                      {doc.storage_path && (
+                        <Badge variant="neutral">
+                          <Cloud className="h-3 w-3" />
+                          Stored
+                        </Badge>
+                      )}
                       <Badge variant={doc.scope === 'department_private' ? 'warning' : 'neutral'}>
                         {doc.scope === 'department_private' ? 'Dept Private' : 'Company Shared'}
                       </Badge>
@@ -217,14 +267,78 @@ export default function KnowledgeBasePage() {
       <Dialog
         open={formOpen}
         onOpenChange={setFormOpen}
-        title="Index New SOP / Knowledge Document"
-        description="Content is chunked and embedded for RAG retrieval inside workflows."
+        title="Upload or Index Knowledge Document"
+        description="Files are stored in Supabase Storage (knowledge-docs), chunked, and embedded for RAG retrieval."
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           {formError && <Alert kind="error">{formError}</Alert>}
+          <div className="grid grid-cols-2 gap-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-muted)] p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setInputMode('file');
+                setFormError(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-xs font-medium transition ${
+                inputMode === 'file'
+                  ? 'bg-[var(--surface)] text-[var(--text)] shadow-[var(--shadow-xs)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+              }`}
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Upload File (.pdf, .docx, .txt, .md)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setInputMode('text');
+                setFormError(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-xs font-medium transition ${
+                inputMode === 'text'
+                  ? 'bg-[var(--surface)] text-[var(--text)] shadow-[var(--shadow-xs)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+              }`}
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Paste Text / SOP
+            </button>
+          </div>
+
+          {inputMode === 'file' && (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="kb-file-upload"
+                className="block text-xs font-medium text-[var(--text-muted)]"
+              >
+                Document File (.pdf, .docx, .txt, .md — max 10 MB)
+              </label>
+              <input
+                id="kb-file-upload"
+                type="file"
+                accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown"
+                onChange={(e) => {
+                  const file = e.target.files?.[0] ?? null;
+                  setSelectedFile(file);
+                  if (file && !title.trim()) {
+                    const defaultName = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ');
+                    setTitle(defaultName);
+                  }
+                }}
+                className="block w-full rounded-[var(--radius-md)] border border-dashed border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-xs text-[var(--text)] file:mr-3 file:rounded-[var(--radius-sm)] file:border-0 file:bg-[var(--primary)]/10 file:px-3 file:py-1 file:text-xs file:font-medium file:text-[var(--primary)] hover:border-[var(--primary)]"
+              />
+              {selectedFile && (
+                <p className="text-xs text-[var(--text-subtle)]">
+                  Selected: <span className="font-medium text-[var(--text)]">{selectedFile.name}</span> (
+                  {(selectedFile.size / 1024).toFixed(1)} KB)
+                </p>
+              )}
+            </div>
+          )}
+
           <Input
-            label="Document Title"
-            required
+            label={inputMode === 'file' ? 'Document Title (auto-filled from filename)' : 'Document Title'}
+            required={inputMode === 'text'}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="e.g., Billing Refund & Escalation Policy"
@@ -259,29 +373,35 @@ export default function KnowledgeBasePage() {
               ))}
             </Select>
           )}
-          <div className="space-y-1.5">
-            <label
-              htmlFor="kb-sop-content"
-              className="block text-xs font-medium text-[var(--text-muted)]"
-            >
-              SOP Content / Guidelines
-            </label>
-            <textarea
-              id="kb-sop-content"
-              rows={5}
-              required
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
-              placeholder="Paste standard operating procedures, SLA rules, or refund policies here..."
-              className="block w-full rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--text-subtle)] shadow-[var(--shadow-xs)] focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none"
-            />
-          </div>
+          {inputMode === 'text' && (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="kb-sop-content"
+                className="block text-xs font-medium text-[var(--text-muted)]"
+              >
+                SOP Content / Guidelines
+              </label>
+              <textarea
+                id="kb-sop-content"
+                rows={5}
+                required
+                value={content}
+                onChange={(e) => setContent(e.target.value)}
+                placeholder="Paste standard operating procedures, SLA rules, or refund policies here..."
+                className="block w-full rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--text-subtle)] shadow-[var(--shadow-xs)] focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none"
+              />
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="ghost" size="sm" onClick={() => setFormOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" size="sm" loading={createMut.isPending}>
-              Save &amp; Index Chunks
+            <Button
+              type="submit"
+              size="sm"
+              loading={createMut.isPending || uploadMut.isPending}
+            >
+              {inputMode === 'file' ? 'Upload & Index Document' : 'Save & Index Chunks'}
             </Button>
           </div>
         </form>

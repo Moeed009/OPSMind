@@ -664,3 +664,82 @@ def test_hermetic_network_guard_blocks_real_outbound_http() -> None:
     """Verify the transport-level network guard in `conftest.py` immediately raises on real outbound HTTP."""
     with httpx.Client() as client, pytest.raises(RuntimeError, match="HERMETIC NETWORK GUARD"):
         client.get("https://generativelanguage.googleapis.com/v1beta/models")
+
+
+def test_knowledge_file_upload_saves_to_supabase_knowledge_docs_bucket_and_indexes_chunks(
+    app_role_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `POST /knowledge/upload` extracts text (.docx / .txt), uploads the raw file to
+    Supabase Storage bucket `knowledge-docs`, saves `storage_path`, indexes chunks, and deletes from Storage."""
+    import asyncio
+    import io
+
+    from docx import Document as DocxDocument
+    from fastapi import UploadFile
+
+    from app.api.v1.knowledge import delete_knowledge_document, upload_knowledge_document_file
+    from app.core.config import get_settings
+    from app.services.supabase_storage import set_default_storage_http_client
+
+    user, tenant, support, _finance, _ops = _seed_tenant_and_depts(app_role_db)
+    tc = TenantContext(user=user, tenant_id=tenant.id, role=Role.OWNER, db=app_role_db)
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "supabase_url", "https://example.supabase.co")
+    monkeypatch.setattr(settings, "supabase_service_role_key", "test-service-role-key")
+    monkeypatch.setattr(settings, "supabase_knowledge_bucket", "knowledge-docs")
+
+    storage_requests: list[tuple[str, str]] = []
+
+    def storage_handler(request: httpx.Request) -> httpx.Response:
+        storage_requests.append((request.method, str(request.url)))
+        return httpx.Response(200, json={"Key": str(request.url.path)})
+
+    mock_storage_client = httpx.Client(transport=httpx.MockTransport(storage_handler))
+    set_default_storage_http_client(mock_storage_client)
+    try:
+        # Build an in-memory .docx file
+        buf = io.BytesIO()
+        doc_obj = DocxDocument()
+        doc_obj.add_paragraph("Enterprise SLA escalation rule: critical P1 incidents require response within 15 minutes.")
+        doc_obj.save(buf)
+        docx_bytes = buf.getvalue()
+
+        upload_file = UploadFile(filename="enterprise_sla_policy.docx", file=io.BytesIO(docx_bytes))
+        created = asyncio.run(
+            upload_knowledge_document_file(
+                tc=tc,
+                file=upload_file,
+                title=None,
+                scope="department_private",
+                department_id=str(support.id),
+                source_url="https://internal.acme.com/sla",
+            )
+        )
+        assert created.title == "enterprise sla policy"
+        assert created.storage_path is not None
+        assert f"{tenant.id}/{support.id}/" in created.storage_path
+        assert created.storage_path.endswith("enterprise_sla_policy.docx")
+        assert created.chunk_count == 1
+        assert len(storage_requests) == 1
+        assert storage_requests[0][0] == "POST"
+        assert "/storage/v1/object/knowledge-docs/" in storage_requests[0][1]
+
+        # Retrieve the uploaded DOCX content via FTS
+        hits = search_knowledge_chunks(
+            app_role_db,
+            tenant_id=tenant.id,
+            department_id=support.id,
+            query="critical P1 incidents 15 minutes",
+        )
+        assert len(hits) == 1
+        assert hits[0].title == "enterprise sla policy"
+
+        # Delete the document and confirm Storage DELETE was issued to knowledge-docs bucket
+        delete_knowledge_document(created.id, tc=tc)
+        assert len(storage_requests) == 2
+        assert storage_requests[1][0] == "DELETE"
+        assert "/storage/v1/object/knowledge-docs/" in storage_requests[1][1]
+    finally:
+        set_default_storage_http_client(None)

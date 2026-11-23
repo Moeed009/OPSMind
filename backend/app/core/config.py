@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     supabase_anon_key: str = ""
     supabase_service_role_key: str = ""
     supabase_cv_bucket: str = "hr-cvs"
+    supabase_knowledge_bucket: str = "knowledge-docs"
     supabase_jwt_secret: str = ""
     supabase_jwt_audience: str = "authenticated"
     supabase_password_reset_redirect_url: str = "https://localhost:5173/reset-password"
