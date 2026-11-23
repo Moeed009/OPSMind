@@ -63,7 +63,11 @@ import {
 import { useActiveTenant } from '../lib/hooks';
 import { useMembers } from '../lib/membersApi';
 import type { DepartmentRole } from '../lib/types';
-import { useCreateDeptWorkflow, useResumeDeptWorkflow } from '../lib/deptWorkflowsApi';
+import {
+  useCreateDeptWorkflow,
+  useDeleteDeptWorkflow,
+  useResumeDeptWorkflow,
+} from '../lib/deptWorkflowsApi';
 
 export default function DepartmentDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -89,7 +93,9 @@ export default function DepartmentDetailPage() {
   const revokeConn = useRevoke();
   const deleteConn = useDeleteConnection();
   const createWorkflow = useCreateDeptWorkflow(departmentId);
+  const deleteWorkflow = useDeleteDeptWorkflow(departmentId);
   const resumeWorkflow = useResumeDeptWorkflow(departmentId);
+  const [deleteWfTarget, setDeleteWfTarget] = useState<{ id: string; name: string } | null>(null);
 
   const [activeTab, setActiveTab] = useState('overview');
   const [assignModalOpen, setAssignModalOpen] = useState(false);
@@ -516,6 +522,16 @@ export default function DepartmentDetailPage() {
                           >
                             Open Builder
                           </Button>
+                          {isDeptAdmin && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              aria-label={`Delete ${wf.name}`}
+                              onClick={() => setDeleteWfTarget({ id: wf.id, name: wf.name })}
+                            >
+                              <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
+                            </Button>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -551,7 +567,7 @@ export default function DepartmentDetailPage() {
                           </div>
                           <Badge
                             variant={
-                              r.status === 'completed'
+                              r.status === 'completed' || r.status === 'succeeded'
                                 ? 'success'
                                 : r.status === 'failed'
                                   ? 'danger'
@@ -1052,6 +1068,37 @@ export default function DepartmentDetailPage() {
         confirmLabel="Disconnect & Pause Workflows"
         loading={revokeConn.isPending}
         onConfirm={handleConfirmDisconnect}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteWfTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteWfTarget(null);
+        }}
+        title="Delete workflow?"
+        description={
+          deleteWfTarget
+            ? `Remove "${deleteWfTarget.name}" from ${dept.name}?`
+            : ''
+        }
+        confirmLabel="Delete Workflow"
+        variant="danger"
+        loading={deleteWorkflow.isPending}
+        onConfirm={async () => {
+          if (!deleteWfTarget) return;
+          try {
+            await deleteWorkflow.mutateAsync(deleteWfTarget.id);
+            toast({ title: `Deleted "${deleteWfTarget.name}"`, variant: 'success' });
+            setDeleteWfTarget(null);
+            void refetch();
+          } catch (err) {
+            toast({
+              title: 'Could not delete workflow',
+              description: getErrorMessage(err),
+              variant: 'danger',
+            });
+          }
+        }}
       />
     </div>
   );

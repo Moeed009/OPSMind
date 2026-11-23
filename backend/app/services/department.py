@@ -24,6 +24,7 @@ from app.db.enums import (
     WorkflowVersionStatus,
 )
 from app.db.models import (
+    AIRun,
     AuditLog,
     Connection,
     Department,
@@ -1156,6 +1157,29 @@ def get_department_dashboard(
         )
     ).one()
 
+    airun_agg = db.execute(
+        select(
+            func.count(AIRun.id).label("cnt"),
+            func.coalesce(func.sum(AIRun.input_tokens), 0).label("p_tok"),
+            func.coalesce(func.sum(AIRun.output_tokens), 0).label("c_tok"),
+            func.coalesce(func.sum(AIRun.input_tokens + AIRun.output_tokens), 0).label("t_tok"),
+        ).where(
+            AIRun.tenant_id == tenant_id,
+            AIRun.department_id == department_id,
+            AIRun.created_at >= month_start,
+        )
+    ).one()
+
+    total_reqs = int(usage_agg.cnt or 0) + int(airun_agg.cnt or 0)
+    total_p_tok = int(usage_agg.p_tok or 0) + int(airun_agg.p_tok or 0)
+    total_c_tok = int(usage_agg.c_tok or 0) + int(airun_agg.c_tok or 0)
+    total_t_tok = int(usage_agg.t_tok or 0) + int(airun_agg.t_tok or 0)
+    # Free-tier Groq/Gemini estimate (~$0.15 / 1M tokens) when UsageRecord cost is 0
+    airun_est_cost = (Decimal(total_t_tok - int(usage_agg.t_tok or 0)) * Decimal("0.00000015")).quantize(
+        Decimal("0.000001")
+    )
+    total_cost = Decimal(str(usage_agg.cost or 0)) + airun_est_cost
+
     tenant = db.scalar(select(Tenant).where(Tenant.id == tenant_id))
     company_cap = tenant.monthly_ai_cost_cap_usd if tenant and tenant.monthly_ai_cost_cap_usd is not None else Decimal("5.0000")
 
@@ -1171,11 +1195,11 @@ def get_department_dashboard(
         succeeded_runs=succeeded_runs,
         failed_runs=failed_runs,
         waiting_review_runs=waiting_runs,
-        ai_requests_count=int(usage_agg.cnt or 0),
-        ai_prompt_tokens=int(usage_agg.p_tok or 0),
-        ai_completion_tokens=int(usage_agg.c_tok or 0),
-        ai_total_tokens=int(usage_agg.t_tok or 0),
-        ai_cost_usd=Decimal(str(usage_agg.cost or 0)),
+        ai_requests_count=total_reqs,
+        ai_prompt_tokens=total_p_tok,
+        ai_completion_tokens=total_c_tok,
+        ai_total_tokens=total_t_tok,
+        ai_cost_usd=total_cost,
         department_monthly_cap_usd=dept.monthly_ai_cost_cap_usd,
         company_monthly_cap_usd=company_cap,
     )

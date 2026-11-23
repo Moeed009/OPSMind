@@ -137,6 +137,22 @@ export function useCreateDeptWorkflow(deptId: string) {
   });
 }
 
+export function useDeleteDeptWorkflow(deptId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (workflowId: string) =>
+      api<void>(`/departments/${deptId}/workflows/${workflowId}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['dept-workflows', deptId] });
+      void qc.invalidateQueries({ queryKey: ['all-dept-workflows'] });
+      void qc.invalidateQueries({ queryKey: ['department-dashboard'] });
+      void qc.invalidateQueries({ queryKey: ['departments'] });
+    },
+  });
+}
+
 export function useResumeDeptWorkflow(deptId: string) {
   const qc = useQueryClient();
   return useMutation({
@@ -171,6 +187,9 @@ export function useDeptWorkflowLifecycle(deptId: string, wfId: string) {
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ['dept-workflow', deptId, wfId] });
     void qc.invalidateQueries({ queryKey: ['dept-workflows', deptId] });
+    void qc.invalidateQueries({ queryKey: ['all-dept-workflows'] });
+    void qc.invalidateQueries({ queryKey: ['department-dashboard'] });
+    void qc.invalidateQueries({ queryKey: ['departments'] });
   };
 
   const submitReview = useMutation({
@@ -218,6 +237,7 @@ export function useDeptWorkflowLifecycle(deptId: string, wfId: string) {
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['dept-workflow-runs', deptId, wfId] });
+      void qc.invalidateQueries({ queryKey: ['department-dashboard'] });
     },
   });
 
@@ -267,6 +287,9 @@ export function useUseDeptWorkflowTemplate(deptId: string) {
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['dept-workflows', deptId] });
+      void qc.invalidateQueries({ queryKey: ['all-dept-workflows'] });
+      void qc.invalidateQueries({ queryKey: ['department-dashboard'] });
+      void qc.invalidateQueries({ queryKey: ['departments'] });
     },
   });
 }
@@ -355,6 +378,7 @@ export function useReplayDeptRun(deptId: string, wfId: string) {
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['dept-workflow-runs', deptId, wfId] });
+      void qc.invalidateQueries({ queryKey: ['department-dashboard'] });
     },
   });
 }
