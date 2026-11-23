@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai.exceptions import AIError
-from app.ai.redaction import redact_preview
+from app.ai.redaction import redact_payload, redact_preview
 from app.ai.services.dept_ai_service import AiContext, DepartmentAiService
 from app.db.enums import (
     ConnectionStatus,
@@ -58,6 +58,15 @@ def _redact_dict(data: Any) -> dict[str, Any]:
     if isinstance(data, dict):
         return {str(k): redact_preview(v, max_chars=250) for k, v in list(data.items())[:20]}
     return {"preview": redact_preview(data, max_chars=250)}
+
+
+def _build_approval_payload(context: dict[str, Any]) -> dict[str, Any]:
+    """Build a structured, PII-redacted approval payload preserving dict/list types for clean UI rendering."""
+    redacted = redact_payload(context)
+    if not isinstance(redacted, dict):
+        return {"preview": redact_preview(context, max_chars=500)}
+    # Keep legacy top-level keys (with clean nested dicts instead of double-encoded strings)
+    return dict(redacted)
 
 
 def _build_adj(defn: WorkflowDefinition) -> tuple[dict[str, WorkflowNode], dict[str, list[tuple[str, str | None]]], list[str]]:
@@ -255,7 +264,7 @@ def _walk_from(
                     node_id=node.id,
                     required_role=node.role,
                     status=WorkflowApprovalStatus.PENDING,
-                    payload=_redact_dict(context),
+                    payload=_build_approval_payload(context),
                     expires_at=expires_at,
                 )
             )

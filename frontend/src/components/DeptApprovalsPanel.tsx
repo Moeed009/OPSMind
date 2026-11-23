@@ -1,11 +1,162 @@
 import { useState } from 'react';
-import { CheckCircle2, ShieldAlert, XCircle } from 'lucide-react';
+import {
+  BookOpen,
+  Bot,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Code2,
+  MessageSquare,
+  ShieldAlert,
+  Sparkles,
+  XCircle,
+} from 'lucide-react';
 import { getErrorMessage } from '../lib/api';
-import { useDecideDeptApproval, useDeptApprovals } from '../lib/deptWorkflowsApi';
+import { useDecideDeptApproval, useDeptApprovals, type DeptApprovalOut } from '../lib/deptWorkflowsApi';
 import { Badge, Button, Card, CardContent, CardHeader, EmptyState, ErrorState, Input, Skeleton, useToast } from './ui';
 
 export interface DeptApprovalsPanelProps {
   departmentId: string;
+}
+
+/**
+ * Safely parse a payload entry that may be an object OR a truncated/stringified JSON preview
+ * produced by legacy `_redact_dict(context)`.
+ */
+function parseStepValue(val: unknown): Record<string, unknown> | null {
+  if (!val) return null;
+  if (typeof val === 'object' && !Array.isArray(val)) {
+    return val as Record<string, unknown>;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Legacy 250-char truncated JSON string: extract common fields via regex
+      const extracted: Record<string, unknown> = {};
+      const textMatch = /"text"\s*:\s*"((?:[^"\\]|\\.)*)/s.exec(trimmed);
+      if (textMatch?.[1]) {
+        extracted.text = textMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"');
+      }
+      const subjectMatch = /"subject"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(trimmed);
+      if (subjectMatch?.[1]) {
+        extracted.subject = subjectMatch[1].replace(/\\"/g, '"');
+      }
+      const bodyMatch = /"body"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(trimmed);
+      if (bodyMatch?.[1]) {
+        const rawBody = bodyMatch[1].replace(/\\n/g, '\n').replace(/\\"/g, '"');
+        if (!rawBody.startsWith('{')) extracted.body = rawBody;
+      }
+      const labelMatch = /"label"\s*:\s*"([^"]+)"/.exec(trimmed);
+      if (labelMatch?.[1]) {
+        extracted.label = labelMatch[1];
+      }
+      const confMatch = /"confidence"\s*:\s*([0-9.]+)/.exec(trimmed);
+      if (confMatch?.[1]) {
+        extracted.confidence = Number(confMatch[1]);
+      }
+      const queryMatch = /"query"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(trimmed);
+      if (queryMatch?.[1]) {
+        extracted.query = queryMatch[1].replace(/\\n/g, ' ').replace(/\\"/g, '"');
+      }
+      const mcMatch = /"match_count"\s*:\s*(\d+)/.exec(trimmed);
+      if (mcMatch?.[1]) {
+        extracted.match_count = Number(mcMatch[1]);
+      }
+      if (Object.keys(extracted).length > 0) return extracted;
+    }
+  }
+  return null;
+}
+
+interface ParsedApprovalSummary {
+  subject: string | null;
+  body: string | null;
+  classificationLabel: string | null;
+  classificationConfidence: number | null;
+  agentDraft: string | null;
+  agentConfidence: number | null;
+  matchCount: number | null;
+  sources: string[];
+  query: string | null;
+}
+
+function summarizeApprovalPayload(payload: Record<string, unknown>): ParsedApprovalSummary {
+  let subject: string | null = null;
+  let body: string | null = null;
+  let classificationLabel: string | null = null;
+  let classificationConfidence: number | null = null;
+  let agentDraft: string | null = null;
+  let agentConfidence: number | null = null;
+  let matchCount: number | null = null;
+  let sources: string[] = [];
+  let query: string | null = null;
+
+  // Direct low-confidence AI approval payload (`{ ai_output, confidence }`)
+  if (payload.ai_output && typeof payload.ai_output === 'object') {
+    const aiOut = payload.ai_output as Record<string, unknown>;
+    if (typeof aiOut.text === 'string') agentDraft = aiOut.text;
+    if (typeof aiOut.label === 'string') classificationLabel = aiOut.label;
+    if (typeof payload.confidence === 'number') agentConfidence = payload.confidence;
+  }
+
+  for (const [key, rawVal] of Object.entries(payload)) {
+    const step = parseStepValue(rawVal);
+    if (!step) continue;
+
+    if (key === 'trigger') {
+      if (typeof step.subject === 'string' && step.subject.trim()) subject = step.subject.trim();
+      if (typeof step.question === 'string' && step.question.trim() && !subject) {
+        subject = step.question.trim();
+      }
+      if (typeof step.body === 'string' && step.body.trim()) body = step.body.trim();
+      else if (typeof step.text === 'string' && step.text.trim() && step.text !== subject) {
+        body = step.text.trim();
+      }
+      continue;
+    }
+
+    if (key.startsWith('classify') || typeof step.label === 'string') {
+      if (typeof step.label === 'string') classificationLabel = step.label;
+      if (typeof step.confidence === 'number') classificationConfidence = step.confidence;
+    }
+
+    if (key.startsWith('retrieve') || step.mode === 'knowledge') {
+      if (typeof step.match_count === 'number') matchCount = step.match_count;
+      if (typeof step.query === 'string' && step.query.trim()) query = step.query.trim();
+      if (Array.isArray(step.sources)) {
+        sources = step.sources.filter((s): s is string => typeof s === 'string');
+      }
+    }
+
+    if (key.startsWith('agent') || key.startsWith('ai') || typeof step.text === 'string') {
+      if (typeof step.text === 'string' && step.text.trim()) {
+        agentDraft = step.text.trim();
+      }
+      if (typeof step.confidence === 'number') {
+        agentConfidence = step.confidence;
+      }
+      if (Array.isArray(step.sources) && sources.length === 0) {
+        sources = step.sources.filter((s): s is string => typeof s === 'string');
+      }
+    }
+  }
+
+  return {
+    subject,
+    body,
+    classificationLabel,
+    classificationConfidence,
+    agentDraft,
+    agentConfidence,
+    matchCount,
+    sources,
+    query,
+  };
 }
 
 export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
@@ -13,12 +164,13 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
   const approvalsQuery = useDeptApprovals(departmentId, 'pending');
   const decide = useDecideDeptApproval(departmentId);
   const [comments, setComments] = useState<Record<string, string>>({});
+  const [rawOpen, setRawOpen] = useState<Record<string, boolean>>({});
 
   if (approvalsQuery.isLoading) {
     return (
       <div className="space-y-3">
-        <Skeleton className="h-28 w-full" />
-        <Skeleton className="h-28 w-full" />
+        <Skeleton className="h-32 w-full" />
+        <Skeleton className="h-32 w-full" />
       </div>
     );
   }
@@ -65,61 +217,148 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
   }
 
   return (
-    <div className="space-y-3">
-      {approvals.map((item) => (
-        <Card key={item.id}>
-          <CardHeader className="pb-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Badge variant="warning">Pending ({item.required_role})</Badge>
-                <span className="font-mono text-xs text-[var(--text-muted)]">
-                  Node: {item.node_id}
-                </span>
+    <div className="space-y-4">
+      {approvals.map((item: DeptApprovalOut) => {
+        const summary = summarizeApprovalPayload(item.payload ?? {});
+        const showRaw = Boolean(rawOpen[item.id]);
+
+        return (
+          <Card key={item.id} className="overflow-hidden">
+            <CardHeader className="border-b border-[var(--border)] bg-[var(--surface-muted)]/40 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="warning">Pending ({item.required_role})</Badge>
+                  <span className="font-mono text-xs text-[var(--text-muted)]">
+                    Gate: {item.node_id}
+                  </span>
+                  {summary.classificationLabel && (
+                    <Badge variant="primary">
+                      <Sparkles className="h-3 w-3" />
+                      {summary.classificationLabel.toUpperCase()}
+                      {summary.classificationConfidence != null
+                        ? ` (${Math.round(summary.classificationConfidence * 100)}%)`
+                        : ''}
+                    </Badge>
+                  )}
+                  {summary.matchCount != null && (
+                    <Badge variant={summary.matchCount > 0 ? 'success' : 'neutral'}>
+                      <BookOpen className="h-3 w-3" />
+                      {summary.matchCount} {summary.matchCount === 1 ? 'KB match' : 'KB matches'}
+                    </Badge>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <span className="text-xs text-[var(--text-subtle)]">
+                    {new Date(item.created_at).toLocaleString()}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setRawOpen((prev) => ({ ...prev, [item.id]: !prev[item.id] }))}
+                    className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                  >
+                    <Code2 className="h-3 w-3" />
+                    {showRaw ? 'Hide JSON' : 'Raw JSON'}
+                    {showRaw ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                  </button>
+                </div>
               </div>
-              <span className="text-xs text-[var(--text-subtle)]">
-                {new Date(item.created_at).toLocaleString()}
-              </span>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <pre className="max-h-40 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-muted)] p-3 font-mono text-xs text-[var(--text)]">
-              {JSON.stringify(item.payload, null, 2)}
-            </pre>
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-              <div className="flex-1">
-                <Input
-                  aria-label={`Comment for ${item.node_id}`}
-                  placeholder="Optional reviewer comment..."
-                  value={comments[item.id] ?? ''}
-                  onChange={(e) => setComments((prev) => ({ ...prev, [item.id]: e.target.value }))}
-                />
+            </CardHeader>
+
+            <CardContent className="space-y-4 pt-4">
+              {/* Customer Request / Trigger Summary */}
+              {(summary.subject || summary.body || summary.query) && (
+                <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg)]/60 p-3 space-y-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    <MessageSquare className="h-3.5 w-3.5 text-[var(--primary)]" />
+                    Incoming Request
+                  </div>
+                  {summary.subject && (
+                    <p className="text-xs font-semibold text-[var(--text)]">{summary.subject}</p>
+                  )}
+                  {summary.body && (
+                    <p className="text-xs leading-relaxed text-[var(--text-muted)]">{summary.body}</p>
+                  )}
+                  {!summary.subject && !summary.body && summary.query && (
+                    <p className="text-xs text-[var(--text-muted)]">{summary.query}</p>
+                  )}
+                </div>
+              )}
+
+              {/* AI Proposed Response / Draft */}
+              {summary.agentDraft && (
+                <div className="rounded-[var(--radius-md)] border border-[var(--primary)]/30 bg-[var(--primary-soft)]/40 p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--primary)]">
+                      <Bot className="h-3.5 w-3.5" />
+                      AI Proposed Response
+                    </div>
+                    {summary.agentConfidence != null && (
+                      <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                        Confidence: {Math.round(summary.agentConfidence * 100)}%
+                      </span>
+                    )}
+                  </div>
+                  <p className="whitespace-pre-wrap text-xs leading-relaxed text-[var(--text)]">
+                    {summary.agentDraft}
+                  </p>
+                  {summary.sources.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span className="text-[11px] text-[var(--text-subtle)]">Cited Sources:</span>
+                      {summary.sources.map((src) => (
+                        <Badge key={src} variant="neutral" size="xs">
+                          {src}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Fallback or Toggleable Raw JSON */}
+              {(showRaw || (!summary.subject && !summary.agentDraft)) && (
+                <pre className="max-h-48 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-muted)] p-3 font-mono text-xs text-[var(--text)]">
+                  {JSON.stringify(item.payload, null, 2)}
+                </pre>
+              )}
+
+              {/* Reviewer Decision Bar */}
+              <div className="flex flex-col gap-2 border-t border-[var(--border)] pt-3 sm:flex-row sm:items-center">
+                <div className="flex-1">
+                  <Input
+                    aria-label={`Comment for ${item.node_id}`}
+                    placeholder="Optional reviewer comment..."
+                    value={comments[item.id] ?? ''}
+                    onChange={(e) => setComments((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="danger"
+                    disabled={decide.isPending}
+                    onClick={() => void handleDecision(item.id, 'reject')}
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    Reject
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    loading={decide.isPending}
+                    onClick={() => void handleDecision(item.id, 'approve')}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Approve
+                  </Button>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="danger"
-                  disabled={decide.isPending}
-                  onClick={() => void handleDecision(item.id, 'reject')}
-                >
-                  <XCircle className="h-3.5 w-3.5" />
-                  Reject
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="primary"
-                  loading={decide.isPending}
-                  onClick={() => void handleDecision(item.id, 'approve')}
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Approve
-                </Button>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      ))}
+            </CardContent>
+          </Card>
+        );
+      })}
     </div>
   );
 }
