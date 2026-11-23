@@ -684,6 +684,14 @@ async def poll_connection(connection_id: str, tc: TenantCtx, service: Service) -
                             ev_row.status = EventStatus.PROCESSED
                             ev_row.processed_at = datetime.now(UTC)
                     db.flush()
+                    from app.workflows.dept_executor import execute_department_run
+
+                    for dr in dept_runs:
+                        try:
+                            execute_department_run(db, dr.id)
+                        except Exception as run_exc:
+                            logger.warning("Inline event-triggered run %s failed: %s", dr.id, run_exc)
+                    db.flush()
                     return {
                         "status": "CONNECTED",
                         "fetched": len(raw_events),
@@ -730,6 +738,14 @@ async def poll_connection(connection_id: str, tc: TenantCtx, service: Service) -
                 dept_runs, _ = process_pending_department_events(
                     db=db, tenant_id=tid, connection_id=cid
                 )
+                from app.workflows.dept_executor import execute_department_run
+
+                for dr in dept_runs:
+                    try:
+                        execute_department_run(db, dr.id)
+                    except Exception as run_exc:
+                        logger.warning("Inline event-triggered run %s failed: %s", dr.id, run_exc)
+                db.flush()
                 triggered_runs = len(dept_runs)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to auto-trigger workflows after poll: %s", exc)

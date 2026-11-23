@@ -130,13 +130,15 @@ def fetch_provider_events(user_id: str, provider: str) -> list[dict[str, Any]]:
             if not isinstance(msg, dict):
                 continue
             ext_id = str(msg.get("messageId") or msg.get("id") or f"gmail_{idx}")
+            body_text = msg.get("messageText") or msg.get("snippet") or ""
             events.append(
                 {
                     "external_id": ext_id,
                     "event_type": "email.received",
                     "payload": {
                         "subject": msg.get("subject") or "Inbound Email",
-                        "message": msg.get("messageText") or msg.get("snippet") or "",
+                        "body": body_text,
+                        "message": body_text,
                         "from_email": msg.get("sender") or msg.get("from"),
                         "thread_id": msg.get("threadId"),
                     },

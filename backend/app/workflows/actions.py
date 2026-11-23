@@ -234,15 +234,31 @@ class ActionDispatcher:
         context: dict[str, Any],
         department_id: uuid.UUID | None = None,
     ) -> tuple[uuid.UUID | None, str, dict[str, Any]]:
-        recipient = (
+        import re
+
+        trig = context.get("trigger") if isinstance(context.get("trigger"), dict) else {}
+        raw_recipient = (
             context.get("to_email")
             or context.get("recipient")
             or context.get("from_email")
+            or trig.get("to_email")
+            or trig.get("recipient")
+            or trig.get("from_email")
             or config.get("to")
         )
+        recipient = str(raw_recipient or "").strip()
+        if "<" in recipient and ">" in recipient:
+            m = re.search(r"<([^>]+)>", recipient)
+            if m:
+                recipient = m.group(1).strip()
         if not recipient:
             raise ActionError("No email recipient found in the workflow context or step config.")
-        subject = context.get("subject") or config.get("subject") or "OpsMind Resolution Response"
+        raw_subj = context.get("subject") or trig.get("subject") or config.get("subject")
+        subject = (
+            f"Re: {raw_subj}"
+            if (raw_subj and not str(raw_subj).lower().startswith("re:"))
+            else (str(raw_subj) if raw_subj else "OpsMind Resolution Response")
+        )
         body = (
             context.get("resolution")
             or context.get("draft")

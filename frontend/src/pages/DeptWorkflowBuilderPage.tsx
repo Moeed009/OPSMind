@@ -218,6 +218,7 @@ export default function DeptWorkflowBuilderPage() {
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [runsOpen, setRunsOpen] = useState(false);
   const [runNowOpen, setRunNowOpen] = useState(false);
+  const [runNowRecipient, setRunNowRecipient] = useState('');
   const [runNowSubject, setRunNowSubject] = useState('Duplicate invoice refund request for $400');
   const [runNowBody, setRunNowBody] = useState(
     'Hi team, I was charged twice 5 days ago on order #ORD-901 and need a $400 refund. What is your refund SLA and eligibility?',
@@ -1354,6 +1355,13 @@ export default function DeptWorkflowBuilderPage() {
       >
         <div className="space-y-4">
           <Input
+            label="Sender / Reply-To Email ({{trigger.from_email}} — used by Send Email Reply)"
+            type="email"
+            value={runNowRecipient}
+            onChange={(e) => setRunNowRecipient(e.target.value)}
+            placeholder="e.g., your-email@gmail.com"
+          />
+          <Input
             label="Subject / Question ({{trigger.subject}} / {{trigger.question}})"
             value={runNowSubject}
             onChange={(e) => setRunNowSubject(e.target.value)}
@@ -1386,6 +1394,8 @@ export default function DeptWorkflowBuilderPage() {
               onClick={() =>
                 void handleLifecycle(async () => {
                   const res = await lifecycle.runNow.mutateAsync({
+                    from_email: runNowRecipient.trim() || undefined,
+                    to_email: runNowRecipient.trim() || undefined,
                     subject: runNowSubject.trim(),
                     body: runNowBody.trim(),
                     question: `${runNowSubject.trim()} ${runNowBody.trim()}`.trim(),
