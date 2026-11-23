@@ -207,6 +207,7 @@ def run_now(
         department_id=department_id,
         workflow_id=workflow_id,
         payload=payload or DeptWorkflowRunNowRequest(),
+        execute_inline=True,
     )
 
 

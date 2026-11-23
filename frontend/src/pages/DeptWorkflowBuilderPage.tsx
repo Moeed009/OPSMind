@@ -217,6 +217,11 @@ export default function DeptWorkflowBuilderPage() {
   const [aiTestResult, setAiTestResult] = useState<AiTestResponse | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [runsOpen, setRunsOpen] = useState(false);
+  const [runNowOpen, setRunNowOpen] = useState(false);
+  const [runNowSubject, setRunNowSubject] = useState('Duplicate invoice refund request for $400');
+  const [runNowBody, setRunNowBody] = useState(
+    'Hi team, I was charged twice 5 days ago on order #ORD-901 and need a $400 refund. What is your refund SLA and eligibility?',
+  );
   const [mobilePaletteOpen, setMobilePaletteOpen] = useState(false);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
 
@@ -1145,9 +1150,7 @@ export default function DeptWorkflowBuilderPage() {
               type="button"
               size="sm"
               loading={lifecycle.runNow.isPending}
-              onClick={() =>
-                void handleLifecycle(() => lifecycle.runNow.mutateAsync({}), 'Manual run queued')
-              }
+              onClick={() => setRunNowOpen(true)}
             >
               <Play className="h-3.5 w-3.5" />
               Run Now
@@ -1341,6 +1344,66 @@ export default function DeptWorkflowBuilderPage() {
           </div>
         )}
       </div>
+
+      {/* Run Now Dialog */}
+      <Dialog
+        open={runNowOpen}
+        onOpenChange={setRunNowOpen}
+        title="Run Workflow Manually"
+        description="Provide test trigger payload (used by {{trigger.subject}}, {{trigger.body}}, and {{trigger.question}})."
+      >
+        <div className="space-y-4">
+          <Input
+            label="Subject / Question ({{trigger.subject}} / {{trigger.question}})"
+            value={runNowSubject}
+            onChange={(e) => setRunNowSubject(e.target.value)}
+            placeholder="e.g., Duplicate invoice refund request for $400"
+          />
+          <div className="space-y-1.5">
+            <label
+              htmlFor="run-now-body"
+              className="block text-xs font-medium text-[var(--text-muted)]"
+            >
+              Message Body / Details ({'{{trigger.body}}'})
+            </label>
+            <textarea
+              id="run-now-body"
+              rows={4}
+              value={runNowBody}
+              onChange={(e) => setRunNowBody(e.target.value)}
+              placeholder="Enter customer email body or policy question details..."
+              className="block w-full rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="ghost" size="sm" onClick={() => setRunNowOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              loading={lifecycle.runNow.isPending}
+              onClick={() =>
+                void handleLifecycle(async () => {
+                  const res = await lifecycle.runNow.mutateAsync({
+                    subject: runNowSubject.trim(),
+                    body: runNowBody.trim(),
+                    question: `${runNowSubject.trim()} ${runNowBody.trim()}`.trim(),
+                    text: `${runNowSubject.trim()} ${runNowBody.trim()}`.trim(),
+                  });
+                  setRunNowOpen(false);
+                  setSelectedRunId(res.id);
+                  setRunsOpen(true);
+                  return res;
+                }, 'Workflow run executed')
+              }
+            >
+              <Play className="h-3.5 w-3.5" />
+              Execute Run
+            </Button>
+          </div>
+        </div>
+      </Dialog>
 
       {/* Runs Dialog */}
       <Dialog

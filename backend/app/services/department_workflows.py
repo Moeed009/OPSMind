@@ -765,6 +765,7 @@ def run_department_workflow_now(
     department_id: uuid.UUID,
     workflow_id: uuid.UUID,
     payload: DeptWorkflowRunNowRequest,
+    execute_inline: bool = False,
 ) -> DeptWorkflowRunOut:
     _require_dept_role(
         db,
@@ -796,6 +797,12 @@ def run_department_workflow_now(
     )
     db.add(run)
     db.flush()
+
+    if execute_inline:
+        from app.workflows.dept_executor import execute_department_run
+
+        run = execute_department_run(db, run.id)
+
     return DeptWorkflowRunOut(
         id=run.id,
         tenant_id=run.tenant_id,
