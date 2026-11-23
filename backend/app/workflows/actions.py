@@ -229,10 +229,10 @@ class ActionDispatcher:
             )
             comp_res = composio_service.execute_tool(
                 user_id=scoped_uid,
-                tool_slug="SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL",
+                tool_slug="SLACK_SEND_MESSAGE",
                 arguments={
                     "channel": str(channel).lstrip("#"),
-                    "text": str(message_text),
+                    "markdown_text": str(message_text),
                 },
             )
             return conn.id, f"composio_slack_{uuid.uuid4().hex[:12]}", {
