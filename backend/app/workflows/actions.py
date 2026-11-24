@@ -730,6 +730,48 @@ class ActionDispatcher:
                         "No vendor found in Zoho Books. Please create at least one vendor under Purchases -> Vendors."
                     )
 
+            # 3) Resolve expense account_id via ZOHO_BOOKS_LIST_CHART_OF_ACCOUNTS if any line_item lacks account_id/item_id
+            needs_account = isinstance(line_items, list) and any(
+                isinstance(it, dict) and not it.get("account_id") and not it.get("item_id")
+                for it in line_items
+            )
+            if needs_account:
+                coa_res = composio_service.execute_tool(
+                    user_id=scoped_uid,
+                    tool_slug="ZOHO_BOOKS_LIST_CHART_OF_ACCOUNTS",
+                    arguments={"organization_id": org_id, "filter_by": "AccountType.Expense"},
+                )
+                coa_resp = coa_res.get("response") or {}
+                coa_data = coa_resp.get("data") if isinstance(coa_resp.get("data"), dict) else {}
+                accounts = coa_data.get("chartofaccounts") or coa_data.get("accounts") or []
+                if not accounts:
+                    coa_res = composio_service.execute_tool(
+                        user_id=scoped_uid,
+                        tool_slug="ZOHO_BOOKS_LIST_CHART_OF_ACCOUNTS",
+                        arguments={"organization_id": org_id},
+                    )
+                    coa_resp = coa_res.get("response") or {}
+                    coa_data = coa_resp.get("data") if isinstance(coa_resp.get("data"), dict) else {}
+                    accounts = coa_data.get("chartofaccounts") or coa_data.get("accounts") or []
+                resolved_acct_id: str | None = None
+                if isinstance(accounts, list) and accounts:
+                    active_accts = [a for a in accounts if isinstance(a, dict) and a.get("is_active", True)]
+                    pool_accts = active_accts or [a for a in accounts if isinstance(a, dict)]
+                    expense_types = {"expense", "cost_of_goods_sold", "other_expense"}
+                    expense_accts = [
+                        a for a in pool_accts
+                        if str(a.get("account_type") or "").lower() in expense_types
+                    ]
+                    chosen_pool = expense_accts or pool_accts
+                    for a in chosen_pool:
+                        if a.get("account_id"):
+                            resolved_acct_id = str(a["account_id"])
+                            break
+                if resolved_acct_id:
+                    for it in line_items:
+                        if isinstance(it, dict) and not it.get("account_id") and not it.get("item_id"):
+                            it["account_id"] = resolved_acct_id
+
             bill_args: dict[str, Any] = {
                 "organization_id": org_id,
                 "vendor_id": resolved_vid,
