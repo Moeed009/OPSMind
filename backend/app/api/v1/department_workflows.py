@@ -261,6 +261,7 @@ class DeptApprovalDecisionRequest(BaseModel):
 
     decision: Literal["approve", "reject"]
     comment: str | None = None
+    edited_text: str | None = None
 
 
 @router.get("/approvals", response_model=list[DeptApprovalOut])
@@ -321,6 +322,7 @@ def decide_department_approval_endpoint(
         approval_id=approval_id,
         decision=payload.decision,
         comment=payload.comment,
+        edited_text=payload.edited_text,
     )
     return DeptApprovalOut(
         id=app.id,

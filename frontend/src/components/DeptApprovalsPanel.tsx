@@ -6,7 +6,9 @@ import {
   ChevronDown,
   ChevronUp,
   Code2,
+  Edit3,
   MessageSquare,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
   XCircle,
@@ -165,6 +167,8 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
   const decide = useDecideDeptApproval(departmentId);
   const [comments, setComments] = useState<Record<string, string>>({});
   const [rawOpen, setRawOpen] = useState<Record<string, boolean>>({});
+  const [editing, setEditing] = useState<Record<string, boolean>>({});
+  const [editedDrafts, setEditedDrafts] = useState<Record<string, string>>({});
 
   if (approvalsQuery.isLoading) {
     return (
@@ -196,16 +200,33 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
     );
   }
 
-  async function handleDecision(approvalId: string, decision: 'approve' | 'reject') {
+  async function handleDecision(
+    approvalId: string,
+    decision: 'approve' | 'reject',
+    originalDraft?: string | null,
+  ) {
     try {
+      const customText = editedDrafts[approvalId];
+      const hasEdits =
+        decision === 'approve' &&
+        typeof customText === 'string' &&
+        customText.trim().length > 0 &&
+        customText.trim() !== (originalDraft ?? '').trim();
+
       await decide.mutateAsync({
         approvalId,
         decision,
         comment: comments[approvalId]?.trim() || undefined,
+        edited_text: hasEdits ? customText.trim() : undefined,
       });
       toast({
         variant: decision === 'approve' ? 'success' : 'warning',
-        title: decision === 'approve' ? 'Approval granted' : 'Approval rejected',
+        title:
+          decision === 'approve'
+            ? hasEdits
+              ? 'Edited response approved & sent'
+              : 'Approval granted'
+            : 'Approval rejected',
       });
     } catch (err) {
       toast({
@@ -285,23 +306,67 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                 </div>
               )}
 
-              {/* AI Proposed Response / Draft */}
-              {summary.agentDraft && (
+              {/* AI Proposed Response / Editable Draft */}
+              {(summary.agentDraft || editing[item.id]) && (
                 <div className="rounded-[var(--radius-md)] border border-[var(--primary)]/30 bg-[var(--primary-soft)]/40 p-3.5 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--primary)]">
                       <Bot className="h-3.5 w-3.5" />
-                      AI Proposed Response
+                      {editing[item.id] ? 'Edit Response Before Sending' : 'AI Proposed Response'}
                     </div>
-                    {summary.agentConfidence != null && (
-                      <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                        Confidence: {Math.round(summary.agentConfidence * 100)}%
-                      </span>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {summary.agentConfidence != null && (
+                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                          Confidence: {Math.round(summary.agentConfidence * 100)}%
+                        </span>
+                      )}
+                      {!editing[item.id] ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditedDrafts((prev) => ({
+                              ...prev,
+                              [item.id]: prev[item.id] ?? summary.agentDraft ?? '',
+                            }));
+                            setEditing((prev) => ({ ...prev, [item.id]: true }));
+                          }}
+                          className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text)] hover:border-[var(--primary)] cursor-pointer"
+                        >
+                          <Edit3 className="h-3 w-3" />
+                          Edit Response
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditedDrafts((prev) => ({
+                              ...prev,
+                              [item.id]: summary.agentDraft ?? '',
+                            }));
+                            setEditing((prev) => ({ ...prev, [item.id]: false }));
+                          }}
+                          className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          Reset
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <p className="whitespace-pre-wrap text-xs leading-relaxed text-[var(--text)]">
-                    {summary.agentDraft}
-                  </p>
+                  {editing[item.id] ? (
+                    <textarea
+                      rows={6}
+                      value={editedDrafts[item.id] ?? summary.agentDraft ?? ''}
+                      onChange={(e) =>
+                        setEditedDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
+                      }
+                      className="block w-full rounded-[var(--radius-md)] border border-[var(--primary)]/50 bg-[var(--surface)] px-3 py-2 text-xs leading-relaxed text-[var(--text)] focus:border-[var(--primary)] focus:outline-none"
+                    />
+                  ) : (
+                    <p className="whitespace-pre-wrap text-xs leading-relaxed text-[var(--text)]">
+                      {editedDrafts[item.id] ?? summary.agentDraft}
+                    </p>
+                  )}
                   {summary.sources.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       <span className="text-[11px] text-[var(--text-subtle)]">Cited Sources:</span>
@@ -338,7 +403,7 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                     size="sm"
                     variant="danger"
                     disabled={decide.isPending}
-                    onClick={() => void handleDecision(item.id, 'reject')}
+                    onClick={() => void handleDecision(item.id, 'reject', summary.agentDraft)}
                   >
                     <XCircle className="h-3.5 w-3.5" />
                     Reject
@@ -348,10 +413,13 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                     size="sm"
                     variant="primary"
                     loading={decide.isPending}
-                    onClick={() => void handleDecision(item.id, 'approve')}
+                    onClick={() => void handleDecision(item.id, 'approve', summary.agentDraft)}
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    Approve
+                    {editing[item.id] &&
+                    (editedDrafts[item.id] ?? '').trim() !== (summary.agentDraft ?? '').trim()
+                      ? 'Approve & Send Edited'
+                      : 'Approve'}
                   </Button>
                 </div>
               </div>

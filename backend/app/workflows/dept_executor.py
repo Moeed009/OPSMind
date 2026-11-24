@@ -358,6 +358,7 @@ def decide_workflow_approval(
     approval_id: uuid.UUID,
     decision: str,
     comment: str | None = None,
+    edited_text: str | None = None,
     ai_service: DepartmentAiService | None = None,
 ) -> WorkflowApproval:
     approval = db.scalar(
@@ -427,12 +428,33 @@ def decide_workflow_approval(
         completed[st.node_id] = str(branch) if branch is not None else None
 
     run.status = RunStatus.RUNNING
+    resume_context = dict(run.output or {"trigger": dict(run.input or {})})
+    clean_edited = (edited_text or "").strip()
+    if clean_edited:
+        # Apply reviewer's edited text to upstream agent/AI node outputs so downstream
+        # `{{agent_1.text}}` templates and ActionDispatcher send the updated human-approved copy.
+        for key, val in list(resume_context.items()):
+            if key == "trigger" or not isinstance(val, dict):
+                continue
+            if "text" in val or key.startswith(("agent", "ai")):
+                updated_node = dict(val)
+                updated_node["text"] = clean_edited
+                if isinstance(updated_node.get("output"), dict):
+                    updated_node["output"] = {**updated_node["output"], "text": clean_edited}
+                resume_context[key] = updated_node
+        resume_context["draft"] = clean_edited
+        resume_context["resolution"] = clean_edited
+        updated_payload = dict(approval.payload or {})
+        updated_payload["reviewer_edited_text"] = clean_edited
+        approval.payload = updated_payload
+        run.output = dict(resume_context)
+
     db.flush()
     _walk_from(
         db,
         run=run,
         defn=defn,
-        context=dict(run.output or {"trigger": dict(run.input or {})}),
+        context=resume_context,
         step_index_start=len(existing_steps),
         completed=completed,
         ai_service=ai_service,

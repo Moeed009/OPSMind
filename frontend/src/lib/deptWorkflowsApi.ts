@@ -324,17 +324,20 @@ export function useDecideDeptApproval(deptId: string) {
       approvalId,
       decision,
       comment,
+      edited_text,
     }: {
       approvalId: string;
       decision: 'approve' | 'reject';
       comment?: string;
+      edited_text?: string;
     }) =>
       api<DeptApprovalOut>(`/departments/${deptId}/approvals/${approvalId}/decide`, {
         method: 'POST',
-        body: { decision, comment },
+        body: { decision, comment, edited_text },
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['dept-approvals', deptId] });
+      void qc.invalidateQueries({ queryKey: ['department-dashboard'] });
     },
   });
 }
