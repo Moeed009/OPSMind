@@ -589,6 +589,7 @@ class ActionDispatcher:
         tenant_id: uuid.UUID,
         action_type: str,
         config: dict[str, Any],
+        context: dict[str, Any] | None = None,
         department_id: uuid.UUID | None = None,
     ) -> tuple[uuid.UUID, str, dict[str, Any]]:
         if action_type != "zoho_books.create_bill":
@@ -616,28 +617,101 @@ class ActionDispatcher:
             raise ActionError("Zoho Books connection has no access token.")
 
         connector = _build_zoho_connector()
-        payload = {
-            "vendor_id": config.get("vendor_id"),
-            "bill_number": config.get("bill_number") or config.get("invoice_number"),
+        org_id = config.get("organization_id")
+        if not org_id and conn.external_account_id and str(conn.external_account_id).isdigit():
+            org_id = str(conn.external_account_id)
+
+        raw_vendor_id = config.get("vendor_id")
+        vendor_id: str | None = (
+            str(raw_vendor_id).strip()
+            if raw_vendor_id is not None and str(raw_vendor_id).strip().isdigit()
+            else None
+        )
+        vendor_hint = str(
+            config.get("vendor_name")
+            or (raw_vendor_id if raw_vendor_id and not str(raw_vendor_id).strip().isdigit() else "")
+            or ""
+        ).strip().lower()
+        ctx_blob = ""
+        if isinstance(context, dict):
+            trig = context.get("trigger") if isinstance(context.get("trigger"), dict) else {}
+            ctx_blob = " ".join(
+                str(v)
+                for v in (
+                    trig.get("subject"),
+                    trig.get("body"),
+                    trig.get("from_email"),
+                    context.get("subject"),
+                    context.get("body"),
+                )
+                if v
+            ).lower()
+
+        bill_number = config.get("bill_number") or config.get("invoice_number")
+        line_items = config.get("line_items") or [
+            {
+                "name": config.get("description") or (f"Supplier Bill {bill_number}" if bill_number else "Supplier Bill"),
+                "rate": float(config.get("total_amount") or 0),
+                "quantity": 1,
+            }
+        ]
+        if config.get("account_id") and isinstance(line_items, list):
+            for item in line_items:
+                if isinstance(item, dict) and not item.get("account_id"):
+                    item["account_id"] = str(config["account_id"])
+
+        payload: dict[str, Any] = {
+            "vendor_id": vendor_id,
+            "bill_number": bill_number,
             "date": config.get("date"),
             "due_date": config.get("due_date"),
-            "line_items": config.get("line_items") or [
-                {
-                    "name": config.get("description") or "Supplier Bill",
-                    "rate": float(config.get("total_amount") or 0),
-                    "quantity": 1,
-                }
-            ],
+            "line_items": line_items,
         }
         payload = {k: v for k, v in payload.items() if v is not None}
 
+        def _pick_vendor_id(vendors: list[dict[str, Any]]) -> str | None:
+            active = [v for v in vendors if str(v.get("status") or "active").lower() == "active"]
+            pool = active or vendors
+            if not pool:
+                return None
+            if vendor_hint:
+                for v in pool:
+                    names = (str(v.get("contact_name") or "").lower(), str(v.get("company_name") or "").lower())
+                    if any(vendor_hint in n or (n and n in vendor_hint) for n in names if n):
+                        if v.get("contact_id"):
+                            return str(v["contact_id"])
+            if ctx_blob:
+                for v in pool:
+                    names = (str(v.get("contact_name") or "").lower(), str(v.get("company_name") or "").lower())
+                    if any(n and n in ctx_blob for n in names):
+                        if v.get("contact_id"):
+                            return str(v["contact_id"])
+            first_id = pool[0].get("contact_id")
+            return str(first_id) if first_id else None
+
         async def _call(tok: TokenSet) -> dict[str, Any]:
+            bill_payload = dict(payload)
+            if not bill_payload.get("vendor_id"):
+                try:
+                    vendors = await connector.list_vendors(tok, organization_id=org_id)
+                except (TokenExpired, RateLimited):
+                    raise
+                except ConnectorError:
+                    vendors = None
+                if vendors is not None:
+                    resolved_vid = _pick_vendor_id(vendors)
+                    if not resolved_vid:
+                        raise ActionError(
+                            "No vendor found in Zoho Books. Please create at least one vendor under Purchases -> Vendors."
+                        )
+                    bill_payload["vendor_id"] = resolved_vid
+
             for attempt in range(2):
                 try:
                     return await connector.create_bill(
                         tok,
-                        organization_id=config.get("organization_id"),
-                        bill_data=payload,
+                        organization_id=org_id,
+                        bill_data=bill_payload,
                     )
                 except RateLimited as exc:
                     if attempt == 0:
@@ -956,7 +1030,7 @@ class ActionDispatcher:
                 )
             elif provider == "zoho_books":
                 connection_id, external_ref, response_payload = cls._run_zoho_books(
-                    db, tenant_id, action_type, config, department_id=department_id
+                    db, tenant_id, action_type, config, context=context, department_id=department_id
                 )
             elif provider == "google_calendar":
                 connection_id, external_ref, response_payload = cls._run_google_calendar(

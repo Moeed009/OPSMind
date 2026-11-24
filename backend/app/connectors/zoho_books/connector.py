@@ -165,6 +165,19 @@ class ZohoBooksConnector(OAuth2Connector):
     async def fetch_events(self, tokens: TokenSet, cursor: str | None) -> EventBatch:
         return await self.poll(tokens, cursor)
 
+    async def list_vendors(
+        self,
+        tokens: TokenSet,
+        *,
+        organization_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"contact_type": "vendor", "per_page": 50}
+        if organization_id:
+            params["organization_id"] = organization_id
+        resp = await self._request("GET", "contacts", tokens, params=params)
+        contacts = (resp.body or {}).get("contacts")
+        return list(contacts) if isinstance(contacts, list) else []
+
     async def create_bill(
         self,
         tokens: TokenSet,
