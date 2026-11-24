@@ -189,6 +189,18 @@ class ActionDispatcher:
             stmt = stmt.where(Connection.department_id.is_(None))
         return db.scalar(stmt.order_by(Connection.updated_at.desc()))
 
+    @staticmethod
+    def _latest_agent_text(context: dict[str, Any]) -> str | None:
+        """Return the latest non-empty `text` output from any upstream agent/AI step in `context`."""
+        found: str | None = None
+        for key, val in context.items():
+            if key == "trigger" or not isinstance(val, dict):
+                continue
+            txt = val.get("text")
+            if isinstance(txt, str) and txt.strip():
+                found = txt.strip()
+        return found
+
     @classmethod
     def _run_slack(
         cls,
@@ -213,9 +225,11 @@ class ActionDispatcher:
             )
         channel = config.get("channel", "#support")
         message_text = (
-            context.get("resolution")
+            config.get("message")
+            or config.get("body")
+            or context.get("resolution")
             or context.get("draft")
-            or config.get("message")
+            or cls._latest_agent_text(context)
             or "OpsMind automated event alert."
         )
         token = _slack_token(conn)
@@ -283,9 +297,11 @@ class ActionDispatcher:
             else (str(raw_subj) if raw_subj else "OpsMind Resolution Response")
         )
         body = (
-            context.get("resolution")
+            config.get("body")
+            or config.get("message")
+            or context.get("resolution")
             or context.get("draft")
-            or config.get("body")
+            or cls._latest_agent_text(context)
             or "Thank you for contacting us."
         )
         explicit_cid = (
