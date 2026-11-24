@@ -17,9 +17,16 @@ def get_engine() -> Engine:
     return create_engine(
         database_url,
         pool_pre_ping=True,
+        pool_recycle=180,
         pool_size=5,
         max_overflow=5,
-        connect_args={"prepare_threshold": None},
+        connect_args={
+            "prepare_threshold": None,
+            "keepalives": 1,
+            "keepalives_idle": 30,
+            "keepalives_interval": 10,
+            "keepalives_count": 5,
+        },
     )
 
 @lru_cache
