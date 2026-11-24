@@ -689,6 +689,80 @@ class ActionDispatcher:
             first_id = pool[0].get("contact_id")
             return str(first_id) if first_id else None
 
+        if tokens.access_token.startswith("composio_"):
+            from app.services import composio_service
+
+            if not composio_service.is_composio_configured():
+                raise ActionError("Zoho Books Composio connection requires COMPOSIO_API_KEY.")
+            eff_dept_id = conn.department_id or department_id
+            scoped_uid = (
+                f"{tenant_id}:dept:{eff_dept_id}" if eff_dept_id else str(tenant_id)
+            )
+            if not org_id:
+                orgs_res = composio_service.execute_tool(
+                    user_id=scoped_uid,
+                    tool_slug="ZOHO_BOOKS_LIST_ORGANIZATIONS",
+                    arguments={},
+                )
+                orgs_resp = orgs_res.get("response") or {}
+                orgs_data = orgs_resp.get("data") if isinstance(orgs_resp.get("data"), dict) else {}
+                orgs = orgs_data.get("organizations") or []
+                if not orgs or not isinstance(orgs, list):
+                    err = orgs_resp.get("error") or orgs_data.get("message") or "no organizations found"
+                    raise ActionError(f"Could not resolve Zoho Books organization: {err}")
+                org_id = str(orgs[0].get("organization_id") or "")
+                if not org_id:
+                    raise ActionError("Zoho Books organization_id missing from organizations list.")
+
+            resolved_vid = payload.get("vendor_id")
+            if not resolved_vid:
+                contacts_res = composio_service.execute_tool(
+                    user_id=scoped_uid,
+                    tool_slug="ZOHO_BOOKS_LIST_CONTACTS",
+                    arguments={"organization_id": org_id, "contact_type": "vendor"},
+                )
+                contacts_resp = contacts_res.get("response") or {}
+                contacts_data = contacts_resp.get("data") if isinstance(contacts_resp.get("data"), dict) else {}
+                vendors = contacts_data.get("contacts") or []
+                resolved_vid = _pick_vendor_id(vendors if isinstance(vendors, list) else [])
+                if not resolved_vid:
+                    raise ActionError(
+                        "No vendor found in Zoho Books. Please create at least one vendor under Purchases -> Vendors."
+                    )
+
+            bill_args: dict[str, Any] = {
+                "organization_id": org_id,
+                "vendor_id": resolved_vid,
+                "bill_number": str(bill_number or f"BILL-{uuid.uuid4().hex[:6].upper()}"),
+                "line_items": line_items,
+            }
+            if config.get("date"):
+                bill_args["date"] = str(config["date"])
+            if config.get("due_date"):
+                bill_args["due_date"] = str(config["due_date"])
+
+            comp_res = composio_service.execute_tool(
+                user_id=scoped_uid,
+                tool_slug="ZOHO_BOOKS_CREATE_BILL",
+                arguments=bill_args,
+            )
+            resp_obj = comp_res.get("response") or {}
+            if resp_obj.get("successful") is False or resp_obj.get("error"):
+                err_msg = (
+                    resp_obj.get("error")
+                    or (resp_obj.get("data") or {}).get("message")
+                    or "Zoho Books create_bill failed"
+                )
+                raise ActionError(f"Zoho Books (Composio) error: {err_msg}")
+            data_obj = resp_obj.get("data") if isinstance(resp_obj.get("data"), dict) else {}
+            bill_obj = data_obj.get("bill") if isinstance(data_obj.get("bill"), dict) else data_obj
+            ext_ref = str(
+                (bill_obj or {}).get("bill_id")
+                or (bill_obj or {}).get("bill_number")
+                or bill_args["bill_number"]
+            )
+            return conn.id, ext_ref, {"ok": True, "bill": bill_obj, "composio": comp_res}
+
         async def _call(tok: TokenSet) -> dict[str, Any]:
             bill_payload = dict(payload)
             if not bill_payload.get("vendor_id"):

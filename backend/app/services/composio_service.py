@@ -19,6 +19,7 @@ PROVIDER_TO_TOOLKIT: dict[str, str] = {
     "slack": "slack",
     "hubspot": "hubspot",
     "stripe": "stripe",
+    "zoho_books": "zoho_books",
 }
 
 _SESSION_CACHE: dict[str, str] = {}
