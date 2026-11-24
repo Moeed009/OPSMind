@@ -571,6 +571,7 @@ def activate_department_workflow(
 
     if active_ver and active_ver.id != latest.id:
         active_ver.status = WorkflowVersionStatus.ARCHIVED
+        db.flush()
 
     latest.status = WorkflowVersionStatus.PUBLISHED
     latest.published_by = user_id
