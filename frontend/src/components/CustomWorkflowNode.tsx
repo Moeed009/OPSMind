@@ -115,20 +115,20 @@ export const CustomWorkflowNode = memo(({ data, selected }: NodeProps) => {
 
   return (
     <div
-      className={`group relative min-w-[235px] max-w-[265px] overflow-hidden rounded-[var(--radius-xl)] border bg-[var(--surface)] shadow-[var(--shadow-sm)] transition-all duration-150 select-none ${
+      className={`group relative min-w-[235px] max-w-[265px] overflow-visible rounded-[var(--radius-xl)] border bg-[var(--surface)] shadow-[var(--shadow-sm)] transition-all duration-150 select-none ${
         selected
           ? 'border-[var(--primary)] ring-2 ring-[var(--primary-glow)] shadow-[var(--shadow-md)]'
           : 'border-[var(--border)] hover:border-[var(--border-hover)] hover:shadow-[var(--shadow-md)]'
       }`}
     >
       {/* n8n-style colored left accent stripe */}
-      <div className={`absolute inset-y-0 left-0 w-1 ${theme.accentBar}`} />
+      <div className={`pointer-events-none absolute inset-y-0 left-0 w-1 rounded-l-[var(--radius-xl)] ${theme.accentBar}`} />
 
       {!isTrigger && (
         <Handle
           type="target"
           position={Position.Left}
-          className="!-left-1.5 !h-3 !w-3 !rounded-full !border-2 !border-[var(--surface)] !bg-[var(--text-muted)] transition-transform hover:!scale-125"
+          className="!-left-2 !z-10 !h-3.5 !w-3.5 !rounded-full !border-2 !border-[var(--surface)] !bg-[var(--text-muted)] transition-transform hover:!scale-125 hover:!bg-[var(--primary)] cursor-crosshair"
         />
       )}
 
@@ -169,21 +169,21 @@ export const CustomWorkflowNode = memo(({ data, selected }: NodeProps) => {
             type="source"
             position={Position.Right}
             style={{ top: '34%' }}
-            className="!-right-1.5 !h-3 !w-3 !rounded-full !border-2 !border-[var(--surface)] !bg-emerald-500 transition-transform hover:!scale-125"
+            className="!-right-2 !z-10 !h-3.5 !w-3.5 !rounded-full !border-2 !border-[var(--surface)] !bg-emerald-500 transition-transform hover:!scale-125 cursor-crosshair"
           />
           <Handle
             id="false"
             type="source"
             position={Position.Right}
             style={{ top: '68%' }}
-            className="!-right-1.5 !h-3 !w-3 !rounded-full !border-2 !border-[var(--surface)] !bg-rose-500 transition-transform hover:!scale-125"
+            className="!-right-2 !z-10 !h-3.5 !w-3.5 !rounded-full !border-2 !border-[var(--surface)] !bg-rose-500 transition-transform hover:!scale-125 cursor-crosshair"
           />
         </>
       ) : (
         <Handle
           type="source"
           position={Position.Right}
-          className="!-right-1.5 !h-3 !w-3 !rounded-full !border-2 !border-[var(--surface)] !bg-[var(--primary)] transition-transform hover:!scale-125"
+          className="!-right-2 !z-10 !h-3.5 !w-3.5 !rounded-full !border-2 !border-[var(--surface)] !bg-[var(--primary)] transition-transform hover:!scale-125 cursor-crosshair"
         />
       )}
     </div>
