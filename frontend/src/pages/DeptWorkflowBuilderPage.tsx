@@ -297,31 +297,81 @@ export default function DeptWorkflowBuilderPage() {
     () =>
       nodes.map((n) => {
         const d = n.data as Record<string, unknown>;
-        return {
+        const nodeType = (d.type as DeptWorkflowNode['type']) ?? 'agent';
+        const base = {
           id: n.id,
-          type: (d.type as DeptWorkflowNode['type']) ?? 'agent',
+          type: nodeType,
           label: (d.label as string) ?? n.id,
-          prompt: (d.prompt as string | null) ?? null,
-          system_prompt: (d.system_prompt as string | null) ?? null,
-          labels: (d.labels as string[] | null) ?? null,
-          output_schema: (d.output_schema as Record<string, unknown> | null) ?? null,
-          confidence_threshold:
-            typeof d.confidence_threshold === 'number' ? d.confidence_threshold : 0,
-          provider: (d.provider as DeptWorkflowNode['provider']) ?? 'auto',
-          model: (d.model as string | null) ?? null,
-          query_template: d.query_template as string | undefined,
-          top_k: typeof d.top_k === 'number' ? d.top_k : undefined,
-          include_company_shared:
-            typeof d.include_company_shared === 'boolean' ? d.include_company_shared : undefined,
-          mode: d.mode as DeptWorkflowNode['mode'],
-          require_sources: typeof d.require_sources === 'boolean' ? d.require_sources : undefined,
-          expression: d.expression as string | undefined,
-          role: d.role as DeptWorkflowNode['role'],
-          timeout_hours: (d.timeout_hours as number | null) ?? null,
-          action: d.action as string | undefined,
+        };
+
+        if (nodeType === 'classify') {
+          return {
+            ...base,
+            prompt: (d.prompt as string | null) ?? null,
+            labels: (d.labels as string[] | null) ?? null,
+            confidence_threshold:
+              typeof d.confidence_threshold === 'number' ? d.confidence_threshold : 0,
+            provider: (d.provider as DeptWorkflowNode['provider']) ?? 'auto',
+            model: (d.model as string | null) ?? null,
+          };
+        }
+        if (nodeType === 'extract') {
+          return {
+            ...base,
+            prompt: (d.prompt as string | null) ?? null,
+            output_schema: (d.output_schema as Record<string, unknown> | null) ?? null,
+            confidence_threshold:
+              typeof d.confidence_threshold === 'number' ? d.confidence_threshold : 0,
+            provider: (d.provider as DeptWorkflowNode['provider']) ?? 'auto',
+            model: (d.model as string | null) ?? null,
+          };
+        }
+        if (nodeType === 'agent') {
+          return {
+            ...base,
+            prompt: (d.prompt as string | null) ?? null,
+            system_prompt: (d.system_prompt as string | null) ?? null,
+            require_sources: typeof d.require_sources === 'boolean' ? d.require_sources : false,
+            confidence_threshold:
+              typeof d.confidence_threshold === 'number' ? d.confidence_threshold : 0,
+            provider: (d.provider as DeptWorkflowNode['provider']) ?? 'auto',
+            model: (d.model as string | null) ?? null,
+          };
+        }
+        if (nodeType === 'retrieve') {
+          return {
+            ...base,
+            query_template: (d.query_template as string) || '{{trigger.body}}',
+            top_k: typeof d.top_k === 'number' ? d.top_k : 5,
+            include_company_shared:
+              typeof d.include_company_shared === 'boolean' ? d.include_company_shared : true,
+            mode: (d.mode as DeptWorkflowNode['mode']) ?? 'knowledge',
+          };
+        }
+        if (nodeType === 'condition') {
+          return {
+            ...base,
+            expression: (d.expression as string) || 'True',
+          };
+        }
+        if (nodeType === 'approval') {
+          return {
+            ...base,
+            role: (d.role as DeptWorkflowNode['role']) ?? 'reviewer',
+            timeout_hours: (d.timeout_hours as number | null) ?? null,
+          };
+        }
+        if (nodeType === 'wait') {
+          return {
+            ...base,
+            wait_seconds: typeof d.wait_seconds === 'number' ? d.wait_seconds : 60,
+            until_expression: (d.until_expression as string | null) ?? null,
+          };
+        }
+        return {
+          ...base,
+          action: (d.action as string) || 'gmail.send_reply',
           params: (d.params as Record<string, unknown>) ?? {},
-          wait_seconds: typeof d.wait_seconds === 'number' ? d.wait_seconds : undefined,
-          until_expression: (d.until_expression as string | null) ?? null,
         };
       }),
     [nodes],
