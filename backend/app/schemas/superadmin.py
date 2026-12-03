@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -289,3 +290,105 @@ class SecurityLogOut(_Out):
     target_id: str | None = None
     ip_address: str | None = None
     details: dict
+
+
+# ---------------------------------------------------------------- operations
+class OpsRunOut(_Out):
+    run_id: uuid.UUID
+    tenant_id: uuid.UUID
+    tenant_name: str
+    department_id: uuid.UUID | None = None
+    workflow_id: uuid.UUID | None = None
+    workflow_name: str | None = None
+    status: str
+    trigger_source: str
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    cancel_requested_at: datetime | None = None
+
+
+class RunCancelOut(_Out):
+    run_id: uuid.UUID
+    state: str
+
+
+class OpsWorkflowOut(_Out):
+    workflow_id: uuid.UUID
+    workflow_name: str
+    tenant_id: uuid.UUID
+    tenant_name: str
+    department_id: uuid.UUID | None = None
+    state: str
+    platform_paused_at: datetime | None = None
+
+
+class WorkflowControlOut(_Out):
+    workflow_id: uuid.UUID
+    state: str
+    platform_paused_at: datetime | None = None
+
+
+class OpsConnectionOut(_Out):
+    connection_id: uuid.UUID
+    tenant_id: uuid.UUID
+    tenant_name: str
+    department_id: uuid.UUID | None = None
+    provider: str
+    status: str
+    last_health_check_at: datetime | None = None
+
+
+class PollQueuedOut(_Out):
+    connection_id: uuid.UUID
+    state: str = "queued"
+
+
+class AiControlRequest(LifecycleRequest):
+    mode: Literal["default", "groq_first", "gemini_first", "groq_only", "gemini_only", "all_off"]
+    confirmation_phrase: str | None = Field(default=None, max_length=50)
+
+
+class AiControlOut(_Out):
+    mode: str
+    reason: str | None = None
+    updated_at: datetime
+    default_primary: str
+    default_fallback: str
+    groq_configured: bool
+    gemini_configured: bool
+
+
+class StorageJobOut(_Out):
+    """Never includes the file path."""
+
+    id: uuid.UUID
+    former_tenant_id: uuid.UUID
+    status: str
+    attempts: int
+    next_attempt_at: datetime
+    last_error: str | None = None
+    created_at: datetime
+
+
+# ---------------------------------------------------------------- alerts
+class AlertOut(_Out):
+    id: uuid.UUID
+    kind: str
+    severity: str
+    status: str
+    tenant_id: uuid.UUID | None = None
+    tenant_name: str | None = None
+    details: dict
+    first_seen_at: datetime
+    last_seen_at: datetime
+    resolved_at: datetime | None = None
+    acknowledged_at: datetime | None = None
+
+
+class AlertSummaryOut(_Out):
+    critical: int
+    warning: int
+    acknowledged: int
+    critical_kinds: list[str]
+    infra_checked: bool

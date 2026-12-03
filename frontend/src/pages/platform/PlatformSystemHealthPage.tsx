@@ -10,6 +10,8 @@ const PROBE_LABELS: Record<string, string> = {
   supabase_storage: 'File storage',
   redis: 'Redis',
   celery: 'Background workers',
+  task_queue: 'Task queue',
+  scheduler: 'Scheduler',
 };
 
 export default function PlatformSystemHealthPage() {

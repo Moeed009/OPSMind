@@ -1,7 +1,7 @@
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Alert, AuthLayout, Button, ErrorState, Input } from '../components/ui';
+import { Alert, AuthLayout, Button, ErrorState, Input } from '../components/kit';
 import { api, getErrorMessage } from '../lib/api';
 import { encryptAuthPayload } from '../lib/payloadCrypto';
 import { MIN_PASSWORD_LENGTH, type MessageResult } from '../lib/types';
@@ -102,7 +102,7 @@ export default function ResetPasswordPage() {
           title="Invalid or expired reset link"
           message={linkError ?? 'This reset link is invalid or has expired.'}
         />
-        <p className="text-center text-xs text-[var(--text-muted)]">
+        <p className="text-center text-[13px] text-[var(--text-muted)]">
           <Link to="/forgot-password" className="font-medium text-[var(--primary)] hover:underline">
             Request a new link
           </Link>
@@ -156,7 +156,7 @@ export default function ResetPasswordPage() {
             if (reset.isError) reset.reset();
           }}
         />
-        <Button type="submit" className="w-full" loading={reset.isPending}>
+        <Button type="submit" size="lg" className="w-full" loading={reset.isPending}>
           Update password
         </Button>
       </form>

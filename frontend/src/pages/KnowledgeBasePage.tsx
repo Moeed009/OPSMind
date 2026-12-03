@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BookOpen, CheckCircle2, Cloud, FileText, Plus, Trash2, Upload } from 'lucide-react';
+import { Building2, ExternalLink, FileText, Globe, Plus, Trash2, Upload } from 'lucide-react';
 import {
   createKnowledgeDocument,
   deleteKnowledgeDocument,
@@ -13,21 +13,20 @@ import { useDepartments } from '../lib/departmentsApi';
 import { useActiveTenant } from '../lib/hooks';
 import {
   Alert,
-  Badge,
   Button,
   Card,
-  CardContent,
-  CardHeader,
   ConfirmDialog,
   Dialog,
   EmptyState,
   ErrorState,
   Input,
   PageHeader,
+  Segmented,
   Select,
   Skeleton,
+  Textarea,
   useToast,
-} from '../components/ui';
+} from '../components/kit';
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
@@ -84,7 +83,7 @@ export default function KnowledgeBasePage() {
       toast({
         variant: 'success',
         title: 'Document indexed',
-        description: 'Saved to Supabase Storage and indexed for workflow Retrieve nodes.',
+        description: 'Workflows can now search it.',
       });
     },
     onError: (err: unknown) => {
@@ -99,8 +98,8 @@ export default function KnowledgeBasePage() {
       void queryClient.invalidateQueries({ queryKey: ['knowledge', active?.id] });
       toast({
         variant: 'success',
-        title: 'File uploaded & indexed',
-        description: 'Document saved to Supabase Storage (knowledge-docs) and chunks embedded.',
+        title: 'File uploaded and indexed',
+        description: 'Workflows can now search it.',
       });
     },
     onError: (err: unknown) => {
@@ -130,7 +129,7 @@ export default function KnowledgeBasePage() {
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (scope === 'department_private' && !departmentId) {
-      setFormError('Please select a department for Department Private scope.');
+      setFormError('Select which department can use this document.');
       return;
     }
 
@@ -170,7 +169,7 @@ export default function KnowledgeBasePage() {
     <div className="space-y-6">
       <PageHeader
         title="Knowledge Base"
-        description="Upload operational playbooks and SOPs used by workflow Retrieve and AI Agent steps."
+        description="Playbooks and SOPs your workflows use to ground AI answers."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {departments.length > 0 && (
@@ -187,13 +186,8 @@ export default function KnowledgeBasePage() {
                 ))}
               </Select>
             )}
-            <Badge variant="success">
-              <BookOpen className="h-3 w-3" />
-              RAG Context Store
-            </Badge>
             {canEdit && (
               <Button
-                size="sm"
                 onClick={() => {
                   setFormError(null);
                   setScope(isCompanyAdmin ? 'company_shared' : 'department_private');
@@ -204,7 +198,7 @@ export default function KnowledgeBasePage() {
                 }}
               >
                 <Plus className="h-4 w-4" />
-                Add Document
+                Add document
               </Button>
             )}
           </div>
@@ -212,9 +206,10 @@ export default function KnowledgeBasePage() {
       />
 
       {isLoading ? (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <Skeleton className="h-40 w-full" />
-          <Skeleton className="h-40 w-full" />
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" role="status" aria-label="Loading documents">
+          <Skeleton className="h-44 w-full" />
+          <Skeleton className="h-44 w-full" />
+          <Skeleton className="h-44 w-full" />
         </div>
       ) : isError ? (
         <ErrorState
@@ -225,124 +220,136 @@ export default function KnowledgeBasePage() {
       ) : docs.length === 0 ? (
         <EmptyState
           icon={FileText}
-          title="No Knowledge Documents Indexed"
-          description="Add your company SOPs and policies so workflow Retrieve nodes can ground AI responses in verified facts."
+          title="No documents yet"
+          description="Add company SOPs and policies so AI steps answer from your own material."
           action={
             canEdit ? (
               <Button size="sm" onClick={() => setFormOpen(true)}>
                 <Plus className="h-4 w-4" />
-                Add Document
+                Add document
               </Button>
             ) : undefined
           }
         />
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {docs.map((doc) => (
-            <Card key={doc.id} className="flex flex-col justify-between gap-4">
-              <div className="space-y-2">
-                <CardHeader className="pb-1">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <FileText className="h-4 w-4 shrink-0 text-[var(--primary)]" />
-                      <h3 className="truncate text-sm font-semibold text-[var(--text)]">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {docs.map((doc) => {
+            const isPrivate = doc.scope === 'department_private';
+            const ScopeIcon = isPrivate ? Building2 : Globe;
+            const departmentName = departments.find((d) => d.id === doc.department_id)?.name;
+            const canDelete =
+              doc.scope === 'company_shared'
+                ? isCompanyAdmin
+                : isCompanyAdmin || writableDepartments.some((d) => d.id === doc.department_id);
+            return (
+              <Card key={doc.id} className="flex flex-col">
+                <div className="flex-1 p-5">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface-muted)] text-[var(--text-muted)]">
+                      <FileText className="h-[18px] w-[18px]" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="truncate text-sm font-semibold text-[var(--text)]" title={doc.title}>
                         {doc.title}
                       </h3>
+                      <p className="mt-0.5 flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                        <ScopeIcon className="h-3 w-3 shrink-0" />
+                        <span className="truncate">
+                          {isPrivate ? (departmentName ?? 'Department private') : 'Company shared'}
+                        </span>
+                      </p>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      {doc.storage_path && (
-                        <Badge variant="neutral">
-                          <Cloud className="h-3 w-3" />
-                          Stored
-                        </Badge>
-                      )}
-                      <Badge variant={doc.scope === 'department_private' ? 'warning' : 'neutral'}>
-                        {doc.scope === 'department_private' ? 'Dept Private' : 'Company Shared'}
-                      </Badge>
-                      <Badge variant="success">
-                        <CheckCircle2 className="h-3 w-3" />
-                        {doc.chunk_count} {doc.chunk_count === 1 ? 'chunk' : 'chunks'}
-                      </Badge>
-                    </div>
+                    {doc.source_url && /^https?:/i.test(doc.source_url) && (
+                      <a
+                        href={doc.source_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`Open reference for ${doc.title}`}
+                        className="rounded p-1 text-[var(--text-subtle)] hover:text-[var(--text)]"
+                      >
+                        <ExternalLink className="h-4 w-4" />
+                      </a>
+                    )}
                   </div>
-                </CardHeader>
-                <CardContent>
-                  <p className="line-clamp-3 text-xs leading-relaxed text-[var(--text-muted)]">
+                  <p className="mt-3 line-clamp-3 text-[13px] leading-relaxed text-[var(--text-muted)]">
                     {doc.preview || 'No preview available'}
                   </p>
-                </CardContent>
-              </div>
+                </div>
 
-              <div className="flex items-center justify-between border-t border-[var(--border)] px-5 pb-4 pt-3 text-xs text-[var(--text-subtle)]">
-                <span>Indexed {new Date(doc.created_at).toLocaleDateString()}</span>
-                {(doc.scope === 'company_shared'
-                  ? isCompanyAdmin
-                  : isCompanyAdmin ||
-                    writableDepartments.some((d) => d.id === doc.department_id)) && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setConfirmDelete(doc)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
-                    Delete
-                  </Button>
-                )}
-              </div>
-            </Card>
-          ))}
+                <div className="flex min-h-12 items-center justify-between gap-3 border-t border-[var(--border)] px-5 py-2 text-xs text-[var(--text-subtle)]">
+                  <span>
+                    {[
+                      `${doc.chunk_count} ${doc.chunk_count === 1 ? 'chunk' : 'chunks'}`,
+                      doc.storage_path ? 'File stored' : null,
+                      `Indexed ${new Date(doc.created_at).toLocaleDateString()}`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                  {canDelete && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="px-2 hover:text-[var(--danger)]"
+                      aria-label={`Delete ${doc.title}`}
+                      onClick={() => setConfirmDelete(doc)}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  )}
+                </div>
+              </Card>
+            );
+          })}
         </div>
       )}
 
       <Dialog
         open={formOpen}
         onOpenChange={setFormOpen}
-        title="Upload or Index Knowledge Document"
-        description="Files are stored in Supabase Storage (knowledge-docs), chunked, and embedded for RAG retrieval."
+        title="Add a document"
+        description="Documents are stored, split into chunks and indexed for AI steps to search."
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           {formError && <Alert kind="error">{formError}</Alert>}
-          <div className="grid grid-cols-2 gap-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-muted)] p-1">
-            <button
-              type="button"
-              onClick={() => {
-                setInputMode('file');
-                setFormError(null);
-              }}
-              className={`flex items-center justify-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-xs font-medium transition ${
-                inputMode === 'file'
-                  ? 'bg-[var(--surface)] text-[var(--text)] shadow-[var(--shadow-xs)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-              }`}
-            >
-              <Upload className="h-3.5 w-3.5" />
-              Upload File (.pdf, .docx, .txt, .md)
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setInputMode('text');
-                setFormError(null);
-              }}
-              className={`flex items-center justify-center gap-1.5 rounded-[var(--radius-sm)] px-3 py-1.5 text-xs font-medium transition ${
-                inputMode === 'text'
-                  ? 'bg-[var(--surface)] text-[var(--text)] shadow-[var(--shadow-xs)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-              }`}
-            >
-              <FileText className="h-3.5 w-3.5" />
-              Paste Text / SOP
-            </button>
-          </div>
+          <Segmented
+            label="Document source"
+            className="w-full"
+            value={inputMode}
+            onChange={(mode) => {
+              setInputMode(mode);
+              setFormError(null);
+            }}
+            options={[
+              {
+                value: 'file',
+                label: (
+                  <>
+                    <Upload className="h-3.5 w-3.5" />
+                    Upload file
+                  </>
+                ),
+              },
+              {
+                value: 'text',
+                label: (
+                  <>
+                    <FileText className="h-3.5 w-3.5" />
+                    Paste text
+                  </>
+                ),
+              },
+            ]}
+          />
 
           {inputMode === 'file' && (
             <div className="space-y-1.5">
               <label
                 htmlFor="kb-file-upload"
-                className="block text-xs font-medium text-[var(--text-muted)]"
+                className="block text-[13px] font-medium text-[var(--text)]"
               >
-                Document File (.pdf, .docx, .txt, .md — max 10 MB)
+                File (.pdf, .docx, .txt or .md, up to 10 MB)
               </label>
               <input
                 id="kb-file-upload"
@@ -356,7 +363,7 @@ export default function KnowledgeBasePage() {
                     setTitle(defaultName);
                   }
                 }}
-                className="block w-full rounded-[var(--radius-md)] border border-dashed border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-xs text-[var(--text)] file:mr-3 file:rounded-[var(--radius-sm)] file:border-0 file:bg-[var(--primary)]/10 file:px-3 file:py-1 file:text-xs file:font-medium file:text-[var(--primary)] hover:border-[var(--primary)]"
+                className="block w-full rounded-[var(--radius-md)] border border-dashed border-[var(--border)] bg-[var(--surface)] px-3 py-4 text-[13px] text-[var(--text)] file:mr-3 file:cursor-pointer file:rounded-[var(--radius-md)] file:border-0 file:bg-[var(--primary-soft)] file:px-3 file:py-1.5 file:text-[13px] file:font-medium file:text-[var(--primary)] hover:border-[var(--primary)]"
               />
               {selectedFile && (
                 <p className="text-xs text-[var(--text-subtle)]">
@@ -368,28 +375,28 @@ export default function KnowledgeBasePage() {
           )}
 
           <Input
-            label={inputMode === 'file' ? 'Document Title (auto-filled from filename)' : 'Document Title'}
+            label={inputMode === 'file' ? 'Title (filled in from the file name)' : 'Title'}
             required={inputMode === 'text'}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="e.g., Billing Refund & Escalation Policy"
           />
           <Input
-            label="Reference URL (Optional)"
+            label="Reference URL (optional)"
             type="url"
             value={sourceUrl}
             onChange={(e) => setSourceUrl(e.target.value)}
             placeholder="https://internal.company.com/sop/billing"
           />
           <Select
-            label="Visibility Scope"
+            label="Who can use it"
             value={scope}
             onChange={(e) => setScope(e.target.value as 'company_shared' | 'department_private')}
           >
             {isCompanyAdmin && (
-              <option value="company_shared">Company Shared (all departments)</option>
+              <option value="company_shared">All departments</option>
             )}
-            <option value="department_private">Department Private</option>
+            <option value="department_private">One department only</option>
           </Select>
           {scope === 'department_private' && (
             <Select
@@ -398,7 +405,7 @@ export default function KnowledgeBasePage() {
               value={departmentId}
               onChange={(e) => setDepartmentId(e.target.value)}
             >
-              <option value="">Select department...</option>
+              <option value="">Select department</option>
               {departments.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name}
@@ -407,34 +414,24 @@ export default function KnowledgeBasePage() {
             </Select>
           )}
           {inputMode === 'text' && (
-            <div className="space-y-1.5">
-              <label
-                htmlFor="kb-sop-content"
-                className="block text-xs font-medium text-[var(--text-muted)]"
-              >
-                SOP Content / Guidelines
-              </label>
-              <textarea
-                id="kb-sop-content"
-                rows={5}
-                required
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                placeholder="Paste standard operating procedures, SLA rules, or refund policies here..."
-                className="block w-full rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)] placeholder:text-[var(--text-subtle)] shadow-[var(--shadow-xs)] focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--primary)]/20 focus:outline-none"
-              />
-            </div>
+            <Textarea
+              label="Content"
+              rows={6}
+              required
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              placeholder="Paste standard operating procedures, SLA rules or refund policies"
+            />
           )}
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" size="sm" onClick={() => setFormOpen(false)}>
+            <Button type="button" variant="secondary" onClick={() => setFormOpen(false)}>
               Cancel
             </Button>
             <Button
               type="submit"
-              size="sm"
               loading={createMut.isPending || uploadMut.isPending}
             >
-              {inputMode === 'file' ? 'Upload & Index Document' : 'Save & Index Chunks'}
+              {inputMode === 'file' ? 'Upload and index' : 'Save and index'}
             </Button>
           </div>
         </form>

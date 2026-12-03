@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.ai.control import require_ai_mode
 from app.ai.exceptions import (
     AIError,
     AIMalformedResponseError,
@@ -234,6 +235,7 @@ class DepartmentAiService:
                 cfg["type"] = "ai"
             node = AINode.model_validate(cfg)
         settings = get_settings()
+        mode = require_ai_mode(db) if db is not None else "default"
 
         # Per-tenant daily/monthly token & USD budget enforcement
         corr_id = uuid.uuid4().hex[:16]
@@ -348,6 +350,7 @@ class DepartmentAiService:
                 user_content=user_content,
                 response_schema=node.output_schema,
                 model_override=node.model,
+                mode=mode,
             )
             last_res = res
             total_in += res.input_tokens
@@ -367,6 +370,7 @@ class DepartmentAiService:
                     user_content=f"{user_content}\n\n{repair_prompt}",
                     response_schema=node.output_schema,
                     model_override=node.model,
+                    mode=mode,
                 )
                 last_res = repair_res
                 total_in += repair_res.input_tokens

@@ -69,6 +69,12 @@ class AIProviderUnavailableError(AIError):
     retryable = True
 
 
+class AIDisabledByPlatformError(AIError):
+    """Raised when the Super Admin turned AI off, or the platform AI setting cannot be read."""
+
+    retryable = False
+
+
 class AIMalformedResponseError(AIError):
     """Raised when the provider response is empty, non-JSON when JSON is required, or structurally invalid."""
 

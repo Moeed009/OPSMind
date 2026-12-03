@@ -133,3 +133,30 @@ def delete_knowledge_doc_from_supabase_storage(
     except Exception as exc:
         logger.warning("Best-effort Supabase Storage delete failed for %s: %s", cleaned_path, type(exc).__name__)
         return False
+
+
+def delete_storage_batch(
+    paths: list[str], *, http_client: httpx.Client | None = None
+) -> str | None:
+    """Delete up to 100 objects in one call. Returns None, or an error category safe to show."""
+    settings = get_settings()
+    base_url = (settings.supabase_url or "").rstrip("/")
+    key = (settings.supabase_service_role_key or "").strip()
+    bucket = (settings.supabase_knowledge_bucket or "knowledge-docs").strip()
+    if not base_url or not key:
+        return "not_configured"
+    url = f"{base_url}/storage/v1/object/{bucket}"
+    headers = {"Authorization": f"Bearer {key}", "apikey": key, "Content-Type": "application/json"}
+    client = http_client if http_client is not None else _default_storage_http_client
+    try:
+        if client is not None:
+            resp = client.request("DELETE", url, json={"prefixes": paths}, headers=headers)
+        else:
+            with httpx.Client(timeout=15.0) as own:
+                resp = own.request("DELETE", url, json={"prefixes": paths}, headers=headers)
+    except httpx.TimeoutException:
+        return "timeout"
+    except httpx.HTTPError as exc:
+        logger.warning("Storage cleanup transport error: %s", type(exc).__name__)
+        return "transport_error"
+    return None if resp.status_code < 400 else f"http_{resp.status_code}"

@@ -174,6 +174,14 @@ def _get_workflow_and_versions(
     return wf, latest, active_ver
 
 
+def _reject_if_platform_paused(wf: Workflow) -> None:
+    if wf.platform_paused_at is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This workflow is paused by the platform administrator. Contact support to resume it.",
+        )
+
+
 def _to_out(wf: Workflow, latest: WorkflowVersion, active_ver: WorkflowVersion | None) -> DeptWorkflowOut:
     return DeptWorkflowOut(
         id=wf.id,
@@ -650,6 +658,7 @@ def activate_department_workflow(
             status.HTTP_409_CONFLICT,
             f"Workflow must be in_review before activation (current: {_to_lifecycle_status(latest.status)}).",
         )
+    _reject_if_platform_paused(wf)
 
     validate_required_connectors(
         db,
@@ -943,6 +952,7 @@ def resume_department_workflow(
             status.HTTP_409_CONFLICT,
             "Only a paused workflow can be resumed.",
         )
+    _reject_if_platform_paused(wf)
 
     enforce_plan_limit(db, tenant_id, "active_workflows")
 

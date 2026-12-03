@@ -23,12 +23,14 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const SignupPage = lazy(() => import('./pages/SignupPage'));
 
 // Platform (Super Admin) console: separate session, separate route tree under /platform.
+const PlatformAlertsPage = lazy(() => import('./pages/platform/PlatformAlertsPage'));
 const PlatformAiUsagePage = lazy(() => import('./pages/platform/PlatformAiUsagePage'));
 const PlatformCompaniesPage = lazy(() => import('./pages/platform/PlatformCompaniesPage'));
 const PlatformCompanyDetailPage = lazy(() => import('./pages/platform/PlatformCompanyDetailPage'));
 const PlatformIntegrationsPage = lazy(() => import('./pages/platform/PlatformIntegrationsPage'));
 const PlatformLoginPage = lazy(() => import('./pages/platform/PlatformLoginPage'));
 const PlatformMfaSetupPage = lazy(() => import('./pages/platform/PlatformMfaSetupPage'));
+const PlatformOperationsPage = lazy(() => import('./pages/platform/PlatformOperationsPage'));
 const PlatformOverviewPage = lazy(() => import('./pages/platform/PlatformOverviewPage'));
 const PlatformSecurityLogsPage = lazy(() => import('./pages/platform/PlatformSecurityLogsPage'));
 const PlatformSecurityPage = lazy(() => import('./pages/platform/PlatformSecurityPage'));
@@ -94,6 +96,8 @@ export default function App() {
               <Route path="users" element={<PlatformUsersPage />} />
               <Route path="users/:id" element={<PlatformUserDetailPage />} />
               <Route path="workflows" element={<PlatformWorkflowsPage />} />
+              <Route path="alerts" element={<PlatformAlertsPage />} />
+              <Route path="operations" element={<PlatformOperationsPage />} />
               <Route path="ai-usage" element={<PlatformAiUsagePage />} />
               <Route path="integrations" element={<PlatformIntegrationsPage />} />
               <Route path="system-health" element={<PlatformSystemHealthPage />} />

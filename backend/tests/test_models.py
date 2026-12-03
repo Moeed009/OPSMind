@@ -10,6 +10,10 @@ GLOBAL_TABLES = {
     "platform_admin_recovery_codes",
     "platform_admin_mfa_challenges",
     "platform_admin_sessions",
+    "platform_ai_control",
+    "storage_cleanup_jobs",
+    "platform_alerts",
+    "platform_heartbeats",
 }
 
 

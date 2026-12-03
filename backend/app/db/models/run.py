@@ -46,6 +46,13 @@ class Run(UUIDPrimaryKeyMixin, TimestampMixin, TenantScopedMixin, Base):
             postgresql_where=text("scheduled_for IS NOT NULL"),
         ),
         Index(
+            "ix_runs_in_progress",
+            "status",
+            "updated_at",
+            postgresql_where=text("status IN ('queued', 'running', 'retrying')"),
+        ),
+        Index("ix_runs_finished_at", "finished_at"),
+        Index(
             "ix_runs_active",
             "tenant_id",
             "status",

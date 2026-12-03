@@ -1,4 +1,14 @@
 import { ApiError, getErrorMessage } from './api';
+import type { AiMode, PlatformAlert } from './saTypes';
+
+export const AI_MODE_LABELS: Record<AiMode, string> = {
+  default: 'Default (server settings)',
+  groq_first: 'Groq first, Gemini as fallback',
+  gemini_first: 'Gemini first, Groq as fallback',
+  groq_only: 'Groq only',
+  gemini_only: 'Gemini only',
+  all_off: 'AI off',
+};
 
 /**
  * Message for a failed permanent delete. The server answers 422 when the typed confirmation does not
@@ -146,4 +156,42 @@ export function localToIso(value: string): string | undefined {
   if (!value) return undefined;
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+}
+
+const ALERT_LABELS: Record<string, string> = {
+  beat_down: 'Scheduler is not running',
+  worker_down: 'Background workers are not processing tasks',
+  redis_down: 'Redis is unreachable',
+  queue_backlog: 'Task queue is backing up',
+  run_queued_stuck: 'Runs stuck in queue',
+  run_running_stuck: 'Runs stuck while running',
+  connector_failing: 'Connections failing for over an hour',
+  failure_spike: 'Many runs are failing',
+  storage_cleanup_dead: 'File deletions gave up',
+  ai_override_active: 'AI override active for over a day',
+  login_attack: 'Many failed Super Admin sign-ins',
+  refresh_reuse: 'Super Admin session token was replayed',
+};
+
+export function alertLabel(kind: string): string {
+  return ALERT_LABELS[kind] ?? humanize(kind);
+}
+
+export function alertDetail(alert: Pick<PlatformAlert, 'kind' | 'details'>): string {
+  const d = alert.details;
+  switch (alert.kind) {
+    case 'beat_down':
+    case 'worker_down':
+      return typeof d.last_heartbeat_at === 'string'
+        ? `Last heartbeat ${formatDateTime(d.last_heartbeat_at)}.`
+        : 'No heartbeat recorded yet.';
+    case 'queue_backlog':
+      return `${String(d.depth)} tasks waiting.`;
+    case 'failure_spike':
+      return `${String(d.failed)} of ${String(d.total)} runs failed in the last hour.`;
+    case 'ai_override_active':
+      return AI_MODE_LABELS[d.mode as AiMode] ?? '';
+    default:
+      return typeof d.count === 'number' ? `${d.count} affected.` : '';
+  }
 }

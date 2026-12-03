@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Alert, AuthLayout, Button, Input } from '../components/ui';
+import { Alert, AuthLayout, Button, Input } from '../components/kit';
 import { api, getErrorMessage, resolveSafeRedirect } from '../lib/api';
 import { encryptAuthPayload } from '../lib/payloadCrypto';
 
@@ -47,7 +47,7 @@ export default function LoginPage() {
   return (
     <AuthLayout
       title="Log in"
-      subtitle="Welcome back to OpsMind."
+      subtitle="Use your work email to continue."
       footer={
         <>
           New here?{' '}
@@ -89,10 +89,10 @@ export default function LoginPage() {
             if (fieldErrors.password) setFieldErrors((prev) => ({ ...prev, password: undefined }));
           }}
         />
-        <Button type="submit" className="w-full" loading={login.isPending || login.isSuccess}>
+        <Button type="submit" size="lg" className="w-full" loading={login.isPending || login.isSuccess}>
           Log in
         </Button>
-        <p className="text-center text-xs">
+        <p className="text-center text-[13px]">
           <Link
             to="/forgot-password"
             className="text-[var(--text-muted)] hover:text-[var(--text)] hover:underline"

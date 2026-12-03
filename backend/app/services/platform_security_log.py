@@ -1,4 +1,3 @@
-"""Append-only platform security logger (persists to platform_security_logs)."""
 from __future__ import annotations
 
 import logging

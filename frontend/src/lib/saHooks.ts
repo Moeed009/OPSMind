@@ -2,7 +2,9 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { encryptAuthPayload } from './payloadCrypto';
 import { saApi, toQuery } from './saApi';
 import type {
+  AiControl,
   AiUsage,
+  AlertSummary,
   CompanyAction,
   CompanyDepartment,
   CompanyDetail,
@@ -13,8 +15,13 @@ import type {
   MfaConfirmOut,
   MfaRecoveryCodesOut,
   MfaSetupOut,
+  OpsConnection,
+  OpsRun,
+  OpsTarget,
+  OpsWorkflow,
   Overview,
   Paginated,
+  PlatformAlert,
   PlatformUser,
   PurgeInput,
   PurgeResult,
@@ -22,6 +29,7 @@ import type {
   SaAdmin,
   SaSession,
   SecurityLog,
+  StorageJob,
   SuperAdminSessionItem,
   SuperAdminSessionList,
   SystemHealth,
@@ -39,6 +47,8 @@ export const saKeys = {
   users: ['sa', 'users'] as const,
   user: (id: string) => ['sa', 'user', id] as const,
   overview: ['sa', 'overview'] as const,
+  ops: ['sa', 'ops'] as const,
+  alerts: ['sa', 'alerts'] as const,
 };
 
 // ------------------------------------------------------------------ session
@@ -325,5 +335,116 @@ export function useSecurityLogs(params: SecurityLogParams) {
     queryKey: ['sa', 'security-logs', params],
     queryFn: () => saApi<Paginated<SecurityLog>>(`/security-logs${toQuery({ page_size: 25, ...params })}`),
     placeholderData: keepPreviousData,
+  });
+}
+
+// --------------------------------------------------------------- operations
+
+const OPS_PAGE_SIZE = 25;
+
+export function useOpsRuns(page: number, status: string) {
+  return useQuery({
+    queryKey: [...saKeys.ops, 'runs', page, status],
+    queryFn: () =>
+      saApi<Paginated<OpsRun>>(`/ops/runs${toQuery({ page, page_size: OPS_PAGE_SIZE, status })}`),
+    placeholderData: keepPreviousData,
+    refetchInterval: 10_000,
+  });
+}
+
+export function useOpsWorkflows(page: number) {
+  return useQuery({
+    queryKey: [...saKeys.ops, 'workflows', page],
+    queryFn: () =>
+      saApi<Paginated<OpsWorkflow>>(`/ops/workflows${toQuery({ page, page_size: OPS_PAGE_SIZE })}`),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useOpsConnections(page: number) {
+  return useQuery({
+    queryKey: [...saKeys.ops, 'connections', page],
+    queryFn: () =>
+      saApi<Paginated<OpsConnection>>(`/ops/connections${toQuery({ page, page_size: OPS_PAGE_SIZE })}`),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useAiControl() {
+  return useQuery({
+    queryKey: [...saKeys.ops, 'ai-control'],
+    queryFn: () => saApi<AiControl>('/ops/ai-control'),
+    refetchInterval: 60_000,
+  });
+}
+
+export function useStorageJobs(page: number, status: string) {
+  return useQuery({
+    queryKey: [...saKeys.ops, 'storage', page, status],
+    queryFn: () =>
+      saApi<Paginated<StorageJob>>(
+        `/ops/storage-cleanup${toQuery({ page, page_size: OPS_PAGE_SIZE, status })}`,
+      ),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export const AI_OFF_PHRASE = 'DISABLE AI';
+
+export function useOpsAction() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ target, reason }: { target: OpsTarget; reason: string }) =>
+      target.kind === 'ai-control'
+        ? saApi<{ state?: string }>('/ops/ai-control', {
+            method: 'POST',
+            body: {
+              mode: target.id,
+              reason,
+              // The dialog only submits once the operator typed the phrase.
+              ...(target.id === 'all_off' ? { confirmation_phrase: AI_OFF_PHRASE } : {}),
+            },
+          })
+        : saApi<{ state?: string }>(`/ops/${target.kind}/${target.id}/${target.action}`, {
+            method: 'POST',
+            body: { reason },
+          }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: saKeys.ops }),
+  });
+}
+
+// ------------------------------------------------------------------- alerts
+
+export function usePlatformAlerts(params: { page: number; status: string; severity: string }) {
+  return useQuery({
+    queryKey: [...saKeys.alerts, 'list', params],
+    queryFn: () =>
+      saApi<Paginated<PlatformAlert>>(
+        `/alerts${toQuery({
+          page: params.page,
+          page_size: 25,
+          status: params.status,
+          severity: params.severity,
+        })}`,
+      ),
+    placeholderData: keepPreviousData,
+    refetchInterval: 30_000,
+  });
+}
+
+export function useAlertSummary() {
+  return useQuery({
+    queryKey: [...saKeys.alerts, 'summary'],
+    queryFn: () => saApi<AlertSummary>('/alerts/summary'),
+    refetchInterval: 60_000,
+  });
+}
+
+export function useAcknowledgeAlert() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason: string }) =>
+      saApi<PlatformAlert>(`/alerts/${id}/acknowledge`, { method: 'POST', body: { reason } }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: saKeys.alerts }),
   });
 }

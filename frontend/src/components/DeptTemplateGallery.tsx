@@ -6,7 +6,8 @@ import {
   useUseDeptWorkflowTemplate,
   type DeptWorkflowOut,
 } from '../lib/deptWorkflowsApi';
-import { Badge, Button, Card, CardContent, CardHeader, EmptyState, ErrorState, Skeleton, useToast } from './ui';
+import { formatProvider } from '../lib/providers';
+import { Badge, Button, Card, EmptyState, ErrorState, Skeleton, useToast } from './kit';
 
 export interface DeptTemplateGalleryProps {
   departmentId: string;
@@ -46,7 +47,7 @@ export function DeptTemplateGallery({ departmentId, canUse, onUsed }: DeptTempla
       <EmptyState
         icon={Sparkles}
         title="No templates for this department type"
-        description="Create a custom workflow from scratch using the New Workflow button."
+        description="Create a custom workflow from scratch with New workflow."
       />
     );
   }
@@ -75,65 +76,59 @@ export function DeptTemplateGallery({ departmentId, canUse, onUsed }: DeptTempla
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-[var(--text-muted)]">
-          Showing {templates.length} template(s){includeAll ? ' across all departments' : ' for this department'}.
+        <p className="text-[13px] text-[var(--text-muted)]">
+          {templates.length} {templates.length === 1 ? 'template' : 'templates'}
+          {includeAll ? ' across all departments' : ' for this department'}
         </p>
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          onClick={() => setIncludeAll((v) => !v)}
-        >
+        <Button type="button" size="sm" variant="secondary" onClick={() => setIncludeAll((v) => !v)}>
           {includeAll ? 'This department only' : 'Show all templates'}
         </Button>
       </div>
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {templates.map((tpl) => (
-          <Card key={tpl.key} className="flex flex-col justify-between gap-3">
-            <div className="space-y-2">
-              <CardHeader className="pb-1">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="text-sm font-semibold text-[var(--text)]">{tpl.name}</h3>
-                    <Badge variant="neutral">{tpl.department_type}</Badge>
-                  </div>
-                  <Badge variant={tpl.ready ? 'success' : 'warning'}>
-                    {tpl.ready ? 'Ready' : 'Connector needed'}
-                  </Badge>
-                </div>
-              </CardHeader>
-            <CardContent className="space-y-3">
-              <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+          <Card key={tpl.key} className="flex flex-col">
+            <div className="flex-1 p-5">
+              <div className="flex items-start justify-between gap-3">
+                <h3 className="text-sm font-semibold text-[var(--text)]">{tpl.name}</h3>
+                <Badge variant={tpl.ready ? 'success' : 'warning'} className="shrink-0">
+                  {tpl.ready ? 'Ready' : 'Connector needed'}
+                </Badge>
+              </div>
+              <p className="mt-0.5 text-xs capitalize text-[var(--text-subtle)]">{tpl.department_type}</p>
+              <p className="mt-3 text-[13px] leading-relaxed text-[var(--text-muted)]">
                 {tpl.description}
               </p>
-              <div className="flex flex-wrap gap-1.5">
-                {tpl.connector_status.map((cs) => (
-                  <Badge key={cs.provider} variant={cs.connected ? 'success' : 'warning'}>
-                    {cs.connected ? (
-                      <CheckCircle2 className="h-3 w-3" />
-                    ) : (
-                      <AlertTriangle className="h-3 w-3" />
-                    )}
-                    {cs.provider}: {cs.connected ? 'connected' : 'not ready'}
-                  </Badge>
-                ))}
-              </div>
-            </CardContent>
-          </div>
-          {canUse && (
-            <div className="flex justify-end border-t border-[var(--border)] px-5 pb-4 pt-3">
-              <Button
-                type="button"
-                size="sm"
-                loading={usingKey === tpl.key}
-                onClick={() => void handleUse(tpl.key)}
-              >
-                Use template
-              </Button>
+              {tpl.connector_status.length > 0 && (
+                <ul className="mt-4 space-y-1.5 text-[13px] text-[var(--text-muted)]">
+                  {tpl.connector_status.map((cs) => (
+                    <li key={cs.provider} className="flex items-center gap-2">
+                      {cs.connected ? (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--success)]" />
+                      ) : (
+                        <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--warning)]" />
+                      )}
+                      <span>{`${formatProvider(cs.provider)}: ${cs.connected ? 'connected' : 'not ready'}`}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
-          )}
-        </Card>
-      ))}
+            {canUse && (
+              <div className="border-t border-[var(--border)] px-5 py-3">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="w-full"
+                  loading={usingKey === tpl.key}
+                  onClick={() => void handleUse(tpl.key)}
+                >
+                  Use template
+                </Button>
+              </div>
+            )}
+          </Card>
+        ))}
       </div>
     </div>
   );

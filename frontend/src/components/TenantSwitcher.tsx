@@ -1,9 +1,20 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Building2, Check, ChevronDown } from 'lucide-react';
+import { Building2, Check, ChevronsUpDown } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useActiveTenant } from '../lib/hooks';
 import { setTenantId } from '../lib/tenant';
-import { Badge } from './ui';
+import { Badge } from './kit';
+
+function WorkspaceGlyph({ name }: { name: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[var(--radius-sm)] bg-[var(--text)] text-[11px] font-semibold text-[var(--bg)]"
+    >
+      {name.charAt(0).toUpperCase()}
+    </span>
+  );
+}
 
 export default function TenantSwitcher() {
   const { tenants, active } = useActiveTenant();
@@ -23,7 +34,7 @@ export default function TenantSwitcher() {
 
   if (!active) {
     return (
-      <div className="flex items-center gap-2 rounded-[var(--radius-md)] border border-dashed border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--text-muted)]">
+      <div className="flex h-8 items-center gap-2 px-2 text-[13px] text-[var(--text-muted)]">
         <Building2 className="h-3.5 w-3.5 text-[var(--text-subtle)]" />
         <span>No workspace</span>
       </div>
@@ -39,14 +50,12 @@ export default function TenantSwitcher() {
 
   if (tenants.length <= 1) {
     return (
-      <div className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text)] shadow-[var(--shadow-xs)]">
-        <div className="flex h-5 w-5 items-center justify-center rounded-[var(--radius-sm)] bg-[var(--primary-soft)] text-[var(--primary)]">
-          <Building2 className="h-3 w-3" />
-        </div>
-        <span className="max-w-[140px] truncate font-semibold sm:max-w-[180px]">
+      <div className="flex h-8 min-w-0 items-center gap-2 px-1.5 text-[13px] text-[var(--text)]">
+        <WorkspaceGlyph name={active.name} />
+        <span className="max-w-[140px] truncate font-medium sm:max-w-[180px]">
           {active.name}
         </span>
-        <Badge variant={planVariant} size="xs" className="uppercase">
+        <Badge variant={planVariant} size="xs" className="capitalize max-sm:hidden">
           {active.plan}
         </Badge>
       </div>
@@ -54,33 +63,31 @@ export default function TenantSwitcher() {
   }
 
   return (
-    <div className="relative inline-flex items-center" ref={dropdownRef}>
+    <div className="relative inline-flex min-w-0 items-center" ref={dropdownRef}>
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         aria-expanded={open}
         aria-haspopup="listbox"
-        className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text)] shadow-[var(--shadow-xs)] transition-colors hover:border-[var(--border-hover)] hover:bg-[var(--surface-muted)] cursor-pointer"
+        className="flex h-8 min-w-0 cursor-pointer items-center gap-2 rounded-[var(--radius-md)] px-1.5 text-[13px] text-[var(--text)] transition-colors hover:bg-[var(--surface-muted)]"
       >
-        <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[var(--radius-sm)] bg-[var(--primary-soft)] text-[var(--primary)]">
-          <Building2 className="h-3 w-3" />
-        </div>
-        <span className="max-w-[130px] truncate font-semibold sm:max-w-[170px]">
+        <WorkspaceGlyph name={active.name} />
+        <span className="max-w-[130px] truncate font-medium sm:max-w-[170px]">
           {active.name}
         </span>
-        <Badge variant={planVariant} size="xs" className="uppercase">
+        <Badge variant={planVariant} size="xs" className="capitalize max-sm:hidden">
           {active.plan}
         </Badge>
-        <ChevronDown className="h-3.5 w-3.5 text-[var(--text-subtle)]" />
+        <ChevronsUpDown className="h-3.5 w-3.5 text-[var(--text-subtle)]" />
       </button>
 
       {open && (
         <div
           role="listbox"
-          className="absolute left-0 top-full z-50 mt-1.5 w-56 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-[var(--shadow-md)]"
+          className="absolute left-0 top-full z-50 ws-pop mt-1.5 w-64 rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--surface-elevated)] p-1.5 shadow-[var(--shadow-md)]"
         >
-          <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-subtle)]">
-            Switch Organization
+          <div className="px-2.5 py-1.5 text-xs font-medium text-[var(--text-subtle)]">
+            Switch company
           </div>
           <div className="space-y-0.5">
             {tenants.map((t) => {
@@ -102,9 +109,9 @@ export default function TenantSwitcher() {
                     }
                     setOpen(false);
                   }}
-                  className={`flex w-full items-center justify-between rounded-[var(--radius-md)] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  className={`flex h-8 w-full cursor-pointer items-center justify-between rounded-[var(--radius-md)] px-2.5 text-[13px] transition-colors ${
                     isSelected
-                      ? 'bg-[var(--primary-soft)] text-[var(--primary)] font-semibold'
+                      ? 'bg-[var(--surface-muted)] font-medium text-[var(--text)]'
                       : 'text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)]'
                   }`}
                 >

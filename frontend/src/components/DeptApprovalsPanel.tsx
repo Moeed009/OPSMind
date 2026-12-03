@@ -10,7 +10,6 @@ import {
   MessageSquare,
   RotateCcw,
   ShieldAlert,
-  Sparkles,
   XCircle,
 } from 'lucide-react';
 import { getErrorMessage } from '../lib/api';
@@ -19,14 +18,14 @@ import {
   Badge,
   Button,
   Card,
-  CardContent,
-  CardHeader,
   EmptyState,
   ErrorState,
   Input,
+  Segmented,
   Skeleton,
+  Textarea,
   useToast,
-} from './ui';
+} from './kit';
 
 export interface DeptApprovalsPanelProps {
   departmentId: string;
@@ -180,7 +179,7 @@ function approvalStatusBadge(item: DeptApprovalOut) {
       return <Badge variant="neutral">Expired</Badge>;
     case 'pending':
     default:
-      return <Badge variant="warning">Pending ({item.required_role})</Badge>;
+      return <Badge variant="warning">Needs {item.required_role}</Badge>;
   }
 }
 
@@ -221,7 +220,7 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
         title:
           decision === 'approve'
             ? hasEdits
-              ? 'Edited response approved & sent'
+              ? 'Edited response approved and sent'
               : 'Approval granted'
             : 'Approval rejected',
       });
@@ -237,38 +236,15 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
   }
 
   const filterBar = (
-    <div className="flex items-center justify-between gap-2">
-      <div
-        role="group"
-        aria-label="Filter approvals"
-        className="inline-flex rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-muted)] p-0.5"
-      >
-        <button
-          type="button"
-          aria-pressed={statusFilter === 'pending'}
-          onClick={() => setStatusFilter('pending')}
-          className={`rounded-[var(--radius-sm)] px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
-            statusFilter === 'pending'
-              ? 'bg-[var(--surface)] text-[var(--text)] shadow-[var(--shadow-xs)]'
-              : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-          }`}
-        >
-          Pending
-        </button>
-        <button
-          type="button"
-          aria-pressed={statusFilter === 'all'}
-          onClick={() => setStatusFilter('all')}
-          className={`rounded-[var(--radius-sm)] px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
-            statusFilter === 'all'
-              ? 'bg-[var(--surface)] text-[var(--text)] shadow-[var(--shadow-xs)]'
-              : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-          }`}
-        >
-          History
-        </button>
-      </div>
-    </div>
+    <Segmented
+      label="Filter approvals"
+      value={statusFilter}
+      onChange={setStatusFilter}
+      options={[
+        { value: 'pending', label: 'Pending' },
+        { value: 'all', label: 'History' },
+      ]}
+    />
   );
 
   if (approvalsQuery.isLoading) {
@@ -325,17 +301,16 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
 
         return (
           <Card key={item.id} className="overflow-hidden">
-            <CardHeader className="border-b border-[var(--border)] bg-[var(--surface-muted)]/40 pb-3">
+            <div className="border-b border-[var(--border)] px-4 py-3 sm:px-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   {approvalStatusBadge(item)}
                   <span className="font-mono text-xs text-[var(--text-muted)]">
-                    Gate: {item.node_id}
+                    {item.node_id}
                   </span>
                   {summary.classificationLabel && (
                     <Badge variant="primary">
-                      <Sparkles className="h-3 w-3" />
-                      {summary.classificationLabel.toUpperCase()}
+                      {summary.classificationLabel}
                       {summary.classificationConfidence != null
                         ? ` (${Math.round(summary.classificationConfidence * 100)}%)`
                         : ''}
@@ -344,7 +319,7 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                   {summary.matchCount != null && (
                     <Badge variant={summary.matchCount > 0 ? 'success' : 'neutral'}>
                       <BookOpen className="h-3 w-3" />
-                      {summary.matchCount} {summary.matchCount === 1 ? 'KB match' : 'KB matches'}
+                      {summary.matchCount} {summary.matchCount === 1 ? 'source match' : 'source matches'}
                     </Badge>
                   )}
                 </div>
@@ -356,7 +331,8 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                   <button
                     type="button"
                     onClick={() => setRawOpen((prev) => ({ ...prev, [item.id]: !prev[item.id] }))}
-                    className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                    aria-expanded={showRaw}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] px-1.5 py-1 text-xs text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)]"
                   >
                     <Code2 className="h-3 w-3" />
                     {showRaw ? 'Hide JSON' : 'Raw JSON'}
@@ -364,38 +340,38 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                   </button>
                 </div>
               </div>
-            </CardHeader>
+            </div>
 
-            <CardContent className="space-y-4 pt-4">
+            <div className="space-y-5 px-4 py-4 sm:px-5">
               {(summary.subject || summary.body || summary.query) && (
-                <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg)]/60 p-3 space-y-1">
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    <MessageSquare className="h-3.5 w-3.5 text-[var(--primary)]" />
-                    Incoming Request
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-subtle)]">
+                    <MessageSquare className="h-3.5 w-3.5" />
+                    Incoming request
                   </div>
                   {summary.subject && (
-                    <p className="text-xs font-semibold text-[var(--text)]">{summary.subject}</p>
+                    <p className="text-sm font-medium text-[var(--text)]">{summary.subject}</p>
                   )}
                   {summary.body && (
-                    <p className="text-xs leading-relaxed text-[var(--text-muted)]">{summary.body}</p>
+                    <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--text-muted)]">{summary.body}</p>
                   )}
                   {!summary.subject && !summary.body && summary.query && (
-                    <p className="text-xs text-[var(--text-muted)]">{summary.query}</p>
+                    <p className="text-[13px] text-[var(--text-muted)]">{summary.query}</p>
                   )}
                 </div>
               )}
 
               {(summary.agentDraft || editing[item.id]) && (
-                <div className="rounded-[var(--radius-md)] border border-[var(--primary)]/30 bg-[var(--primary-soft)]/40 p-3.5 space-y-2">
+                <div className="space-y-2.5 rounded-[var(--radius-lg)] bg-[var(--surface-muted)] p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--primary)]">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--primary)]">
                       <Bot className="h-3.5 w-3.5" />
-                      {editing[item.id] ? 'Edit Response Before Sending' : 'AI Proposed Response'}
+                      {editing[item.id] ? 'Edit before sending' : 'AI proposed response'}
                     </div>
                     <div className="flex items-center gap-2">
                       {summary.agentConfidence != null && (
-                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                          Confidence: {Math.round(summary.agentConfidence * 100)}%
+                        <span className="text-xs tabular-nums text-[var(--text-muted)]">
+                          {Math.round(summary.agentConfidence * 100)}% confidence
                         </span>
                       )}
                       {isPendingItem &&
@@ -409,10 +385,10 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                               }));
                               setEditing((prev) => ({ ...prev, [item.id]: true }));
                             }}
-                            className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text)] hover:border-[var(--primary)] cursor-pointer"
+                            className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-2 text-xs font-medium text-[var(--text)] hover:border-[var(--primary)] cursor-pointer"
                           >
                             <Edit3 className="h-3 w-3" />
-                            Edit Response
+                            Edit
                           </button>
                         ) : (
                           <button
@@ -424,7 +400,7 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                               }));
                               setEditing((prev) => ({ ...prev, [item.id]: false }));
                             }}
-                            className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                            className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-2 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
                           >
                             <RotateCcw className="h-3 w-3" />
                             Reset
@@ -433,22 +409,22 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                     </div>
                   </div>
                   {isPendingItem && editing[item.id] ? (
-                    <textarea
-                      rows={6}
+                    <Textarea
+                      aria-label="Edited response"
+                      rows={7}
                       value={editedDrafts[item.id] ?? summary.agentDraft ?? ''}
                       onChange={(e) =>
                         setEditedDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
                       }
-                      className="block w-full rounded-[var(--radius-md)] border border-[var(--primary)]/50 bg-[var(--surface)] px-3 py-2 text-xs leading-relaxed text-[var(--text)] focus:border-[var(--primary)] focus:outline-none"
                     />
                   ) : (
-                    <p className="whitespace-pre-wrap text-xs leading-relaxed text-[var(--text)]">
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--text)]">
                       {editedDrafts[item.id] ?? summary.agentDraft}
                     </p>
                   )}
                   {summary.sources.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                      <span className="text-[11px] text-[var(--text-subtle)]">Cited Sources:</span>
+                      <span className="text-xs text-[var(--text-subtle)]">Sources</span>
                       {summary.sources.map((src) => (
                         <Badge key={src} variant="neutral" size="xs">
                           {src}
@@ -460,17 +436,17 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
               )}
 
               {(showRaw || (!summary.subject && !summary.agentDraft)) && (
-                <pre className="max-h-48 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-muted)] p-3 font-mono text-xs text-[var(--text)]">
+                <pre className="max-h-48 overflow-y-auto rounded-[var(--radius-lg)] bg-[var(--surface-muted)] p-3 font-mono text-xs text-[var(--text)]">
                   {JSON.stringify(item.payload, null, 2)}
                 </pre>
               )}
 
               {isPendingItem ? (
-                <div className="flex flex-col gap-2 border-t border-[var(--border)] pt-3 sm:flex-row sm:items-center">
+                <div className="flex flex-col gap-2 border-t border-[var(--border)] pt-4 sm:flex-row sm:items-center">
                   <div className="flex-1">
                     <Input
                       aria-label={`Comment for ${item.node_id}`}
-                      placeholder="Optional reviewer comment..."
+                      placeholder="Add a comment (optional)"
                       disabled={Boolean(cardInFlight)}
                       value={comments[item.id] ?? ''}
                       onChange={(e) => setComments((prev) => ({ ...prev, [item.id]: e.target.value }))}
@@ -479,8 +455,8 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                   <div className="flex items-center gap-2">
                     <Button
                       type="button"
-                      size="sm"
-                      variant="danger"
+                      variant="secondary"
+                      className="hover:border-[var(--danger)]/40 hover:text-[var(--danger)]"
                       loading={cardInFlight === 'reject'}
                       disabled={Boolean(cardInFlight)}
                       onClick={() => void handleDecision(item.id, 'reject', summary.agentDraft)}
@@ -490,7 +466,6 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                     </Button>
                     <Button
                       type="button"
-                      size="sm"
                       variant="primary"
                       loading={cardInFlight === 'approve'}
                       disabled={Boolean(cardInFlight)}
@@ -499,20 +474,20 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       {editing[item.id] &&
                       (editedDrafts[item.id] ?? '').trim() !== (summary.agentDraft ?? '').trim()
-                        ? 'Approve & Send Edited'
+                        ? 'Approve and send edited'
                         : 'Approve'}
                     </Button>
                   </div>
                 </div>
               ) : (
                 item.comment && (
-                  <div className="border-t border-[var(--border)] pt-3 text-xs text-[var(--text-muted)]">
+                  <div className="border-t border-[var(--border)] pt-3 text-[13px] text-[var(--text-muted)]">
                     <span className="font-medium text-[var(--text)]">Decision note:</span>{' '}
                     {item.comment}
                   </div>
                 )
               )}
-            </CardContent>
+            </div>
           </Card>
         );
       })}

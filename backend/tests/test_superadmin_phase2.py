@@ -76,7 +76,9 @@ from app.db.models import (
     DepartmentMember,
     Document,
     Membership,
+    PlatformAlert,
     Run,
+    StorageCleanupJob,
     Subscription,
     Tenant,
     UsageRecord,
@@ -370,6 +372,9 @@ def _seed_company(
         "did": did,
         "wf_id": wf_id,
         "ver_id": ver_id,
+        "run_ok_id": run_ok_id,
+        "run_fail_id": run_fail_id,
+        "conn_id": conn_id,
         "email": user_email,
         "slug": slug,
     }
@@ -1516,6 +1521,8 @@ def test_monitoring_system_health_reports_all_probes_in_order(sa_env) -> None:
         "supabase_storage",
         "redis",
         "celery",
+        "task_queue",
+        "scheduler",
     ]
 
 
@@ -1756,7 +1763,142 @@ def _run_auth_sessions_flow(s: _Sweep):
     ]
 
 
+def _run_ops_lists(s: _Sweep):
+    q = f"?tenant_id={s.c['tid']}"
+    out = []
+    for path in (f"runs{q}&status=failed", f"workflows{q}", f"connections{q}"):
+        resp = s.client.get(f"/superadmin/ops/{path}", headers=s.sa_env["headers"])
+        assert resp.json()["total"] >= 1, path
+        out.append((path, resp, 200))
+    return out
+
+
+def _run_ops_actions(s: _Sweep):
+    with get_platform_session_factory()() as db, db.begin():
+        db.get(Run, s.c["run_ok_id"]).status = RunStatus.QUEUED
+        db.get(Connection, s.c["conn_id"]).status = ConnectionStatus.HEALTHY
+        db.get(WorkflowVersion, s.c["ver_id"]).status = WorkflowVersionStatus.PUBLISHED
+
+    def post(path: str):
+        return s.client.post(
+            f"/superadmin/ops/{path}", json={"reason": "Leak sweep"}, headers=s.sa_env["headers"]
+        )
+
+    with patch("app.workflows.tasks.poll_connector_task.apply_async"):
+        out = [
+            ("cancel", post(f"runs/{s.c['run_ok_id']}/cancel"), 200),
+            ("cancel-again", post(f"runs/{s.c['run_ok_id']}/cancel"), 409),
+            ("pause", post(f"workflows/{s.c['wf_id']}/pause"), 200),
+            ("pause-again", post(f"workflows/{s.c['wf_id']}/pause"), 409),
+            # The seeded definition is invalid; the refusal must not quote it.
+            ("resume-refused", post(f"workflows/{s.c['wf_id']}/resume"), 409),
+            ("poll", post(f"connections/{s.c['conn_id']}/poll"), 202),
+            ("poll-again", post(f"connections/{s.c['conn_id']}/poll"), 429),
+        ]
+    with get_platform_session_factory()() as db, db.begin():
+        db.get(WorkflowVersion, s.c["ver_id"]).pause_reason = "paused by company"
+    return [*out, ("resume", post(f"workflows/{s.c['wf_id']}/resume"), 200)]
+
+
+def _run_ops_ai(s: _Sweep):
+    url, headers = "/superadmin/ops/ai-control", s.sa_env["headers"]
+    body = {"mode": "groq_first", "reason": "Leak sweep"}
+    try:
+        return [
+            ("get", s.client.get(url, headers=headers), 200),
+            ("set", s.client.post(url, json=body, headers=headers), 200),
+            ("same", s.client.post(url, json=body, headers=headers), 409),
+        ]
+    finally:
+        s.client.post(url, json={"mode": "default", "reason": "Reset"}, headers=headers)
+
+
+def _run_ops_storage(s: _Sweep):
+    job_id = uuid.uuid4()
+    with get_platform_session_factory()() as db, db.begin():
+        db.add(
+            StorageCleanupJob(
+                id=job_id, former_tenant_id=s.c["tid"], path=f"{s.c['tid']}/secret-file-name.pdf",
+                status="dead", next_attempt_at=datetime.now(UTC),
+            )
+        )
+    url, headers = "/superadmin/ops/storage-cleanup", s.sa_env["headers"]
+    try:
+        out = [
+            ("list", s.client.get(f"{url}?status=dead", headers=headers), 200),
+            ("retry", s.client.post(f"{url}/{job_id}/retry", json={"reason": "Leak sweep"}, headers=headers), 200),
+        ]
+        assert all(str(job_id) in r.text and "secret-file-name" not in r.text for _, r, _ in out)
+        return out
+    finally:
+        with get_platform_session_factory()() as db, db.begin():
+            db.delete(db.get(StorageCleanupJob, job_id))
+
+
+def _run_alerts(s: _Sweep):
+    alert_id = uuid.uuid4()
+    now = datetime.now(UTC)
+    with get_platform_session_factory()() as db, db.begin():
+        db.add(
+            PlatformAlert(
+                id=alert_id, kind="run_queued_stuck", dedupe_key=f"run_queued_stuck:{s.c['tid']}", severity="warning",
+                subject_tenant_id=s.c["tid"], details={"count": 1, "run_ids": [str(s.c["run_ok_id"])]},
+                first_seen_at=now, last_seen_at=now,
+            )
+        )
+    url, headers = "/superadmin/alerts", s.sa_env["headers"]
+    redis = MagicMock(llen=MagicMock(return_value=0))
+    with patch("app.api.health.get_redis_client", return_value=redis):
+        summary = s.client.get(f"{url}/summary", headers=headers)
+    try:
+        return [
+            ("list", s.client.get(f"{url}?kind=run_queued_stuck", headers=headers), 200),
+            ("summary", summary, 200),
+            ("ack", s.client.post(f"{url}/{alert_id}/acknowledge", json={"reason": "Leak sweep"}, headers=headers), 200),
+        ]
+    finally:
+        with get_platform_session_factory()() as db, db.begin():
+            db.delete(db.get(PlatformAlert, alert_id))
+
+
 _LEAK_SCENARIOS = [
+    _LeakScenario(
+        "alerts",
+        (
+            ("GET", "/superadmin/alerts"),
+            ("GET", "/superadmin/alerts/summary"),
+            ("POST", "/superadmin/alerts/{alert_id}/acknowledge"),
+        ),
+        _run_alerts,
+    ),
+    _LeakScenario(
+        "ops-ai-control",
+        (("GET", "/superadmin/ops/ai-control"), ("POST", "/superadmin/ops/ai-control")),
+        _run_ops_ai,
+    ),
+    _LeakScenario(
+        "ops-storage",
+        (
+            ("GET", "/superadmin/ops/storage-cleanup"),
+            ("POST", "/superadmin/ops/storage-cleanup/{job_id}/retry"),
+        ),
+        _run_ops_storage,
+    ),
+    _LeakScenario(
+        "ops-lists",
+        (("GET", "/superadmin/ops/runs"), ("GET", "/superadmin/ops/workflows"), ("GET", "/superadmin/ops/connections")),
+        _run_ops_lists,
+    ),
+    _LeakScenario(
+        "ops-actions",
+        (
+            ("POST", "/superadmin/ops/runs/{run_id}/cancel"),
+            ("POST", "/superadmin/ops/workflows/{workflow_id}/pause"),
+            ("POST", "/superadmin/ops/workflows/{workflow_id}/resume"),
+            ("POST", "/superadmin/ops/connections/{connection_id}/poll"),
+        ),
+        _run_ops_actions,
+    ),
     _LeakScenario("auth-login-refresh", (("POST", "/superadmin/auth/login"), ("POST", "/superadmin/auth/refresh")),
                   _run_auth_login_and_refresh),
     _LeakScenario(

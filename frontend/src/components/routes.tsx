@@ -1,7 +1,7 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { ApiError, resolveSafeRedirect } from '../lib/api';
 import { useMe } from '../lib/hooks';
-import { Button, FullPageSpinner } from './ui';
+import { Button, FullPageSpinner } from './kit';
 
 export function ProtectedRoute() {
   const location = useLocation();

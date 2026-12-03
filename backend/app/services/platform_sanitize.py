@@ -1,4 +1,3 @@
-"""Sanitisation helpers for text surfaced to the platform Super Admin (errors, probe details)."""
 from __future__ import annotations
 
 import re

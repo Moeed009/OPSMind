@@ -25,6 +25,7 @@ import { api, getErrorMessage } from '../lib/api';
 import type { DepartmentRole, Invitation, InvitationCreated, Member, Role } from '../lib/types';
 import {
   Alert,
+  Avatar,
   Badge,
   Button,
   Card,
@@ -50,7 +51,7 @@ import {
   TabsTrigger,
   Tooltip,
   useToast,
-} from '../components/ui';
+} from '../components/kit';
 
 type AssignableRole = 'admin' | 'builder' | 'reviewer' | 'viewer';
 
@@ -69,7 +70,7 @@ const DEPT_ROLES: { value: DepartmentRole; label: string }[] = [
 ];
 
 const REVIEWER_TOOLTIP =
-  'Reviewer: Human-in-the-loop (HITL) approval of AI actions in the Review Inbox.';
+  'Reviewers approve, edit or reject AI actions in department approvals.';
 
 function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString();
@@ -260,14 +261,12 @@ export function MembersPage() {
         title="Members"
         description={
           active
-            ? `Manage workspace members, tenant roles, and department assignments for ${active.name}.`
+            ? `Who can access ${active.name}, their company role and their departments.`
             : 'Manage workspace members and invitations.'
         }
         actions={
           canManage ? (
             <Button
-              variant="primary"
-              size="sm"
               onClick={() => {
                 setInviteError(null);
                 setInviteOpen(true);
@@ -323,12 +322,12 @@ export function MembersPage() {
           <TabsTrigger value="members">Members ({members.length})</TabsTrigger>
           {canManage && (
             <TabsTrigger value="invitations">
-              Pending Invitations ({invitations.length})
+              Invitations ({invitations.length})
             </TabsTrigger>
           )}
         </TabsList>
 
-        <TabsContent value="members" className="mt-4">
+        <TabsContent value="members" className="mt-5">
           {membersQuery.isLoading ? (
             <Card>
               <CardContent className="space-y-3 pt-5">
@@ -366,7 +365,7 @@ export function MembersPage() {
                       <TableHead>Member</TableHead>
                       <TableHead>
                         <span className="inline-flex items-center gap-1">
-                          Tenant role
+                          Company role
                           <Tooltip content={REVIEWER_TOOLTIP}>
                             <button
                               type="button"
@@ -393,6 +392,8 @@ export function MembersPage() {
                       return (
                         <TableRow key={m.user_id}>
                           <TableCell>
+                            <div className="flex items-center gap-3">
+                            <Avatar name={m.full_name || m.email} />
                             <div className="min-w-0">
                               <p className="truncate font-medium text-[var(--text)]">
                                 {m.full_name || m.email}
@@ -402,6 +403,7 @@ export function MembersPage() {
                               </p>
                               <p className="truncate text-xs text-[var(--text-muted)]">{m.email}</p>
                             </div>
+                            </div>
                           </TableCell>
                           <TableCell>
                             {canEditThisRow ? (
@@ -410,7 +412,7 @@ export function MembersPage() {
                                 value={m.role}
                                 onChange={(e) => void handleTenantRoleChange(m, e.target.value as Role)}
                                 disabled={changeRole.isPending}
-                                className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--text)] focus:border-[var(--primary)] focus:outline-none"
+                                className="h-8 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-2 text-[13px] capitalize text-[var(--text)] hover:border-[var(--border-hover)] focus:border-[var(--primary)] focus:outline-none focus:ring-[3px] focus:ring-[var(--primary-glow)]"
                               >
                                 {assignableTenantRoles.map((r) => (
                                   <option key={r} value={r}>
@@ -427,7 +429,10 @@ export function MembersPage() {
                               <div className="flex flex-wrap gap-1.5">
                                 {m.departments.map((d) => (
                                   <Badge key={d.id} variant="neutral">
-                                    {d.name} : {d.role ?? d.effective_role}
+                                    {d.name}
+                                    <span className="font-normal capitalize text-[var(--text-subtle)]">
+                                      {d.role ?? d.effective_role}
+                                    </span>
                                   </Badge>
                                 ))}
                               </div>
@@ -435,7 +440,7 @@ export function MembersPage() {
                               <span className="text-xs text-[var(--text-subtle)]">None</span>
                             )}
                           </TableCell>
-                          <TableCell className="text-xs text-[var(--text-muted)]">
+                          <TableCell className="whitespace-nowrap text-[13px] text-[var(--text-muted)]">
                             {formatDate(m.joined_at)}
                           </TableCell>
                           {canManage && (
@@ -457,10 +462,11 @@ export function MembersPage() {
                                     type="button"
                                     variant="ghost"
                                     size="sm"
+                                    className="px-2 hover:text-[var(--danger)]"
                                     aria-label={`Remove ${m.email}`}
                                     onClick={() => setConfirmRemoveMember(m)}
                                   >
-                                    <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
+                                    <Trash2 className="h-4 w-4" />
                                   </Button>
                                 )}
                               </div>
@@ -496,7 +502,10 @@ export function MembersPage() {
                           {m.departments && m.departments.length > 0 ? (
                             m.departments.map((d) => (
                               <Badge key={d.id} variant="neutral">
-                                {d.name} : {d.role ?? d.effective_role}
+                                {d.name}
+                                    <span className="font-normal capitalize text-[var(--text-subtle)]">
+                                      {d.role ?? d.effective_role}
+                                    </span>
                               </Badge>
                             ))
                           ) : (
@@ -556,7 +565,7 @@ export function MembersPage() {
         </TabsContent>
 
         {canManage && (
-          <TabsContent value="invitations" className="mt-4">
+          <TabsContent value="invitations" className="mt-5">
             {invitationsQuery.isLoading ? (
               <Card>
                 <CardContent className="space-y-3 pt-5">
@@ -574,7 +583,7 @@ export function MembersPage() {
               <EmptyState
                 icon={Mail}
                 title="No pending invitations"
-                description="Tenant-level invitations you send will appear here until accepted or revoked."
+                description="Invitations you send appear here until accepted or revoked."
                 action={
                   canManage ? (
                     <Button variant="primary" size="sm" onClick={() => setInviteOpen(true)}>
@@ -605,7 +614,7 @@ export function MembersPage() {
                           <TableCell>
                             <RoleBadge role={inv.role} />
                           </TableCell>
-                          <TableCell className="text-xs text-[var(--text-muted)]">
+                          <TableCell className="whitespace-nowrap text-[13px] text-[var(--text-muted)]">
                             {formatDate(inv.expires_at)}
                           </TableCell>
                           {canManage && (
@@ -684,9 +693,9 @@ export function MembersPage() {
             <div className="mb-1.5 flex items-center gap-1.5">
               <label
                 htmlFor="invite-role-select"
-                className="block text-xs font-medium text-[var(--text-muted)]"
+                className="block text-[13px] font-medium text-[var(--text)]"
               >
-                Tenant role
+                Company role
               </label>
               <Tooltip content={REVIEWER_TOOLTIP}>
                 <button
@@ -711,10 +720,10 @@ export function MembersPage() {
             </Select>
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" size="sm" onClick={() => setInviteOpen(false)}>
+            <Button type="button" variant="secondary" onClick={() => setInviteOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" size="sm" loading={createInvitation.isPending}>
+            <Button type="submit" loading={createInvitation.isPending}>
               Send invitation
             </Button>
           </div>
@@ -751,7 +760,7 @@ export function MembersPage() {
             <div className="mb-1.5 flex items-center gap-1.5">
               <label
                 htmlFor="assign-dept-role-select"
-                className="block text-xs font-medium text-[var(--text-muted)]"
+                className="block text-[13px] font-medium text-[var(--text)]"
               >
                 Department role
               </label>
@@ -778,10 +787,10 @@ export function MembersPage() {
             </Select>
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" size="sm" onClick={() => setAssignMember(null)}>
+            <Button type="button" variant="secondary" onClick={() => setAssignMember(null)}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" size="sm" loading={assignSaving}>
+            <Button type="submit" loading={assignSaving}>
               Assign
             </Button>
           </div>

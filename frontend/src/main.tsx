@@ -3,11 +3,13 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import App from './App';
+import SurfaceScope from './components/SurfaceScope';
 import { ToastProvider, TooltipProvider } from './components/ui';
 import { sessionKeyAfterUnauthorized } from './lib/queryErrors';
 import { subscribeTenant } from './lib/tenant';
 import { ThemeProvider } from './lib/theme';
 import './index.css';
+import './styles/workspace.css';
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false } },
@@ -33,6 +35,7 @@ createRoot(document.getElementById('root')!).render(
         <ToastProvider>
           <QueryClientProvider client={queryClient}>
             <BrowserRouter>
+              <SurfaceScope />
               <App />
             </BrowserRouter>
           </QueryClientProvider>

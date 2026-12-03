@@ -426,6 +426,7 @@ def schedule_department_workflows_task() -> dict[str, Any]:
     """Every-minute Celery Beat task: expire timed-out approvals, resume timers, and enqueue due scheduled runs."""
     from sqlalchemy.orm import Session
 
+    from app.services.run_cancellation import settle_cancel_requests
     from app.workflows.dept_executor import expire_pending_approvals
     from app.workflows.scheduler import enqueue_due_scheduled_runs, resume_due_timer_runs
 
@@ -433,6 +434,7 @@ def schedule_department_workflows_task() -> dict[str, Any]:
     to_dispatch: list[tuple[str, str]] = []
     expired_count = 0
     with Session(engine) as db, db.begin():
+        settle_cancel_requests(db)  # first, so a cancelled timer is not resumed below
         expired_count = expire_pending_approvals(db)
         runs = enqueue_due_scheduled_runs(db)
         due_timers = resume_due_timer_runs(db)
@@ -460,6 +462,27 @@ def sync_connector_knowledge_task(tenant_id_str: str, connection_id_str: str) ->
         return sync_connector_to_knowledge_hub(
             db, tenant_id=tenant_id, connection_id=connection_id
         )
+
+
+@shared_task(name="opsmind.platform_monitor")
+def platform_monitor_task() -> dict[str, int]:
+    """Beat: prove that Beat and a worker are alive, then refresh the platform alerts."""
+    from sqlalchemy.orm import Session
+
+    from app.services import platform_alerts
+
+    engine = _beat_engine()
+    with Session(engine) as db, db.begin():
+        platform_alerts.record_heartbeat(db)
+    return platform_alerts.evaluate_alerts(engine)
+
+
+@shared_task(name="opsmind.process_storage_cleanup")
+def process_storage_cleanup_task() -> dict[str, int]:
+    """Beat: retry deleting stored files of permanently deleted companies."""
+    from app.services.storage_cleanup import process_storage_cleanup
+
+    return process_storage_cleanup(_beat_engine())
 
 
 @shared_task(name="opsmind.reembed_missing_chunks")

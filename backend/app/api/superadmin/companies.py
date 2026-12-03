@@ -1,4 +1,3 @@
-"""Super Admin company management endpoints (/superadmin/companies/*)."""
 from __future__ import annotations
 
 import uuid
@@ -13,6 +12,7 @@ from app.db.platform_session import get_platform_session_factory
 from app.schemas import superadmin as S
 from app.services import platform_companies as svc
 from app.services.platform_security_log import extract_request_meta, record_platform_security_event
+from app.services.storage_cleanup import finish_storage_cleanup
 
 router = APIRouter(prefix="/companies", tags=["superadmin-companies"], include_in_schema=False)
 
@@ -111,6 +111,9 @@ def permanent_delete_company(
             pdb, admin=ctx.admin, request=request, tenant_id=tenant_id, body=body
         )
     deleted, failed = svc.delete_storage_objects(storage_paths, tenant_id=tenant_id)
+    if failed == 0:
+        with get_platform_session_factory()() as pdb, pdb.begin():
+            finish_storage_cleanup(pdb, tenant_id=tenant_id)
     result.storage_objects_deleted = deleted
     result.storage_objects_failed = failed
     ip, ua = extract_request_meta(request)

@@ -41,6 +41,8 @@ def test_all_section_8_tables_have_models():
         "notifications", "stripe_webhook_events",
         "platform_admins", "platform_security_logs",
         "platform_admin_recovery_codes", "platform_admin_mfa_challenges",
-        "platform_admin_sessions",
+        "platform_admin_sessions", "run_cancel_requests",
+        "platform_ai_control", "storage_cleanup_jobs",
+        "platform_alerts", "platform_heartbeats",
     }
     assert set(Base.metadata.tables) == expected

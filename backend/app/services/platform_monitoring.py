@@ -559,13 +559,47 @@ def _probe_celery(redis_ok: bool) -> S.ProbeOut:
         )
 
 
+def _probe_queue(redis_ok: bool) -> S.ProbeOut:
+    from app.services.platform_alerts import QUEUE_BACKLOG_OVER, queue_depth
+
+    if not redis_ok:
+        return S.ProbeOut(name="task_queue", status="degraded", detail="Skipped because Redis is unavailable")
+    try:
+        depth = queue_depth()
+    except Exception as exc:  # noqa: BLE001
+        return S.ProbeOut(name="task_queue", status="unhealthy", detail=f"Redis error: {type(exc).__name__}")
+    return S.ProbeOut(
+        name="task_queue",
+        status="degraded" if depth > QUEUE_BACKLOG_OVER else "healthy",
+        detail=f"{depth} task(s) waiting",
+    )
+
+
+def _probe_scheduler(db: Session) -> S.ProbeOut:
+    from app.services.platform_alerts import HEARTBEAT_STALE_AFTER, last_heartbeat
+
+    beat_at = last_heartbeat(db)
+    if beat_at is None:
+        return S.ProbeOut(name="scheduler", status="unhealthy", detail="No heartbeat recorded yet")
+    age = datetime.now(UTC) - beat_at
+    return S.ProbeOut(
+        name="scheduler",
+        status="healthy" if age <= HEARTBEAT_STALE_AFTER else "unhealthy",
+        detail=f"Last heartbeat {max(0, int(age.total_seconds()))} s ago",
+    )
+
+
 def get_system_health(db: Session) -> S.SystemHealthOut:
     api_probe = S.ProbeOut(name="fastapi", status="healthy", latency_ms=0, detail="Process serving")
     db_probe = _probe_db(db)
     storage_probe = _probe_storage()
     redis_probe = _probe_redis()
     celery_probe = _probe_celery(redis_probe.status == "healthy")
-    probes = [api_probe, db_probe, storage_probe, redis_probe, celery_probe]
+    queue_probe = _probe_queue(redis_probe.status == "healthy")
+    scheduler_probe = _probe_scheduler(db)
+    probes = [
+        api_probe, db_probe, storage_probe, redis_probe, celery_probe, queue_probe, scheduler_probe,
+    ]
 
     statuses = {p.status for p in probes}
     if "unhealthy" in statuses:

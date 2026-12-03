@@ -19,7 +19,7 @@ import {
   Input,
   RoleBadge,
   Skeleton,
-} from '../components/ui';
+} from '../components/kit';
 import { api, getErrorMessage } from '../lib/api';
 import { useMe } from '../lib/hooks';
 import { useInvitationInfo } from '../lib/membersApi';
@@ -214,7 +214,7 @@ export default function AcceptInvitePage() {
     >
       <div className="space-y-4">
         <div className="rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface-muted)]/60 p-4 space-y-2.5">
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex items-center justify-between text-[13px]">
             <span className="text-[var(--text-muted)]">Company</span>
             <span className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
               <Building2 className="h-3.5 w-3.5 text-[var(--primary)]" />
@@ -222,12 +222,12 @@ export default function AcceptInvitePage() {
             </span>
           </div>
 
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex items-center justify-between text-[13px]">
             <span className="text-[var(--text-muted)]">Assigned Role</span>
             <RoleBadge role={inviteInfo.role} />
           </div>
 
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex items-center justify-between text-[13px]">
             <span className="text-[var(--text-muted)]">Invited Email</span>
             <span className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text)]">
               {inviteInfo.email}
@@ -255,7 +255,7 @@ export default function AcceptInvitePage() {
 
         {isMatch && (
           <div className="space-y-3">
-            <div className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--success)]/30 bg-[var(--success-soft)] p-2.5 text-xs text-[var(--text)]">
+            <div className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--success)]/30 bg-[var(--success-soft)] p-2.5 text-[13px] text-[var(--text)]">
               <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--success)]" />
               <span>
                 Signed in as <strong>{me?.email}</strong>.
@@ -276,7 +276,7 @@ export default function AcceptInvitePage() {
             <div
               role="tablist"
               aria-label="Authentication mode"
-              className="grid grid-cols-2 gap-1 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-muted)] p-1 text-xs"
+              className="grid grid-cols-2 gap-1 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-muted)] p-1 text-[13px]"
             >
               <button
                 type="button"
@@ -334,7 +334,7 @@ export default function AcceptInvitePage() {
               }}
               className="space-y-3"
             >
-              <p className="text-xs text-[var(--text-muted)]">
+              <p className="text-[13px] text-[var(--text-muted)]">
                 {authMode === 'signup' ? 'Choose a password' : 'Enter your password'} for{' '}
                 <strong className="text-[var(--text)]">{inviteInfo.email}</strong> to accept this
                 invitation:
@@ -386,7 +386,7 @@ export default function AcceptInvitePage() {
               <Link
                 to={loginReturnUrl}
                 state={{ from: inviteReturnPath }}
-                className="text-xs font-medium text-[var(--primary)] hover:underline"
+                className="text-[13px] font-medium text-[var(--primary)] hover:underline"
               >
                 Already have a different account? Go to Login
               </Link>

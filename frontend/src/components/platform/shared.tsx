@@ -187,6 +187,7 @@ export function ReasonDialog({
   confirmLabel,
   variant = 'danger',
   reasonRequired,
+  confirmPhrase,
   error,
   loading,
   onSubmit,
@@ -196,6 +197,8 @@ export function ReasonDialog({
   title: string;
   description: string;
   confirmLabel: string;
+  /** When set, the operator must type this exact phrase. */
+  confirmPhrase?: string;
   variant?: 'danger' | 'primary';
   reasonRequired: boolean;
   error?: string | null;
@@ -203,12 +206,16 @@ export function ReasonDialog({
   onSubmit: (reason: string | undefined) => void;
 }) {
   const [reason, setReason] = useState('');
-  const valid = isReasonValid(reason, reasonRequired);
+  const [phrase, setPhrase] = useState('');
+  const valid = isReasonValid(reason, reasonRequired) && (!confirmPhrase || phrase === confirmPhrase);
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next) setReason('');
+        if (!next) {
+          setReason('');
+          setPhrase('');
+        }
         onOpenChange(next);
       }}
       title={title}
@@ -226,6 +233,15 @@ export function ReasonDialog({
       >
         {error && <Alert kind="error">{error}</Alert>}
         <ReasonField value={reason} onChange={setReason} required={reasonRequired} />
+        {confirmPhrase && (
+          <Input
+            label={`Type: ${confirmPhrase}`}
+            value={phrase}
+            autoComplete="off"
+            spellCheck={false}
+            onChange={(event) => setPhrase(event.target.value)}
+          />
+        )}
         <div className="flex items-center justify-end gap-2">
           <Button type="button" variant="ghost" size="sm" disabled={loading} onClick={() => onOpenChange(false)}>
             Cancel

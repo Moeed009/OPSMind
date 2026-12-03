@@ -1,0 +1,186 @@
+/*
+ * OpsMind workspace design tokens.
+ *
+ * Every rule here is scoped to html[data-surface='workspace'], which SurfaceScope sets on
+ * tenant routes only. The platform (Super Admin) console keeps the base tokens in index.css.
+ */
+html[data-surface='workspace'] {
+  --bg: #fafaf9;
+  --surface: #ffffff;
+  --surface-muted: #f4f4f2;
+  --surface-elevated: #ffffff;
+  --border: #e6e5e1;
+  --border-hover: #cfcdc7;
+  --text: #17181a;
+  --text-muted: #55575c;
+  --text-subtle: #6b6d74;
+
+  --primary: #2855d6;
+  --primary-hover: #1f45b4;
+  --primary-foreground: #ffffff;
+  --primary-solid: #2855d6;
+  --primary-solid-hover: #1f45b4;
+  --primary-soft: rgba(40, 85, 214, 0.08);
+  --primary-glow: rgba(40, 85, 214, 0.18);
+
+  --success: #0a7a4b;
+  --success-soft: rgba(10, 122, 75, 0.09);
+  --warning: #97590a;
+  --warning-soft: rgba(190, 118, 12, 0.11);
+  --danger: #c62a35;
+  --danger-soft: rgba(198, 42, 53, 0.08);
+  --danger-solid: #c62a35;
+
+  --viz-1: #2f5fe0;
+  --viz-fail: #e5484d;
+  --viz-wait: #d28e05;
+  --viz-grid: #ecebe7;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --radius-2xl: 14px;
+
+  --shadow-xs: 0 1px 1px rgba(23, 24, 26, 0.03);
+  --shadow-sm: 0 1px 2px rgba(23, 24, 26, 0.05);
+  --shadow-md: 0 6px 16px -4px rgba(23, 24, 26, 0.1), 0 2px 4px -2px rgba(23, 24, 26, 0.06);
+  --shadow-lg: 0 24px 48px -12px rgba(23, 24, 26, 0.2), 0 4px 12px -4px rgba(23, 24, 26, 0.08);
+
+  --sidebar-bg: #f5f5f3;
+  --sidebar-border: #e6e5e1;
+  --canvas-bg: #f6f6f4;
+  --canvas-dots: #d3d2cc;
+
+  --font-ws: 'Geist', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-ws-mono: 'Geist Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace;
+}
+
+html.dark[data-surface='workspace'] {
+  --bg: #0e0f11;
+  --surface: #141518;
+  --surface-muted: #1c1d21;
+  --surface-elevated: #1a1b1f;
+  --border: #26282d;
+  --border-hover: #3a3d45;
+  --text: #ededee;
+  --text-muted: #a8aab1;
+  --text-subtle: #8b8d95;
+
+  --primary: #86a9ff;
+  --primary-hover: #a5c0ff;
+  --primary-foreground: #ffffff;
+  --primary-solid: #3564e6;
+  --primary-solid-hover: #2a55cc;
+  --primary-soft: rgba(109, 152, 255, 0.13);
+  --primary-glow: rgba(109, 152, 255, 0.26);
+
+  --success: #4cc38a;
+  --success-soft: rgba(76, 195, 138, 0.12);
+  --warning: #e5a445;
+  --warning-soft: rgba(229, 164, 69, 0.12);
+  --danger: #ff7b82;
+  --danger-soft: rgba(255, 123, 130, 0.12);
+  --danger-solid: #c62a35;
+
+  --viz-1: #5b8bf5;
+  --viz-fail: #e5484d;
+  --viz-wait: #c98a08;
+  --viz-grid: #23252a;
+
+  --shadow-xs: 0 1px 1px rgba(0, 0, 0, 0.3);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.36);
+  --shadow-md: 0 8px 24px -4px rgba(0, 0, 0, 0.55);
+  --shadow-lg: 0 24px 56px -8px rgba(0, 0, 0, 0.7);
+
+  --sidebar-bg: #0b0c0e;
+  --sidebar-border: #1f2125;
+  --canvas-bg: #0c0d0f;
+  --canvas-dots: #2a2c32;
+}
+
+html[data-surface='workspace'] body {
+  font-family: var(--font-ws);
+  font-feature-settings: normal;
+  letter-spacing: -0.006em;
+}
+html[data-surface='workspace'] :is(h1, h2, h3, .font-display) {
+  font-family: var(--font-ws);
+  letter-spacing: -0.018em;
+}
+html[data-surface='workspace'] :is(.font-mono, code, pre) {
+  font-family: var(--font-ws-mono);
+  letter-spacing: 0;
+}
+html[data-surface='workspace'] ::selection {
+  background: var(--primary-glow);
+}
+html[data-surface='workspace'] ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+html[data-surface='workspace'] ::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-subtle) 32%, transparent);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+html[data-surface='workspace'] ::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--text-subtle) 60%, transparent);
+}
+html[data-surface='workspace'] input:is([type='checkbox'], [type='radio']) {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  accent-color: var(--primary-solid);
+}
+
+/* Overlays */
+@keyframes ws-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes ws-pop {
+  from {
+    opacity: 0;
+    scale: 0.98;
+  }
+}
+@keyframes ws-slide-left {
+  from {
+    transform: translateX(-100%);
+  }
+}
+@keyframes ws-slide-right {
+  from {
+    transform: translateX(100%);
+  }
+}
+.ws-fade {
+  animation: ws-fade 140ms ease-out;
+}
+.ws-pop {
+  animation: ws-pop 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.ws-slide-left {
+  animation: ws-slide-left 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.ws-slide-right {
+  animation: ws-slide-right 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Workflow canvas */
+html[data-surface='workspace'] .react-flow__edge-path {
+  transition: stroke-width 120ms;
+}
+html[data-surface='workspace'] .react-flow__edge:is(.selected, :hover) .react-flow__edge-path {
+  stroke-width: 3 !important;
+}
+html[data-surface='workspace'] .react-flow__attribution {
+  background: transparent;
+  color: var(--text-subtle);
+}
+html[data-surface='workspace'] .react-flow__controls {
+  border-radius: var(--radius-lg) !important;
+  box-shadow: var(--shadow-sm) !important;
+}

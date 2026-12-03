@@ -339,7 +339,7 @@ def _ai_service_and_node():
 def test_budget_check_error_fails_closed() -> None:
     svc, ctx, node = _ai_service_and_node()
     db = MagicMock()
-    db.scalar.return_value = 0
+    db.scalar.side_effect = ["default", 0, 0]  # AI mode, then token counts
     with (
         patch("app.ai.services.dept_ai_service.UsageTracker.check_budget", side_effect=RuntimeError("db down")),
         pytest.raises(AIProviderUnavailableError),
@@ -350,7 +350,7 @@ def test_budget_check_error_fails_closed() -> None:
 def test_token_limit_raises_usage_limit_error() -> None:
     svc, ctx, node = _ai_service_and_node()
     db = MagicMock()
-    db.scalar.return_value = 10**12
+    db.scalar.side_effect = ["default", 10**12]  # AI mode, then the daily token count
     with pytest.raises(AIUsageLimitExceededError):
         asyncio.run(svc.run(db, ctx, "summarize", "hello", node))
 

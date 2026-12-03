@@ -1,4 +1,3 @@
-"""Shared helpers for the Super Admin routers."""
 from __future__ import annotations
 
 from dataclasses import dataclass

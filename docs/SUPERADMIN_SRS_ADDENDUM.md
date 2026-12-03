@@ -2,7 +2,7 @@
 
 **Document Status:** Implemented (Phases 1–4 + Enhancements E1, E1b & E1c)  
 **Target Codebase:** OpsMind (FastAPI + SQLAlchemy 2.x + Alembic + PostgreSQL/Supabase + Celery/Redis + React/Vite/Tailwind)  
-**Migration Head:** `n8c9d0e1f2a4` (`20261203_1300_n8c9d0e1f2a4_add_superadmin_sessions.py`)
+**Migration Head:** `q1f2a3b4c5d7` (`20261203_1900_q1f2a3b4c5d7_add_platform_alerts.py`)
 
 ---
 
@@ -91,6 +91,27 @@ This addendum specifies the Platform-Level Single Super Admin capability and sep
 - **Audit Actions:** `superadmin.session_created`, `superadmin.session_revoked`, `superadmin.sessions_revoked_all`, `superadmin.refresh_reuse_detected`.
 
 ---
+
+### 3.9 Emergency Controls (Enhancement E2a)
+All actions live under `/superadmin/ops/*`, require a 3–500 character reason and write a `platform_security_logs` row (success rows commit with the action; refusals are logged in their own transaction). Lists expose metadata only.
+- **Run cancel** is cooperative: a `run_cancel_requests` row makes the executor stop before its next node. A step in progress finishes and nothing is undone; a run already on its last step still succeeds. Runs nobody is executing are cancelled at once. Beat settles leftovers: waiting runs, and `running` runs whose request is over 15 minutes old. Cancelled runs' pending approvals expire and cannot be decided.
+- **Workflow pause** sets `workflows.platform_paused_at`, separate from version status. The company cannot resume or activate the workflow (409) and runs that have not started are cancelled. Runs under way continue. The admin's reason is never shown to the company.
+- **Resume** republishes only a version this pause stopped, after checking company, department, plan limit and connectors; otherwise it just lifts the hold.
+- **Force poll** accepts healthy connections of active companies, at most once per 60 s per connection. The audit row is committed before the task is queued; a queue failure returns 503 and does not start the cooldown.
+- `celery_app.set_default()` is required: API threads otherwise enqueue to Celery's unconfigured default app.
+
+### 3.10 AI Provider Switch & Storage Cleanup Outbox (Enhancement E2b)
+- **AI mode** is one row in `platform_ai_control` (`default`, `groq_first`, `gemini_first`, `groq_only`, `gemini_only`, `all_off`), read before every AI step, so no restart is needed. `*_first` only reorders `auto` steps; `*_only` and `all_off` override the provider chosen in a step, and a model the forced provider does not offer is ignored. With `all_off`, or when the row cannot be read, the AI step fails its run and no provider is called. Embeddings are not affected. `opsmind_app` can read only `mode`.
+- Changing the mode needs a reason; `all_off` also needs the phrase `DISABLE AI` (checked by the server). `*_only` is refused when that provider has no API key. A banner shows on every platform page while an override is active.
+- **Storage cleanup**: the purge writes one `storage_cleanup_jobs` row per file in its own transaction, so a crash or storage outage cannot lose the paths. The request tries at once; Beat (`opsmind.process_storage_cleanup`, every minute) retries with backoff from 1 minute to 6 hours and marks a job `dead` after 8 failures. A job is deleted when its file is. Paths must be inside `<former tenant id>/` (code and CHECK constraint) and are never returned by the API. A dead job can be retried manually.
+- The E2b downgrade refuses to run while jobs remain.
+
+### 3.11 Platform Alerts & Heartbeat (Enhancement E3a)
+- Beat queues `opsmind.platform_monitor` every minute; a worker runs it, writes the `beat` row in `platform_heartbeats`, then evaluates every check in its own transaction. A failing check neither stops the others nor resolves its alerts.
+- `platform_alerts` holds at most one unresolved row per problem (per company where one applies). Alerts resolve by themselves; acknowledging needs a reason, is logged, and only hides the alert from the badge and banner. Resolved alerts are deleted after 90 days. A company's alerts are deleted with the company.
+- Kinds: `beat_down`, `worker_down`, `redis_down`, `queue_backlog` (> 200), `run_queued_stuck` (15 min), `run_running_stuck` (no run or step activity for 20 min), `connector_failing` (60 min), `failure_spike` (>= 20 finished runs and >= 50% failed in an hour), `storage_cleanup_dead`, `ai_override_active` (24 h), `login_attack` (>= 10 in 15 min), `refresh_reuse` (24 h). Thresholds are constants in `platform_alerts.py`.
+- With a stale heartbeat (> 5 min), waiting tasks mean the worker is down; an empty queue means Beat is. `GET /superadmin/alerts/summary` repeats the infrastructure checks, so they work without Celery. If everything is down and nobody opens the console, nothing is sent: use an external uptime monitor.
+- Alert details contain counts and ids only.
 
 ## 4. Acceptance Criteria
 

@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Building2,
   Link2,
-  Mail,
   Plug,
   RefreshCw,
   Trash2,
@@ -21,24 +20,27 @@ import {
   type Connection,
   type ConnectionStatus,
 } from '../lib/connectionsApi';
+import { formatProvider } from '../lib/providers';
+import { timeAgo } from '../lib/runStatus';
 import { getErrorMessage } from '../lib/api';
+import { ProviderIcon } from '../components/ProviderIcon';
 import {
   Alert,
   Badge,
   Button,
   Card,
-  CardContent,
-  CardHeader,
   ConfirmDialog,
   Dialog,
   EmptyState,
   ErrorState,
   Input,
   PageHeader,
+  Segmented,
   Select,
   Skeleton,
+  StatusDot,
   useToast,
-} from '../components/ui';
+} from '../components/kit';
 
 type ConnectMode = 'oauth' | 'direct';
 
@@ -51,10 +53,6 @@ const PROVIDERS = [
   { value: 'hubspot', label: 'HubSpot (CRM & Tickets)' },
   { value: 'zoho_books', label: 'Zoho Books' },
 ];
-
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString();
-}
 
 function statusVariant(status: ConnectionStatus): 'success' | 'danger' | 'warning' | 'neutral' {
   switch (status) {
@@ -70,22 +68,13 @@ function statusVariant(status: ConnectionStatus): 'success' | 'danger' | 'warnin
   }
 }
 
-const PROVIDER_LABELS: Record<string, string> = {
-  gmail: 'Gmail',
-  slack: 'Slack',
-  hubspot: 'HubSpot',
-  google_drive: 'Google Drive',
-  google_calendar: 'Google Calendar',
-  google_sheets: 'Google Sheets',
-  zoho_books: 'Zoho Books',
+const STATUS_LABELS: Record<ConnectionStatus, string> = {
+  CONNECTED: 'Connected',
+  NEEDS_REAUTH: 'Needs reauth',
+  RATE_LIMITED: 'Rate limited',
+  ERROR: 'Error',
+  REVOKED: 'Disconnected',
 };
-
-function formatProviderName(provider: string): string {
-  return (
-    PROVIDER_LABELS[provider.toLowerCase()] ??
-    provider.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
-  );
-}
 
 export function ConnectionsPage() {
   const { active } = useActiveTenant();
@@ -317,13 +306,13 @@ export function ConnectionsPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Connections"
-        description="Connect mailboxes and messaging accounts to specific departments. One mailbox belongs to one department."
+        title="Connectors"
+        description="Mailboxes and apps your workflows read from and act in. Each account belongs to one department."
         actions={
           canConnectAny ? (
-            <Button variant="primary" size="sm" onClick={() => openConnectModal()}>
+            <Button onClick={() => openConnectModal()}>
               <Plug className="h-4 w-4" />
-              Connect Service
+              Connect service
             </Button>
           ) : undefined
         }
@@ -348,10 +337,10 @@ export function ConnectionsPage() {
       </div>
 
       {connectionsQuery.isLoading ? (
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          <Skeleton className="h-44 w-full" />
-          <Skeleton className="h-44 w-full" />
-          <Skeleton className="h-44 w-full" />
+        <div className="space-y-3" role="status" aria-label="Loading connections">
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-16 w-full" />
         </div>
       ) : connectionsQuery.isError ? (
         <ErrorState
@@ -366,15 +355,15 @@ export function ConnectionsPage() {
           description="Connect a department mailbox or messaging account to trigger workflows and dispatch actions."
           action={
             canConnectAny ? (
-              <Button variant="primary" size="sm" onClick={() => openConnectModal()}>
+              <Button onClick={() => openConnectModal()}>
                 <Plug className="h-4 w-4" />
-                Connect Service
+                Connect service
               </Button>
             ) : undefined
           }
         />
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-8">
           {grouped.map((section) => (
             <section key={section.key} className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -388,47 +377,59 @@ export function ConnectionsPage() {
                   {section.isUnassigned ? (
                     <Badge variant="warning">Unassigned</Badge>
                   ) : section.subtitle ? (
-                    <Badge variant="neutral">{section.subtitle}</Badge>
+                    <span className="font-mono text-xs text-[var(--text-subtle)]">{section.subtitle}</span>
                   ) : null}
                 </div>
                 {section.subtitle && section.isUnassigned && (
-                  <p className="text-xs text-[var(--text-muted)]">{section.subtitle}</p>
+                  <p className="text-[13px] text-[var(--text-muted)]">{section.subtitle}</p>
                 )}
               </div>
 
-              <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                {section.items.map((conn) => {
-                  const canManage = canManageConnection(conn);
-                  return (
-                    <Card key={conn.id} className="flex flex-col justify-between">
-                      <CardHeader>
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-md)] bg-[var(--surface-muted)] text-[var(--primary)]">
-                              <Mail className="h-4 w-4" />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="truncate text-sm font-semibold text-[var(--text)]">
-                                {formatProviderName(conn.provider)}
-                              </p>
-                              <p className="truncate text-xs text-[var(--text-muted)]">
-                                {conn.external_account_id}
-                              </p>
-                            </div>
+              <Card className="overflow-hidden">
+                <ul className="divide-y divide-[var(--border)]">
+                  {section.items.map((conn) => {
+                    const canManage = canManageConnection(conn);
+                    return (
+                      <li
+                        key={conn.id}
+                        className="flex flex-col gap-3 px-4 py-3.5 lg:flex-row lg:items-center sm:px-5"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          <ProviderIcon provider={conn.provider} />
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium text-[var(--text)]">
+                              {formatProvider(conn.provider)}
+                            </p>
+                            <p className="truncate text-[13px] text-[var(--text-muted)]">
+                              {conn.external_account_id}
+                            </p>
+                            {conn.last_error && (
+                              <p className="mt-0.5 text-xs text-[var(--danger)]">{conn.last_error}</p>
+                            )}
                           </div>
-                          <Badge variant={statusVariant(conn.status)}>{conn.status}</Badge>
                         </div>
-                      </CardHeader>
-                      <CardContent className="space-y-3">
-                        <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-                          <span>Last synced</span>
-                          <span>
-                            {conn.last_synced_at ? formatDate(conn.last_synced_at) : 'Never'}
+
+                        <div className="flex shrink-0 items-center gap-4 lg:w-64">
+                          <Badge variant={statusVariant(conn.status)}>
+                            <StatusDot tone={statusVariant(conn.status)} />
+                            {STATUS_LABELS[conn.status] ?? conn.status}
+                          </Badge>
+                          <span
+                            className="text-xs text-[var(--text-subtle)]"
+                            title={
+                              conn.last_synced_at
+                                ? new Date(conn.last_synced_at).toLocaleString()
+                                : undefined
+                            }
+                          >
+                            {conn.last_synced_at
+                              ? `Synced ${timeAgo(conn.last_synced_at)}`
+                              : 'Never synced'}
                           </span>
                         </div>
 
                         {canManage && (
-                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <div className="flex flex-wrap items-center gap-1.5 lg:w-80 lg:justify-end">
                             {section.isUnassigned && (
                               <Button
                                 type="button"
@@ -466,18 +467,19 @@ export function ConnectionsPage() {
                               type="button"
                               variant="ghost"
                               size="sm"
+                              className="px-2 hover:text-[var(--danger)]"
                               aria-label={`Delete ${conn.external_account_id}`}
                               onClick={() => setConfirmDelete(conn)}
                             >
-                              <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
+                              <Trash2 className="h-4 w-4" />
                             </Button>
                           </div>
                         )}
-                      </CardContent>
-                    </Card>
-                  );
-                })}
-              </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </Card>
             </section>
           ))}
         </div>
@@ -486,31 +488,23 @@ export function ConnectionsPage() {
       <Dialog
         open={connectOpen}
         onOpenChange={setConnectOpen}
-        title={isReassign ? 'Assign connection to department' : 'Connect Service'}
+        title={isReassign ? 'Assign connection to department' : 'Connect service'}
         description="Bind an account to a single department. Attaching an account already bound elsewhere will be rejected."
       >
         <form onSubmit={(e) => void handleConnectSubmit(e)} className="space-y-4">
           {connectError && <Alert kind="error">{connectError}</Alert>}
 
           {!isReassign && (
-            <div className="flex gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant={connectMode === 'direct' ? 'primary' : 'secondary'}
-                onClick={() => setConnectMode('direct')}
-              >
-                Direct connect
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={connectMode === 'oauth' ? 'primary' : 'secondary'}
-                onClick={() => setConnectMode('oauth')}
-              >
-                OAuth
-              </Button>
-            </div>
+            <Segmented
+              label="Connection method"
+              className="w-full"
+              value={connectMode}
+              onChange={setConnectMode}
+              options={[
+                { value: 'direct', label: 'Direct connect' },
+                { value: 'oauth', label: 'OAuth' },
+              ]}
+            />
           )}
 
           <Select
@@ -542,7 +536,7 @@ export function ConnectionsPage() {
           {connectMode === 'direct' && (
             <>
               <Input
-                label="Account / Mailbox"
+                label="Account or mailbox"
                 required
                 placeholder="support@company.com"
                 value={externalAccountId}
@@ -560,13 +554,11 @@ export function ConnectionsPage() {
           )}
 
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" size="sm" onClick={() => setConnectOpen(false)}>
+            <Button type="button" variant="secondary" onClick={() => setConnectOpen(false)}>
               Cancel
             </Button>
             <Button
               type="submit"
-              variant="primary"
-              size="sm"
               loading={authorize.isPending || directConnect.isPending}
             >
               {connectMode === 'oauth'

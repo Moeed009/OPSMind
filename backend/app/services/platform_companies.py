@@ -44,6 +44,8 @@ from app.schemas import superadmin as S
 from app.services.platform_constants import TENANT_SCOPED_DELETE_ORDER
 from app.services.platform_sanitize import escape_like
 from app.services.platform_security_log import extract_request_meta, record_platform_security_event
+from app.services.storage_cleanup import enqueue_storage_cleanup, safe_storage_paths
+from app.services.supabase_storage import delete_storage_batch
 from app.services.tenant_lifecycle import PAUSE_REASON_COMPANY_SUSPENDED
 
 logger = logging.getLogger("opsmind.platform.companies")
@@ -513,35 +515,14 @@ def delete_storage_objects(
     http_client: httpx.Client | None = None,
 ) -> tuple[int, int]:
     """Best-effort bulk delete of Supabase Storage objects strictly under `<tenant_id>/`."""
-    prefix = f"{tenant_id}/"
-    safe = [p.lstrip("/") for p in paths if p and p.lstrip("/").startswith(prefix)]
-    if not safe:
-        return 0, 0
-    settings = get_settings()
-    base_url = (settings.supabase_url or "").rstrip("/")
-    key = (settings.supabase_service_role_key or "").strip()
-    bucket = (settings.supabase_knowledge_bucket or "knowledge-docs").strip()
-    if not base_url or not key:
-        return 0, len(safe)
-    url = f"{base_url}/storage/v1/object/{bucket}"
-    headers = {"Authorization": f"Bearer {key}", "apikey": key, "Content-Type": "application/json"}
+    safe = safe_storage_paths(paths, tenant_id)
     deleted = failed = 0
-    client = http_client or httpx.Client(timeout=15.0)
-    try:
-        for i in range(0, len(safe), 100):
-            chunk = safe[i : i + 100]
-            try:
-                resp = client.request("DELETE", url, json={"prefixes": chunk}, headers=headers)
-                if resp.status_code < 400:
-                    deleted += len(chunk)
-                else:
-                    failed += len(chunk)
-            except httpx.HTTPError as exc:
-                logger.warning("Storage cleanup transport error: %s", type(exc).__name__)
-                failed += len(chunk)
-    finally:
-        if http_client is None:
-            client.close()
+    for i in range(0, len(safe), 100):
+        chunk = safe[i : i + 100]
+        if delete_storage_batch(chunk, http_client=http_client) is None:
+            deleted += len(chunk)
+        else:
+            failed += len(chunk)
     return deleted, failed
 
 
@@ -608,6 +589,7 @@ def purge_company(
         ).all()
         if p
     ]
+    enqueue_storage_cleanup(db, tenant_id=tenant_id, paths=storage_paths)
     db.execute(text("SET LOCAL statement_timeout = '120s'"))
     rows_deleted: dict[str, int] = {}
     for table, column in TENANT_SCOPED_DELETE_ORDER:

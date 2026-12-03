@@ -34,3 +34,5 @@ class Workflow(UUIDPrimaryKeyMixin, TimestampMixin, TenantScopedMixin, Base):
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set by the platform Super Admin: no run may start until the platform clears it.
+    platform_paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

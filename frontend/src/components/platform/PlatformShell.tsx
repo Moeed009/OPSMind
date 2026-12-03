@@ -1,10 +1,12 @@
 import {
   Activity,
+  BellRing,
   Building2,
   KeyRound,
   LayoutDashboard,
   LogOut,
   Moon,
+  OctagonPause,
   Plug,
   ScrollText,
   ShieldCheck,
@@ -14,11 +16,12 @@ import {
   Workflow,
 } from 'lucide-react';
 import { useEffect, type ComponentType } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { PLATFORM_LOGIN } from '../../lib/saApi';
-import { useSaLogout, useSaMe } from '../../lib/saHooks';
+import { AI_MODE_LABELS, alertLabel } from '../../lib/saFormat';
+import { useAiControl, useAlertSummary, useSaLogout, useSaMe } from '../../lib/saHooks';
 import { useTheme } from '../../lib/themeContext';
-import { Badge, Button } from '../ui';
+import { Alert, Badge, Button } from '../ui';
 
 interface NavItem {
   to: string;
@@ -29,9 +32,11 @@ interface NavItem {
 
 const PLATFORM_NAV: readonly NavItem[] = [
   { to: '/platform', label: 'Overview', icon: LayoutDashboard, end: true },
+  { to: '/platform/alerts', label: 'Alerts', icon: BellRing },
   { to: '/platform/companies', label: 'Companies', icon: Building2 },
   { to: '/platform/users', label: 'Users', icon: Users },
   { to: '/platform/workflows', label: 'Workflows', icon: Workflow },
+  { to: '/platform/operations', label: 'Operations', icon: OctagonPause },
   { to: '/platform/ai-usage', label: 'AI usage', icon: Sparkles },
   { to: '/platform/integrations', label: 'Integrations', icon: Plug },
   { to: '/platform/system-health', label: 'System health', icon: Activity },
@@ -47,10 +52,24 @@ function navClass({ isActive }: { isActive: boolean }): string {
   }`;
 }
 
+function OpenAlertCount({ to, count }: { to: string; count: number }) {
+  if (to !== '/platform/alerts' || count === 0) return null;
+  return (
+    <Badge variant="danger" size="xs">
+      {count}
+      <span className="sr-only"> open</span>
+    </Badge>
+  );
+}
+
 export default function PlatformShell() {
   const navigate = useNavigate();
   const me = useSaMe();
   const logout = useSaLogout();
+  const ai = useAiControl();
+  const alerts = useAlertSummary().data;
+  const openAlerts = alerts ? alerts.critical + alerts.warning : 0;
+  const aiMode = ai.data?.mode ?? 'default';
   const { theme, toggleTheme } = useTheme();
 
   useEffect(() => {
@@ -86,6 +105,7 @@ export default function PlatformShell() {
             <NavLink key={to} to={to} end={end} className={navClass}>
               <Icon className="h-4 w-4 shrink-0" />
               {label}
+              <OpenAlertCount to={to} count={openAlerts} />
             </NavLink>
           ))}
         </nav>
@@ -127,11 +147,32 @@ export default function PlatformShell() {
               <NavLink key={to} to={to} end={end} className={navClass}>
                 <Icon className="h-4 w-4 shrink-0" />
                 {label}
+                <OpenAlertCount to={to} count={openAlerts} />
               </NavLink>
             ))}
           </nav>
         </header>
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6">
+          {alerts && alerts.critical > 0 && (
+            <div className="mb-4">
+              <Alert kind="error">
+                Critical: {alerts.critical_kinds.map(alertLabel).join('; ')}.{' '}
+                <Link to="/platform/alerts" className="underline">
+                  Open Alerts
+                </Link>
+              </Alert>
+            </div>
+          )}
+          {aiMode !== 'default' && (
+            <div className="mb-4">
+              <Alert kind={aiMode === 'all_off' ? 'error' : 'warning'}>
+                AI override active for every company: {AI_MODE_LABELS[aiMode]}.{' '}
+                <Link to="/platform/operations" className="underline">
+                  Open Operations
+                </Link>
+              </Alert>
+            </div>
+          )}
           <Outlet />
         </main>
       </div>

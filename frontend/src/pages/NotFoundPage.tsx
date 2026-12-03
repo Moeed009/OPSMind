@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { AuthLayout } from '../components/ui';
+import { AuthLayout } from '../components/kit';
 
 export default function NotFoundPage() {
   return (

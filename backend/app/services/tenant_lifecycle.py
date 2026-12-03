@@ -14,6 +14,7 @@ from app.db.models import Run, Tenant
 logger = logging.getLogger("opsmind.tenant_lifecycle")
 
 PAUSE_REASON_COMPANY_SUSPENDED = "company suspended"
+PAUSE_REASON_PLATFORM = "platform: paused by the OpsMind administrator"
 
 
 def tenant_is_active(db: Session, tenant_id: uuid.UUID) -> bool:

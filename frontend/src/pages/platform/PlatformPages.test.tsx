@@ -733,9 +733,11 @@ describe('PlatformShell', () => {
       .map((a) => a.textContent);
     expect(labels).toEqual([
       'Overview',
+      'Alerts',
       'Companies',
       'Users',
       'Workflows',
+      'Operations',
       'AI usage',
       'Integrations',
       'System health',

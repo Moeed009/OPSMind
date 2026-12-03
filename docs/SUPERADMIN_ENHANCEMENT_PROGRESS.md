@@ -2,19 +2,19 @@
 
 **Branch:** `feature/superadmin-platform`  
 **Base Commit:** `e86ed7d`  
-**Current Alembic Head:** `n8c9d0e1f2a4` (live Supabase DB is at `m7b8c9d0e1f3` — operator must run `alembic upgrade head` after committing E1c)
+**Current Alembic Head:** `q1f2a3b4c5d7` (operator must run `alembic upgrade head` on the live DB for E3a; operator reported `p0e1f2a3b4c6` applied)
 
 ---
 
-## Latest Verified Baselines (Post-E1c)
+## Latest Verified Baselines (Post-E3a)
 
-| Check | Start (`e86ed7d`) | Post-E1c |
+| Check | Post-E1c (`9b3fbaa`) | Post-E3a |
 |---|---|---|
-| Backend Pytest (`opsmind_app`, `anon`, `authenticated`) | `725 passed, 0 failed, 0 skipped, 0 xfailed` | **`749 passed`** (`+24`, includes 9 review-fix tests) |
+| Backend Pytest (`opsmind_app`, `anon`, `authenticated`) | `749 passed` | **`927 passed`** (`+178`: E2a 73, E2b 59, E3a 46) |
 | Backend Ruff (`uv run ruff check .`) | `All checks passed!` | **`All checks passed!`** |
-| Alembic Head & Check | `m7b8c9d0e1f3`, clean | **`n8c9d0e1f2a4` (single head), `No new upgrade operations detected.`** |
+| Alembic Head & Check | `n8c9d0e1f2a4`, clean | **`q1f2a3b4c5d7` (single head), `No new upgrade operations detected.`** |
 | Frontend Lint (`npm run lint`) | `0 errors, 1 pre-existing warning` | **`0 errors, 1 pre-existing warning`** (`src/pages/SettingsPage.tsx:173`) |
-| Frontend Vitest (`npx vitest run`) | `14 files, 163 passed` | **`14 files, 166 passed`** (`+3`) |
+| Frontend Vitest (`npx vitest run`) | `14 files, 166 passed` | **`16 files, 183 passed`** (`+17`) |
 | Frontend Production Build (`tsc -b && vite build`) | `0 errors` | **`0 errors`** |
 
 ---
@@ -23,9 +23,11 @@
 
 | Phase | Scope | Status | Migration Head |
 |---|---|---|---|
-| **E1c** | Sessions list + refresh-token rotation + replay detection | **Completed (awaiting commit & E2 approval)** | `n8c9d0e1f2a4` |
-| **E2** | Emergency controls (cancel run, pause/resume, force poll, AI provider switch) + storage cleanup outbox | Pending (design brief first) | — |
-| **E3** | Platform alerts + deeper monitoring (stuck runs, queue depth, Beat heartbeat, cap utilization) | Pending (design brief first) | — |
+| **E1c** | Sessions list + refresh-token rotation + replay detection | **Completed (`9b3fbaa`)** | `n8c9d0e1f2a4` |
+| **E2a** | Run cancel, workflow pause/resume, force poll, Operations page | **Completed (awaiting commit)** | `o9d0e1f2a3b5` |
+| **E2b** | AI provider switch + storage cleanup outbox | **Completed (awaiting live migration & commit)** | `p0e1f2a3b4c6` |
+| **E3a** | Heartbeat, queue depth, platform alerts engine, Alerts page | **Completed (awaiting live migration & commit)** | `q1f2a3b4c5d7` |
+| **E3b** | Alert emails, one-time requeue of stuck queued runs, AI cap utilization | Approved, not started | — |
 | **E4** | Plans, limits & Stripe Billing (TEST MODE ONLY) | Pending (design brief first) | — |
 | **E5** | Platform settings + tenant announcements | Pending (design brief first) | — |
 | **E6** | Metadata-only CSV exports + growth analytics | Pending (design brief first) | — |
@@ -45,6 +47,6 @@
 - **Redis-down behavior on `/superadmin/auth/*` (decision requested after E1c):** Keep fail-closed `503` in production when Redis is unavailable vs. fall back to a strict in-process rate limiter (given MFA + Postgres-backed challenge counters).
 
 ## Manual Steps for Operator
-1. Commit E1c changes using the PowerShell commands in the E1c final report (verified: no `.env` or secret files included).
-2. Apply migration `n8c9d0e1f2a4` to the live Supabase DB (`cd backend; uv run alembic upgrade head`).
-3. Decide on the Redis-down trade-off above and reply `approved: E2` (or request the E2 design brief) when ready.
+1. Apply migration `q1f2a3b4c5d7` to the live Supabase DB (`cd backend; uv run alembic upgrade head`).
+2. Commit E2 + E3a, then restart the Celery worker and Beat.
+3. Decide on the Redis-down trade-off above.

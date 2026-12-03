@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { getErrorMessage } from '../lib/api';
 import { useActiveTenant } from '../lib/hooks';
 import {
   dismissNotification,
@@ -20,17 +21,8 @@ import {
   markNotificationRead,
   type AppNotification,
 } from '../lib/notificationsApi';
-import { Skeleton } from './ui';
-
-function timeAgo(iso: string): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-  if (diffSec < 60) return 'Just now';
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  return `${Math.floor(hrs / 24)}d ago`;
-}
+import { timeAgo } from '../lib/runStatus';
+import { Alert, Skeleton } from './kit';
 
 function SeverityIcon({ severity }: { severity: AppNotification['severity'] }) {
   if (severity === 'success') {
@@ -118,12 +110,12 @@ export default function NotificationBell() {
       <DropdownMenu.Trigger asChild>
         <button
           type="button"
-          aria-label="Notifications"
-          className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
+          aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}
+          className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
         >
           <Bell className="h-4 w-4" />
           {unreadCount > 0 && (
-            <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white shadow-sm">
+            <span className="absolute right-0 top-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--danger-solid)] px-1 text-[10px] font-semibold tabular-nums text-white ring-2 ring-[var(--bg)]">
               {unreadCount > 99 ? '99+' : unreadCount}
             </span>
           )}
@@ -133,14 +125,14 @@ export default function NotificationBell() {
       <DropdownMenu.Portal>
         <DropdownMenu.Content
           align="end"
-          sideOffset={6}
-          className="z-50 w-80 sm:w-96 overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-md)]"
+          sideOffset={8}
+          className="ws-pop z-50 w-[min(24rem,calc(100vw-1.5rem))] overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--surface-elevated)] shadow-[var(--shadow-md)]"
         >
-          <div className="flex items-center justify-between border-b border-[var(--border)] px-3.5 py-2.5">
+          <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-[var(--text)]">Notifications</span>
+              <span className="text-sm font-semibold text-[var(--text)]">Notifications</span>
               {unreadCount > 0 && (
-                <span className="rounded-full bg-[var(--primary-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--primary)]">
+                <span className="rounded-[var(--radius-sm)] bg-[var(--primary-soft)] px-1.5 py-px text-[11px] font-medium text-[var(--primary)]">
                   {unreadCount} new
                 </span>
               )}
@@ -150,7 +142,7 @@ export default function NotificationBell() {
                 type="button"
                 onClick={() => markAllMut.mutate()}
                 disabled={markAllMut.isPending}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--primary)] hover:underline cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded text-[13px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer disabled:opacity-50"
               >
                 <CheckCheck className="h-3.5 w-3.5" />
                 Mark all read
@@ -158,17 +150,21 @@ export default function NotificationBell() {
             )}
           </div>
 
-          <div className="max-h-96 overflow-y-auto divide-y divide-[var(--border)]">
+          <div className="max-h-[26rem] divide-y divide-[var(--border)] overflow-y-auto">
             {listQuery.isPending ? (
               <div className="space-y-2.5 p-3.5" role="status" aria-label="Loading notifications">
                 <Skeleton className="h-12 w-full" />
                 <Skeleton className="h-12 w-full" />
               </div>
+            ) : listQuery.isError ? (
+              <div className="p-4">
+                <Alert kind="error">{getErrorMessage(listQuery.error)}</Alert>
+              </div>
             ) : items.length === 0 ? (
               <div className="px-4 py-8 text-center">
                 <Bell className="mx-auto mb-2 h-6 w-6 text-[var(--text-subtle)] opacity-60" />
-                <p className="text-xs font-medium text-[var(--text)]">All caught up</p>
-                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                <p className="text-sm font-medium text-[var(--text)]">All caught up</p>
+                <p className="mt-1 text-[13px] text-[var(--text-muted)]">
                   Approvals, workflow alerts, and billing updates will appear here.
                 </p>
               </div>
@@ -176,17 +172,17 @@ export default function NotificationBell() {
               items.map((item) => (
                 <div
                   key={item.id}
-                  className={`group flex items-start gap-2.5 px-3.5 py-2.5 transition-colors hover:bg-[var(--surface-muted)] ${
-                    !item.is_read ? 'bg-[var(--primary)]/5' : ''
+                  className={`group flex items-start gap-3 px-4 py-3 transition-colors hover:bg-[var(--surface-muted)] ${
+                    !item.is_read ? 'bg-[var(--primary-soft)]/50' : ''
                   }`}
                 >
                   <SeverityIcon severity={item.severity} />
                   <DropdownMenu.Item
                     onSelect={() => handleOpenItem(item)}
-                    className="min-w-0 flex-1 cursor-pointer focus:outline-none"
+                    className="min-w-0 flex-1 cursor-pointer rounded outline-none data-[highlighted]:ring-2 data-[highlighted]:ring-[var(--primary-glow)]"
                   >
                     <div className="flex items-center gap-1.5">
-                      <p className="truncate text-xs font-semibold text-[var(--text)]">
+                      <p className="truncate text-[13px] font-medium text-[var(--text)]">
                         {item.title}
                       </p>
                       {!item.is_read && (
@@ -194,11 +190,11 @@ export default function NotificationBell() {
                       )}
                     </div>
                     {item.body && (
-                      <p className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-muted)]">
+                      <p className="mt-0.5 line-clamp-2 text-[13px] leading-snug text-[var(--text-muted)]">
                         {item.body}
                       </p>
                     )}
-                    <p className="mt-1 text-[10px] text-[var(--text-subtle)]">
+                    <p className="mt-1 text-xs text-[var(--text-subtle)]">
                       {timeAgo(item.created_at)}
                     </p>
                   </DropdownMenu.Item>

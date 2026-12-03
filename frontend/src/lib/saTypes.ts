@@ -295,6 +295,70 @@ export interface Integrations {
   failing_connections: FailingConnection[];
 }
 
+export interface OpsRun {
+  run_id: string;
+  tenant_id: string;
+  tenant_name: string;
+  department_id: string | null;
+  workflow_id: string | null;
+  workflow_name: string | null;
+  status: string;
+  trigger_source: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  cancel_requested_at: string | null;
+}
+
+export interface OpsWorkflow {
+  workflow_id: string;
+  workflow_name: string;
+  tenant_id: string;
+  tenant_name: string;
+  department_id: string | null;
+  state: string;
+  platform_paused_at: string | null;
+}
+
+export interface OpsConnection {
+  connection_id: string;
+  tenant_id: string;
+  tenant_name: string;
+  department_id: string | null;
+  provider: string;
+  status: string;
+  last_health_check_at: string | null;
+}
+
+export type OpsTarget =
+  | { kind: 'runs'; id: string; action: 'cancel' }
+  | { kind: 'workflows'; id: string; action: 'pause' | 'resume' }
+  | { kind: 'connections'; id: string; action: 'poll' }
+  | { kind: 'storage-cleanup'; id: string; action: 'retry' }
+  | { kind: 'ai-control'; id: AiMode; action: 'set' };
+
+export type AiMode = 'default' | 'groq_first' | 'gemini_first' | 'groq_only' | 'gemini_only' | 'all_off';
+
+export interface AiControl {
+  mode: AiMode;
+  reason: string | null;
+  updated_at: string;
+  default_primary: string;
+  default_fallback: string;
+  groq_configured: boolean;
+  gemini_configured: boolean;
+}
+
+export interface StorageJob {
+  id: string;
+  former_tenant_id: string;
+  status: string;
+  attempts: number;
+  next_attempt_at: string;
+  last_error: string | null;
+  created_at: string;
+}
+
 export interface Probe {
   name: string;
   status: string;
@@ -318,4 +382,26 @@ export interface SecurityLog {
   target_id: string | null;
   ip_address: string | null;
   details: Record<string, unknown>;
+}
+
+export interface PlatformAlert {
+  id: string;
+  kind: string;
+  severity: string;
+  status: string;
+  tenant_id: string | null;
+  tenant_name: string | null;
+  details: Record<string, unknown>;
+  first_seen_at: string;
+  last_seen_at: string;
+  resolved_at: string | null;
+  acknowledged_at: string | null;
+}
+
+export interface AlertSummary {
+  critical: number;
+  warning: number;
+  acknowledged: number;
+  critical_kinds: string[];
+  infra_checked: boolean;
 }

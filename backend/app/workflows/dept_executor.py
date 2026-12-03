@@ -29,6 +29,7 @@ from app.db.enums import (
 )
 from app.db.models import Connection, Department, Event, Run, RunStep, Workflow, WorkflowApproval, WorkflowVersion
 from app.services.department_workflows import _require_dept_role
+from app.services.run_cancellation import cancel_requested, mark_run_cancelled
 from app.workflows.action_registry import execute_registered_action
 from app.workflows.definition import WorkflowDefinition, WorkflowNode
 from app.workflows.expression import evaluate_expression
@@ -132,6 +133,11 @@ def _walk_from_impl(
             resolve(nid, done[nid])
             continue
         node = nodes_by_id[nid]
+
+        if cancel_requested(db, run.id):
+            run.output = dict(context)
+            mark_run_cancelled(db, run)
+            return run
 
         step = RunStep(
             tenant_id=run.tenant_id,
@@ -473,11 +479,21 @@ def execute_department_run(
     - Completed steps from an earlier attempt are never re-run: the walk resumes after them,
       so a Celery retry does not repeat external actions (F1-04).
     """
-    run = db.scalar(select(Run).where(Run.id == run_id).with_for_update())
+    # populate_existing: the caller may have loaded the run before it was cancelled elsewhere.
+    run = db.scalar(
+        select(Run)
+        .where(Run.id == run_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if run is None:
         raise ValueError(f"Run {run_id} not found")
     if run.status not in _CLAIMABLE_RUN_STATUSES:
         logger.info("Skipping run %s: status %s is not claimable", run.id, run.status)
+        return run
+
+    if cancel_requested(db, run.id):
+        mark_run_cancelled(db, run)
         return run
 
     now = datetime.now(UTC)
@@ -495,6 +511,16 @@ def execute_department_run(
         if dept is None or dept.status != DepartmentStatus.ACTIVE:
             run.status = RunStatus.CANCELLED
             run.error = "Department is not active; run cancelled before execution."
+            run.finished_at = now
+            db.flush()
+            return run
+
+    # A platform hold stops runs from starting; ones already under way are cancelled individually.
+    if run.started_at is None and run.workflow_id is not None:
+        held = db.scalar(select(Workflow.platform_paused_at).where(Workflow.id == run.workflow_id))
+        if held is not None:
+            run.status = RunStatus.CANCELLED
+            run.error = "Workflow is paused by the platform administrator; run cancelled before execution."
             run.finished_at = now
             db.flush()
             return run
@@ -630,9 +656,16 @@ def decide_workflow_approval(
         raise HTTPException(status.HTTP_409_CONFLICT, "Approval has already been decided.")
 
     now = datetime.now(UTC)
-    run = db.scalar(select(Run).where(Run.id == approval.run_id).with_for_update())
+    run = db.scalar(
+        select(Run)
+        .where(Run.id == approval.run_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if run is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Associated run not found")
+    if run.status == RunStatus.CANCELLED or cancel_requested(db, run.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, "This run has been cancelled.")
 
     if approval.expires_at is not None and approval.expires_at <= now:
         approval.status = WorkflowApprovalStatus.EXPIRED

@@ -4,6 +4,7 @@ from __future__ import annotations
 # Strict child-to-parent topological order covering EVERY table in Base.metadata
 # that carries a `tenant_id` column (verified by test_superadmin_phase1.py).
 TENANT_SCOPED_DELETE_ORDER: tuple[tuple[str, str], ...] = (
+    ("run_cancel_requests", "tenant_id"),
     ("workflow_approvals", "tenant_id"),
     ("review_tasks", "tenant_id"),
     ("action_logs", "tenant_id"),
