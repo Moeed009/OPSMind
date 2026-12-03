@@ -29,12 +29,13 @@ import {
   useToast,
 } from '../components/ui';
 
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
 export default function KnowledgeBasePage() {
   const { active } = useActiveTenant();
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const canEdit =
-    active?.role === 'owner' || active?.role === 'admin' || active?.role === 'builder';
+  const isCompanyAdmin = active?.role === 'owner' || active?.role === 'admin';
 
   const [inputMode, setInputMode] = useState<'file' | 'text'>('file');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -43,11 +44,16 @@ export default function KnowledgeBasePage() {
   const [sourceUrl, setSourceUrl] = useState('');
   const [scope, setScope] = useState<'company_shared' | 'department_private'>('company_shared');
   const [departmentId, setDepartmentId] = useState('');
+  const [filterDeptId, setFilterDeptId] = useState('');
   const [formOpen, setFormOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<KnowledgeDocument | null>(null);
 
   const { data: departments = [] } = useDepartments();
+  const writableDepartments = departments.filter(
+    (d) => isCompanyAdmin || d.my_effective_role === 'admin' || d.my_effective_role === 'builder',
+  );
+  const canEdit = isCompanyAdmin || writableDepartments.length > 0;
 
   const {
     data: docs = [],
@@ -56,8 +62,8 @@ export default function KnowledgeBasePage() {
     error,
     refetch,
   } = useQuery({
-    queryKey: ['knowledge', active?.id],
-    queryFn: () => fetchKnowledgeDocuments(),
+    queryKey: ['knowledge', active?.id, filterDeptId],
+    queryFn: () => fetchKnowledgeDocuments(filterDeptId || undefined),
     enabled: Boolean(active?.id),
   });
 
@@ -133,6 +139,10 @@ export default function KnowledgeBasePage() {
         setFormError('Please choose a document file (.pdf, .docx, .txt, or .md) to upload.');
         return;
       }
+      if (selectedFile.size > MAX_UPLOAD_BYTES) {
+        setFormError('File exceeds the 10 MB maximum upload limit.');
+        return;
+      }
       uploadMut.mutate({
         file: selectedFile,
         title: title.trim() || undefined,
@@ -162,7 +172,21 @@ export default function KnowledgeBasePage() {
         title="Knowledge Base"
         description="Upload operational playbooks and SOPs used by workflow Retrieve and AI Agent steps."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {departments.length > 0 && (
+              <Select
+                aria-label="Filter by department"
+                value={filterDeptId}
+                onChange={(e) => setFilterDeptId(e.target.value)}
+              >
+                <option value="">All accessible docs</option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </Select>
+            )}
             <Badge variant="success">
               <BookOpen className="h-3 w-3" />
               RAG Context Store
@@ -172,6 +196,10 @@ export default function KnowledgeBasePage() {
                 size="sm"
                 onClick={() => {
                   setFormError(null);
+                  setScope(isCompanyAdmin ? 'company_shared' : 'department_private');
+                  if (!isCompanyAdmin && writableDepartments[0]) {
+                    setDepartmentId(writableDepartments[0].id);
+                  }
                   setFormOpen(true);
                 }}
               >
@@ -245,9 +273,12 @@ export default function KnowledgeBasePage() {
                 </CardContent>
               </div>
 
-              <div className="flex items-center justify-between border-t border-[var(--border)] pt-3 text-xs text-[var(--text-subtle)]">
+              <div className="flex items-center justify-between border-t border-[var(--border)] px-5 pb-4 pt-3 text-xs text-[var(--text-subtle)]">
                 <span>Indexed {new Date(doc.created_at).toLocaleDateString()}</span>
-                {canEdit && (
+                {(doc.scope === 'company_shared'
+                  ? isCompanyAdmin
+                  : isCompanyAdmin ||
+                    writableDepartments.some((d) => d.id === doc.department_id)) && (
                   <Button
                     type="button"
                     variant="ghost"
@@ -355,7 +386,9 @@ export default function KnowledgeBasePage() {
             value={scope}
             onChange={(e) => setScope(e.target.value as 'company_shared' | 'department_private')}
           >
-            <option value="company_shared">Company Shared (all departments)</option>
+            {isCompanyAdmin && (
+              <option value="company_shared">Company Shared (all departments)</option>
+            )}
             <option value="department_private">Department Private</option>
           </Select>
           {scope === 'department_private' && (

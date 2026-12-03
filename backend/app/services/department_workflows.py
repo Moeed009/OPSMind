@@ -39,6 +39,46 @@ _REVIEW_ROLES = {Role.OWNER, Role.ADMIN, Role.REVIEWER}
 _ADMIN_ROLES = {Role.OWNER, Role.ADMIN}
 
 
+
+def _audited(action: str):
+    """F2-13: write an AuditLog row after a workflow lifecycle mutation succeeds."""
+    import functools
+
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(db: Session, **kwargs):
+            from app.db.models.audit_log import AuditLog
+
+            result = fn(db, **kwargs)
+            workflow_id = kwargs.get("workflow_id") or getattr(result, "id", None)
+            details: dict[str, Any] = {"department_id": str(kwargs.get("department_id") or "")}
+            payload = kwargs.get("payload")
+            if payload is not None and hasattr(payload, "decision"):
+                details["decision"] = payload.decision
+                if getattr(payload, "comment", None):
+                    details["comment"] = str(payload.comment)[:500]
+            if kwargs.get("version_id") is not None:
+                details["restored_version_id"] = str(kwargs["version_id"])
+            if fn.__name__ == "run_department_workflow_now" and result is not None:
+                details["run_id"] = str(getattr(result, "id", ""))
+            db.add(
+                AuditLog(
+                    tenant_id=kwargs["tenant_id"],
+                    actor_user_id=kwargs.get("user_id"),
+                    action=action,
+                    entity_type="workflow",
+                    entity_id=str(workflow_id) if workflow_id else None,
+                    details=details,
+                )
+            )
+            db.flush()
+            return result
+
+        return wrapper
+
+    return deco
+
+
 def _to_lifecycle_status(ver_status: WorkflowVersionStatus) -> DeptWorkflowStatus:
     if ver_status == WorkflowVersionStatus.PUBLISHED:
         return "active"
@@ -85,11 +125,8 @@ def _require_dept_role(
             status.HTTP_403_FORBIDDEN,
             "Your role does not allow this action in this department",
         )
-    if (
-        require_active_dept
-        and not department_service.is_company_admin(tenant_role)
-        and dept.status != DepartmentStatus.ACTIVE
-    ):
+    # F2-07: the archived/inactive lock applies to every role, company admins included.
+    if require_active_dept and dept.status != DepartmentStatus.ACTIVE:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             f"Cannot modify resources in a {dept.status.value} department",
@@ -153,17 +190,40 @@ def _to_out(wf: Workflow, latest: WorkflowVersion, active_ver: WorkflowVersion |
         review_comment=wf.review_comment,
         pause_reason=latest.pause_reason,
         created_at=wf.created_at,
-        updated_at=wf.updated_at,
+        updated_at=_concurrency_token(wf, latest),
     )
 
 
+def _concurrency_token(wf: Workflow, latest: WorkflowVersion):
+    """F4-03: changes whenever the workflow row or its latest version (definition) changes."""
+    stamps = [s for s in (wf.updated_at, getattr(latest, "updated_at", None)) if s is not None]
+    return max(stamps) if stamps else wf.updated_at
+
+
+_PROVIDER_ALIASES: dict[str, str] = {
+    "sheets": "google_sheets",
+    "calendar": "google_calendar",
+    "drive": "google_drive",
+    "email": "gmail",
+    "zoho": "zoho_books",
+}
+
+
 def extract_required_providers(definition: WorkflowDefinition) -> set[str]:
+    from app.workflows.action_registry import ACTION_REGISTRY
+
     providers: set[str] = set()
     if definition.trigger.type == "event":
-        providers.add(definition.trigger.source.split(".", 1)[0].lower())
+        raw_src = definition.trigger.source.split(".", 1)[0].lower()
+        providers.add(_PROVIDER_ALIASES.get(raw_src, raw_src))
     for node in definition.nodes:
         if node.type == "action":
-            providers.add(node.action.split(".", 1)[0].lower())
+            spec = ACTION_REGISTRY.get(node.action)
+            if spec is not None:
+                providers.add(spec.provider.lower())
+            else:
+                raw = node.action.split(".", 1)[0].lower()
+                providers.add(_PROVIDER_ALIASES.get(raw, raw))
     return providers
 
 
@@ -174,13 +234,28 @@ def validate_required_connectors(
     department_id: uuid.UUID,
     definition_dict: dict,
 ) -> WorkflowDefinition:
+    from app.workflows.action_registry import ACTION_REGISTRY
+
     try:
         defn = WorkflowDefinition.model_validate(definition_dict)
     except Exception as exc:
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"Invalid workflow definition: {exc}",
         ) from exc
+
+    unknown_actions = sorted(
+        {
+            node.action
+            for node in defn.nodes
+            if node.type == "action" and node.action not in ACTION_REGISTRY
+        }
+    )
+    if unknown_actions:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"Unknown workflow action(s): {', '.join(unknown_actions)}",
+        )
 
     required = extract_required_providers(defn)
     if not required:
@@ -199,7 +274,7 @@ def validate_required_connectors(
     missing = sorted(p for p in required if p not in connected_lower)
     if missing:
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"Cannot activate workflow: missing or disconnected department connector(s): {', '.join(missing)}",
         )
     return defn
@@ -301,6 +376,7 @@ def get_department_workflow(
     return _to_out(wf, latest, active_ver)
 
 
+@_audited("workflow.created")
 def create_department_workflow(
     db: Session,
     *,
@@ -329,9 +405,9 @@ def create_department_workflow(
     )
     db.add(wf)
     try:
-        db.flush()
+        with db.begin_nested():  # F2-16: only undo this insert/update, not the request transaction
+            db.flush()
     except IntegrityError as exc:
-        db.rollback()
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             f"A workflow named '{payload.name}' already exists in this company.",
@@ -358,6 +434,7 @@ def create_department_workflow(
     return _to_out(wf, ver, None)
 
 
+@_audited("workflow.updated")
 def update_department_workflow(
     db: Session,
     *,
@@ -386,6 +463,17 @@ def update_department_workflow(
             status.HTTP_409_CONFLICT,
             "Cannot edit workflow while it is in review.",
         )
+    if payload.expected_updated_at is not None:
+        current = _concurrency_token(wf, latest)
+        expected = payload.expected_updated_at
+        if expected.tzinfo is None:
+            expected = expected.replace(tzinfo=UTC)
+        if current is not None and current > expected:
+            # F4-03: someone else saved since this editor loaded the workflow; don't overwrite.
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "This workflow was changed by someone else. Reload to see the latest version before saving.",
+            )
 
     if payload.name is not None:
         wf.name = payload.name
@@ -393,9 +481,9 @@ def update_department_workflow(
         wf.description = payload.description
 
     try:
-        db.flush()
+        with db.begin_nested():  # F2-16: only undo this insert/update, not the request transaction
+            db.flush()
     except IntegrityError as exc:
-        db.rollback()
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             f"A workflow named '{payload.name}' already exists in this company.",
@@ -403,7 +491,9 @@ def update_department_workflow(
 
     if payload.definition is not None:
         def_dict = payload.definition.model_dump(mode="json")
-        if latest.status == WorkflowVersionStatus.PUBLISHED:
+        # Published and paused versions are immutable (F2-03): an edit always becomes a new DRAFT
+        # that must pass review and the eval gate. Resume can only re-publish the reviewed version.
+        if latest.status in (WorkflowVersionStatus.PUBLISHED, WorkflowVersionStatus.PAUSED):
             new_ver = WorkflowVersion(
                 tenant_id=tenant_id,
                 workflow_id=wf.id,
@@ -415,7 +505,7 @@ def update_department_workflow(
             db.add(new_ver)
             db.flush()
             latest = new_ver
-        elif latest.status in (WorkflowVersionStatus.DRAFT, WorkflowVersionStatus.PAUSED):
+        elif latest.status == WorkflowVersionStatus.DRAFT:
             latest.definition = def_dict
             db.flush()
         else:
@@ -427,6 +517,7 @@ def update_department_workflow(
     return _to_out(wf, latest, active_ver)
 
 
+@_audited("workflow.deleted")
 def delete_department_workflow(
     db: Session,
     *,
@@ -447,10 +538,18 @@ def delete_department_workflow(
     wf, _, _ = _get_workflow_and_versions(
         db, tenant_id=tenant_id, department_id=department_id, workflow_id=workflow_id
     )
+    versions = db.scalars(
+        select(WorkflowVersion).where(WorkflowVersion.workflow_id == wf.id)
+    ).all()
+    for v in versions:
+        if v.status in (WorkflowVersionStatus.PUBLISHED, WorkflowVersionStatus.PAUSED):
+            v.status = WorkflowVersionStatus.ARCHIVED
+            v.pause_reason = "Workflow deleted"
     wf.archived_at = datetime.now(UTC)
     db.flush()
 
 
+@_audited("workflow.submitted_for_review")
 def submit_workflow_for_review(
     db: Session,
     *,
@@ -483,6 +582,7 @@ def submit_workflow_for_review(
     return _to_out(wf, latest, active_ver)
 
 
+@_audited("workflow.reviewed")
 def review_workflow(
     db: Session,
     *,
@@ -513,12 +613,17 @@ def review_workflow(
     wf.review_comment = payload.comment
     if payload.decision == "send_back":
         latest.status = WorkflowVersionStatus.DRAFT
+        latest.reviewed_by = None
+        latest.reviewed_at = None
     else:
         latest.change_note = "approved_by_reviewer"
+        latest.reviewed_by = user_id
+        latest.reviewed_at = datetime.now(UTC)
     db.flush()
     return _to_out(wf, latest, active_ver)
 
 
+@_audited("workflow.activated")
 def activate_department_workflow(
     db: Session,
     *,
@@ -645,30 +750,110 @@ def run_workflow_evaluation(
     except HTTPException as exc:
         missing_connectors.append(str(exc.detail))
 
+    from app.workflows.action_registry import ACTION_REGISTRY
+    from app.workflows.expression import UnsafeExpressionError, validate_expression
+
+    checks: list[dict[str, Any]] = []
+    checks.append(
+        {
+            "name": "trigger_valid",
+            "passed": defn.trigger.type in ("manual", "schedule", "event"),
+            "detail": f"Trigger type: {defn.trigger.type}",
+        }
+    )
+    checks.append(
+        {
+            "name": "nodes_present",
+            "passed": len(defn.nodes) > 0,
+            "detail": f"{len(defn.nodes)} node(s) configured",
+        }
+    )
+    unknown_actions = [
+        n.action for n in defn.nodes if n.type == "action" and n.action not in ACTION_REGISTRY
+    ]
+    checks.append(
+        {
+            "name": "actions_registered",
+            "passed": not unknown_actions,
+            "detail": "All actions registered"
+            if not unknown_actions
+            else f"Unknown actions: {', '.join(unknown_actions)}",
+        }
+    )
+    checks.append(
+        {
+            "name": "connectors_healthy",
+            "passed": not missing_connectors,
+            "detail": "All required connectors connected"
+            if not missing_connectors
+            else missing_connectors[0],
+        }
+    )
+    expr_errors: list[str] = []
+    for n in defn.nodes:
+        if n.type == "condition":
+            try:
+                validate_expression(n.expression)
+            except UnsafeExpressionError as exc:
+                expr_errors.append(f"{n.id}: {exc}")
+        elif n.type == "wait" and n.until_expression:
+            try:
+                validate_expression(n.until_expression)
+            except UnsafeExpressionError as exc:
+                expr_errors.append(f"{n.id}: {exc}")
+    checks.append(
+        {
+            "name": "expressions_valid",
+            "passed": not expr_errors,
+            "detail": "All expressions valid" if not expr_errors else "; ".join(expr_errors),
+        }
+    )
+
+    has_approval = any(n.type == "approval" for n in defn.nodes)
+    has_money_action = any(
+        n.type == "action"
+        and (
+            n.action == "zoho_books.create_bill"
+            or getattr(ACTION_REGISTRY.get(n.action), "requires_approval", False)
+        )
+        for n in defn.nodes
+    )
+    checks.append(
+        {
+            "name": "money_moving_approval_gate",
+            "passed": (not has_money_action) or has_approval,
+            "detail": "Approval gate present for money-moving actions"
+            if (not has_money_action) or has_approval
+            else "Money-moving action requires an Approval node in the workflow",
+        }
+    )
+
+    blocking_failed = any(not c["passed"] for c in checks)
+
     case_results: list[dict[str, Any]] = []
     passed_count = 0
     cases = list(eval_set.cases or [])
     for case in cases:
-        case_ok = len(defn.nodes) > 0 and not missing_connectors
+        case_ok = not blocking_failed
         if case_ok:
             passed_count += 1
         case_results.append(
             {
                 "name": case.get("name", "case"),
                 "passed": case_ok,
-                "error": missing_connectors[0] if missing_connectors else None,
+                "error": next((c["detail"] for c in checks if not c["passed"]), None),
             }
         )
 
-    score = round(passed_count / max(len(cases), 1), 4)
-    passed = score >= float(eval_set.pass_threshold)
+    score = round(sum(1 for c in checks if c["passed"]) / max(len(checks), 1), 4)
+    passed = (not blocking_failed) and (score >= float(eval_set.pass_threshold))
     ev_res = EvalResult(
         tenant_id=tenant_id,
         eval_set_id=eval_set.id,
         workflow_version_id=latest.id,
         score=Decimal(str(score)),
         passed=passed,
-        model="deterministic-gate",
+        model="deterministic-preflight",
         cost_usd=Decimal("0"),
         case_results=case_results,
     )
@@ -681,10 +866,12 @@ def run_workflow_evaluation(
         "score": float(score),
         "pass_threshold": float(eval_set.pass_threshold),
         "passed": passed,
+        "checks": checks,
         "case_results": case_results,
     }
 
 
+@_audited("workflow.paused")
 def pause_department_workflow(
     db: Session,
     *,
@@ -718,6 +905,7 @@ def pause_department_workflow(
     return _to_out(wf, target, None)
 
 
+@_audited("workflow.resumed")
 def resume_department_workflow(
     db: Session,
     *,
@@ -727,6 +915,8 @@ def resume_department_workflow(
     department_id: uuid.UUID,
     workflow_id: uuid.UUID,
 ) -> DeptWorkflowOut:
+    from app.services.billing import enforce_plan_limit
+
     _require_dept_role(
         db,
         tenant_id=tenant_id,
@@ -739,24 +929,133 @@ def resume_department_workflow(
     wf, latest, _ = _get_workflow_and_versions(
         db, tenant_id=tenant_id, department_id=department_id, workflow_id=workflow_id
     )
-    if latest.status != WorkflowVersionStatus.PAUSED:
+    paused_ver = db.scalar(
+        select(WorkflowVersion)
+        .where(
+            WorkflowVersion.workflow_id == wf.id,
+            WorkflowVersion.status == WorkflowVersionStatus.PAUSED,
+        )
+        .order_by(WorkflowVersion.version_number.desc())
+    )
+    target = paused_ver or latest
+    if target.status != WorkflowVersionStatus.PAUSED:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "Only a paused workflow can be resumed.",
         )
 
+    enforce_plan_limit(db, tenant_id, "active_workflows")
+
     validate_required_connectors(
         db,
         tenant_id=tenant_id,
         department_id=department_id,
-        definition_dict=latest.definition or {},
+        definition_dict=target.definition or {},
     )
-    latest.status = WorkflowVersionStatus.PUBLISHED
-    latest.pause_reason = None
+    target.status = WorkflowVersionStatus.PUBLISHED
+    target.pause_reason = None
     db.flush()
-    return _to_out(wf, latest, latest)
+    return _to_out(wf, target, target)
 
 
+def list_workflow_versions(
+    db: Session,
+    *,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    tenant_role: Role,
+    department_id: uuid.UUID,
+    workflow_id: uuid.UUID,
+) -> list[dict[str, Any]]:
+    _require_dept_role(
+        db,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        tenant_role=tenant_role,
+        department_id=department_id,
+        allowed_roles=_READ_ROLES,
+    )
+    wf, _, _ = _get_workflow_and_versions(
+        db, tenant_id=tenant_id, department_id=department_id, workflow_id=workflow_id
+    )
+    versions = list(
+        db.scalars(
+            select(WorkflowVersion)
+            .where(WorkflowVersion.workflow_id == wf.id)
+            .order_by(WorkflowVersion.version_number.desc())
+        ).all()
+    )
+    return [
+        {
+            "id": str(v.id),
+            "version_number": v.version_number,
+            "status": _to_lifecycle_status(v.status),
+            "change_note": v.change_note,
+            "created_at": v.created_at.isoformat() if v.created_at else None,
+            "created_by": str(v.created_by) if v.created_by else None,
+            "published_by": str(v.published_by) if v.published_by else None,
+            "reviewed_by": str(v.reviewed_by) if v.reviewed_by else None,
+            "reviewed_at": v.reviewed_at.isoformat() if v.reviewed_at else None,
+        }
+        for v in versions
+    ]
+
+
+@_audited("workflow.version_restored")
+def restore_workflow_version(
+    db: Session,
+    *,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    tenant_role: Role,
+    department_id: uuid.UUID,
+    workflow_id: uuid.UUID,
+    version_id: uuid.UUID,
+) -> DeptWorkflowOut:
+    _require_dept_role(
+        db,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        tenant_role=tenant_role,
+        department_id=department_id,
+        allowed_roles=_WRITE_ROLES,
+        require_active_dept=True,
+    )
+    wf, latest, active_ver = _get_workflow_and_versions(
+        db, tenant_id=tenant_id, department_id=department_id, workflow_id=workflow_id
+    )
+    source_ver = db.scalar(
+        select(WorkflowVersion).where(
+            WorkflowVersion.workflow_id == wf.id,
+            WorkflowVersion.id == version_id,
+        )
+    )
+    if source_ver is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow version not found.")
+
+    if latest.status == WorkflowVersionStatus.DRAFT:
+        latest.definition = dict(source_ver.definition or {})
+        latest.change_note = f"Restored from v{source_ver.version_number}"
+        latest.reviewed_by = None
+        latest.reviewed_at = None
+        db.flush()
+        return _to_out(wf, latest, active_ver)
+
+    new_ver = WorkflowVersion(
+        tenant_id=tenant_id,
+        workflow_id=wf.id,
+        version_number=latest.version_number + 1,
+        status=WorkflowVersionStatus.DRAFT,
+        definition=dict(source_ver.definition or {}),
+        change_note=f"Restored from v{source_ver.version_number}",
+        created_by=user_id,
+    )
+    db.add(new_ver)
+    db.flush()
+    return _to_out(wf, new_ver, active_ver)
+
+
+@_audited("workflow.run_manually")
 def run_department_workflow_now(
     db: Session,
     *,
@@ -786,6 +1085,9 @@ def run_department_workflow_now(
             "Workflow must be active before it can be run manually.",
         )
 
+    from app.services.billing import enforce_run_quota
+
+    enforce_run_quota(db, tenant_id)
     run = Run(
         tenant_id=tenant_id,
         department_id=department_id,

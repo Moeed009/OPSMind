@@ -12,6 +12,11 @@ class Region(StrEnum):
     EU = "eu"
     US = "us"
 
+class TenantStatus(StrEnum):
+    ACTIVE = "active"
+    SUSPENDED = "suspended"
+    SOFT_DELETED = "soft_deleted"
+
 class Plan(StrEnum):
     FREE = "free"
     STARTER = "starter"

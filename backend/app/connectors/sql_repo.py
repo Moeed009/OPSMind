@@ -86,18 +86,14 @@ class SqlConnectionRepo:
 
     @asynccontextmanager
     async def lock(self, connection_id: str):
-        async with self.sf() as s:
+        # F3-19: a session-level advisory lock can leak through a transaction-mode pooler (the
+        # unlock may run on a different backend), silently stopping polling for the connection.
+        # A transaction-scoped lock is pinned to one backend and always released at COMMIT/ROLLBACK.
+        async with self.sf() as s, s.begin():
             got = (await s.execute(
-                text("SELECT pg_try_advisory_lock(hashtext(:id))"), {"id": connection_id}
+                text("SELECT pg_try_advisory_xact_lock(hashtext(:id))"), {"id": connection_id}
             )).scalar()
-            try:
-                yield bool(got)
-            finally:
-                if got:
-                    await s.execute(
-                        text("SELECT pg_advisory_unlock(hashtext(:id))"), {"id": connection_id}
-                    )
-                await s.commit()
+            yield bool(got)
 
     async def load(self, connection_id: str, tenant_id: str | None = None) -> ConnectionState:
         tid = str(tenant_id) if tenant_id else self._tenants.get(str(connection_id))
@@ -194,26 +190,31 @@ class SqlConnectionRepo:
                 "WHERE id=:id AND (CAST(:t AS uuid) IS NULL OR tenant_id=:t)"),
                 {"st": _TO_DB_STATUS.get(status, "error"), "e": last_error, "id": connection_id, "t": tid})
 
-    async def find_by_account(self, tenant_id, provider, account_id):
+    async def find_by_account(self, tenant_id, provider, account_id, department_id=None):
         tid = str(tenant_id)
+        did = str(department_id) if department_id else None
         async with self.sf.begin() as s:
             await _set_tenant(s, tid)
             r = (await s.execute(text(
-                "SELECT id FROM connections WHERE tenant_id=:t AND provider=:p AND external_account_id=:a"),
-                {"t": tid, "p": provider, "a": account_id})).first()
+                "SELECT id FROM connections "
+                "WHERE tenant_id=:t AND provider=:p AND external_account_id=:a "
+                "AND department_id IS NOT DISTINCT FROM CAST(:d AS uuid)"),
+                {"t": tid, "p": provider, "a": account_id, "d": did})).first()
         if r:
             self._tenants[str(r.id)] = tid
             return str(r.id)
         return None
 
-    async def get_account_binding(self, tenant_id, provider, account_id):
+    async def get_account_binding(self, tenant_id, provider, account_id, department_id=None):
         tid = str(tenant_id)
+        did = str(department_id) if department_id else None
         async with self.sf.begin() as s:
             await _set_tenant(s, tid)
             r = (await s.execute(text(
                 "SELECT id, status, department_id FROM connections "
-                "WHERE tenant_id=:t AND provider=:p AND external_account_id=:a"),
-                {"t": tid, "p": provider, "a": account_id})).first()
+                "WHERE tenant_id=:t AND provider=:p AND external_account_id=:a "
+                "AND department_id IS NOT DISTINCT FROM CAST(:d AS uuid)"),
+                {"t": tid, "p": provider, "a": account_id, "d": did})).first()
         if r:
             self._tenants[str(r.id)] = tid
             return (
@@ -242,8 +243,8 @@ class SqlConnectionRepo:
                 "INSERT INTO connections (id, tenant_id, department_id, provider, display_name, external_account_id, "
                 "credentials_ciphertext, credentials_key_id, status) "
                 "VALUES (:id, :t, :d, :p, :dn, :a, :c, :k, :st) "
-                "ON CONFLICT (tenant_id, provider, external_account_id) DO UPDATE SET "
-                "department_id = COALESCE(EXCLUDED.department_id, connections.department_id), "
+                "ON CONFLICT (tenant_id, department_id, provider, external_account_id) DO UPDATE SET "
+                "display_name = EXCLUDED.display_name, "
                 "credentials_ciphertext = EXCLUDED.credentials_ciphertext, "
                 "credentials_key_id = EXCLUDED.credentials_key_id, "
                 "status = EXCLUDED.status, last_error = NULL, updated_at = now()"),

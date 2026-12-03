@@ -3,6 +3,29 @@ import { api } from './api';
 import type { DepartmentRole, Role } from './types';
 
 export type DepartmentStatus = 'active' | 'inactive' | 'archived';
+export type DepartmentType = 'support' | 'sales' | 'finance' | 'legal' | 'operations';
+
+export const DEPARTMENT_TYPE_OPTIONS: { value: DepartmentType; label: string }[] = [
+  { value: 'support', label: 'Customer Support' },
+  { value: 'finance', label: 'Finance & Accounts' },
+  { value: 'sales', label: 'Sales & CRM' },
+  { value: 'legal', label: 'Legal & Compliance' },
+  { value: 'operations', label: 'Internal Operations' },
+];
+
+export const COMMON_TIMEZONES = [
+  'Asia/Karachi',
+  'UTC',
+  'Asia/Dubai',
+  'Asia/Singapore',
+  'Asia/Tokyo',
+  'Europe/London',
+  'Europe/Berlin',
+  'America/New_York',
+  'America/Chicago',
+  'America/Los_Angeles',
+  'Australia/Sydney',
+];
 
 export interface DepartmentTemplate {
   key: string;
@@ -20,6 +43,8 @@ export interface Department {
   code: string;
   description: string | null;
   template_key: string | null;
+  department_type?: DepartmentType;
+  timezone?: string;
   status: DepartmentStatus;
   settings: Record<string, unknown>;
   monthly_ai_cost_cap_usd: string | number | null;
@@ -150,6 +175,9 @@ export function useCreateDepartment() {
       code?: string;
       description?: string;
       template_key?: string;
+      department_type?: DepartmentType;
+      timezone?: string;
+      settings?: Record<string, unknown>;
       monthly_ai_cost_cap_usd?: number | null;
     }) => api<Department>('/departments', { method: 'POST', body }),
     onSuccess: () => {
@@ -164,6 +192,9 @@ export function useUpdateDepartment(departmentId: string) {
     mutationFn: (body: {
       name?: string;
       description?: string;
+      department_type?: DepartmentType;
+      timezone?: string;
+      settings?: Record<string, unknown>;
       monthly_ai_cost_cap_usd?: number | null;
       clear_cost_cap?: boolean;
     }) => api<Department>(`/departments/${departmentId}`, { method: 'PATCH', body }),

@@ -24,6 +24,7 @@ export interface DeptWorkflowNode {
   id: string;
   type: 'classify' | 'retrieve' | 'extract' | 'agent' | 'condition' | 'approval' | 'action' | 'wait';
   label?: string | null;
+  position?: { x: number; y: number } | null;
   prompt?: string | null;
   system_prompt?: string | null;
   labels?: string[] | null;

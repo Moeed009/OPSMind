@@ -1,6 +1,6 @@
-"""Department-timezone-aware Celery Beat scheduler with DST & missed-run grace handling."""
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -9,9 +9,17 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db.enums import DepartmentStatus, RunStatus, TriggerSource, WorkflowVersionStatus
-from app.db.models import Department, Run, Workflow, WorkflowVersion
+from app.db.enums import (
+    DepartmentStatus,
+    RunStatus,
+    TenantStatus,
+    TriggerSource,
+    WorkflowVersionStatus,
+)
+from app.db.models import Department, Run, Tenant, Workflow, WorkflowVersion
 from app.workflows.definition import ScheduleTrigger
+
+logger = logging.getLogger("opsmind.scheduler")
 
 
 def _cron_token_matches(token: str, value: int) -> bool:
@@ -98,10 +106,12 @@ def enqueue_due_scheduled_runs(
         select(Workflow, WorkflowVersion, Department)
         .join(WorkflowVersion, WorkflowVersion.workflow_id == Workflow.id)
         .join(Department, Department.id == Workflow.department_id)
+        .join(Tenant, Tenant.id == Workflow.tenant_id)
         .where(
             Workflow.archived_at.is_(None),
             WorkflowVersion.status == WorkflowVersionStatus.PUBLISHED,
             Department.status == DepartmentStatus.ACTIVE,
+            Tenant.status == TenantStatus.ACTIVE,
         )
     ).all()
 
@@ -113,6 +123,11 @@ def enqueue_due_scheduled_runs(
         trigger = ScheduleTrigger.model_validate(trig_raw)
         slots = compute_due_slots(trigger, dept.timezone, now, grace_minutes=grace_minutes)
         for slot in slots:
+            from app.services.billing import run_quota_available
+
+            if not run_quota_available(db, wf.tenant_id):
+                logger.warning("Monthly run quota reached for tenant %s; skipping scheduled run", wf.tenant_id)
+                break
             sp = db.begin_nested()
             try:
                 run = Run(
@@ -133,3 +148,34 @@ def enqueue_due_scheduled_runs(
             except IntegrityError:
                 sp.rollback()
     return enqueued
+
+
+def resume_due_timer_runs(db: Session, *, now_utc: datetime | None = None) -> list[tuple[uuid.UUID, uuid.UUID]]:
+    """Find WAITING_TIMER runs whose resume_at <= now and queue them for resumption."""
+    now = now_utc or datetime.now(UTC)
+    waiting = list(
+        db.scalars(
+            select(Run)
+            .join(Tenant, Tenant.id == Run.tenant_id)
+            .where(Run.status == RunStatus.WAITING_TIMER, Tenant.status == TenantStatus.ACTIVE)
+            .with_for_update(of=Run, skip_locked=True)  # F2-12
+        ).all()
+    )
+    due: list[tuple[uuid.UUID, uuid.UUID]] = []
+    for run in waiting:
+        ctx = run.resume_context or {}
+        raw_at = ctx.get("resume_at")
+        if not raw_at:
+            continue
+        try:
+            resume_at = datetime.fromisoformat(str(raw_at))
+            if resume_at.tzinfo is None:
+                resume_at = resume_at.replace(tzinfo=UTC)
+        except ValueError:
+            continue
+        if resume_at <= now:
+            run.status = RunStatus.QUEUED
+            due.append((run.tenant_id, run.id))
+    if due:
+        db.flush()
+    return due

@@ -4,11 +4,13 @@ import asyncio
 import logging
 import uuid
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.ai.exceptions import AIError
@@ -65,7 +67,6 @@ def _build_approval_payload(context: dict[str, Any]) -> dict[str, Any]:
     redacted = redact_payload(context)
     if not isinstance(redacted, dict):
         return {"preview": redact_preview(context, max_chars=500)}
-    # Keep legacy top-level keys (with clean nested dicts instead of double-encoded strings)
     return dict(redacted)
 
 
@@ -80,7 +81,7 @@ def _build_adj(defn: WorkflowDefinition) -> tuple[dict[str, WorkflowNode], dict[
     return nodes_by_id, adj, roots
 
 
-def _walk_from(
+def _walk_from_impl(
     db: Session,
     *,
     run: Run,
@@ -89,10 +90,14 @@ def _walk_from(
     step_index_start: int,
     completed: dict[str, str | None] | None = None,
     ai_service: DepartmentAiService | None = None,
+    checkpoint: Callable[[], None] | None = None,
 ) -> Run:
-    """Execute the DAG with join semantics: a node runs once every incoming edge is resolved
-    and at least one of them is active. Untaken condition branches propagate as dead paths.
-    `completed` maps already-finished node ids to their chosen branch (None = all edges)."""
+    """Walk the DAG from its roots, skipping already-completed nodes.
+
+    `checkpoint`, when given (Celery path), is called after every newly completed step so the
+    step, its ActionLog and the run context are committed. A retry then resumes from the last
+    committed step instead of repeating external side effects (F1-04).
+    """
     nodes_by_id, adj, roots = _build_adj(defn)
     svc = ai_service or DepartmentAiService()
     done = dict(completed or {})
@@ -103,6 +108,7 @@ def _walk_from(
     has_active_parent: set[str] = set()
     queue: list[str] = list(roots)
     step_idx = step_index_start
+    last_checkpoint_idx = step_index_start
 
     def resolve(nid: str, chosen: str | None) -> None:
         for target, lbl in adj.get(nid, []):
@@ -116,6 +122,11 @@ def _walk_from(
                     resolve(target, "__dead__")
 
     while queue:
+        if checkpoint is not None and step_idx > last_checkpoint_idx:
+            run.output = dict(context)
+            db.flush()
+            checkpoint()
+            last_checkpoint_idx = step_idx
         nid = queue.pop(0)
         if nid in done:
             resolve(nid, done[nid])
@@ -165,9 +176,24 @@ def _walk_from(
                 run.error = f"AI step '{node.id}' failed: {exc}"
                 run.finished_at = datetime.now(UTC)
                 db.flush()
+                from app.db.enums import Role
+                from app.services.notifications import notify_roles
+
+                notify_roles(
+                    db,
+                    tenant_id=run.tenant_id,
+                    roles=[Role.OWNER, Role.ADMIN],
+                    type="run_failed",
+                    severity="error",
+                    title="Workflow Run Failed",
+                    body=str(run.error or "AI step failed")[:300],
+                    link_url=f"/departments/{run.department_id}/workflows/{run.workflow_id}" if run.department_id else "/departments",
+                    department_id=run.department_id,
+                )
                 return run
 
             ai_out = dict(ai_res.output)
+            force_needs_review = False
             if node.type == "agent" and getattr(node, "require_sources", False):
                 has_retrieved = any(
                     isinstance(v, dict) and v.get("match_count", 0) > 0
@@ -182,6 +208,7 @@ def _walk_from(
                         "Escalating to human review."
                     )
                     ai_out["confidence"] = 0.0
+                    force_needs_review = True
 
             step.output = _redact_dict(ai_out)
             step.model = ai_res.model
@@ -189,9 +216,10 @@ def _walk_from(
             step.prompt_tokens = ai_res.input_tokens
             step.completion_tokens = ai_res.output_tokens
             step.finished_at = datetime.now(UTC)
+            run.total_tokens = int(run.total_tokens or 0) + int(ai_res.input_tokens or 0) + int(ai_res.output_tokens or 0)
             context[node.id] = {**ai_out, "output": ai_out}
 
-            if ai_res.status == "needs_review":
+            if ai_res.status == "needs_review" or force_needs_review:
                 step.status = RunStepStatus.COMPLETED
                 db.add(
                     WorkflowApproval(
@@ -207,6 +235,22 @@ def _walk_from(
                 run.status = RunStatus.NEEDS_REVIEW
                 run.output = dict(context)
                 db.flush()
+                try:
+                    from app.services.notifications import notify_roles
+
+                    notify_roles(
+                        db,
+                        tenant_id=run.tenant_id,
+                        roles=[Role.OWNER, Role.ADMIN, Role.REVIEWER],
+                        type="needs_review",
+                        severity="warning",
+                        title="AI output requires human review",
+                        body=f"Workflow run {str(run.id)[:8]} paused at node '{node.id}' for human review.",
+                        link_url=f"/departments/{run.department_id}",
+                        department_id=run.department_id,
+                    )
+                except Exception:
+                    pass
                 return run
 
             step.status = RunStepStatus.COMPLETED
@@ -225,16 +269,37 @@ def _walk_from(
             resolve(nid, None)
 
         elif node.type == "wait":
-            wait_out = {"wait_seconds": node.wait_seconds, "waited": True}
+            until_met = False
             if node.until_expression:
-                wait_out["until_met"] = bool(evaluate_expression(node.until_expression, context))
-            step.status = RunStepStatus.COMPLETED
-            step.output = wait_out
-            step.finished_at = datetime.now(UTC)
-            context[node.id] = wait_out
-            db.flush()
-            done[nid] = None
-            resolve(nid, None)
+                until_met = bool(evaluate_expression(node.until_expression, context))
+            if until_met:
+                wait_out = {"wait_seconds": node.wait_seconds, "waited": True, "until_met": True}
+                step.status = RunStepStatus.COMPLETED
+                step.output = wait_out
+                step.finished_at = datetime.now(UTC)
+                context[node.id] = wait_out
+                db.flush()
+                done[nid] = None
+                resolve(nid, None)
+            else:
+                resume_at = datetime.now(UTC) + timedelta(seconds=int(node.wait_seconds or 60))
+                wait_out = {
+                    "wait_seconds": node.wait_seconds,
+                    "waited": False,
+                    "resume_at": resume_at.isoformat(),
+                }
+                step.status = RunStepStatus.COMPLETED
+                step.output = wait_out
+                step.finished_at = datetime.now(UTC)
+                context[node.id] = wait_out
+                run.status = RunStatus.WAITING_TIMER
+                run.resume_context = {
+                    "waiting_node_id": node.id,
+                    "resume_at": resume_at.isoformat(),
+                }
+                run.output = dict(context)
+                db.flush()
+                return run
 
         elif node.type == "condition":
             branch_val = evaluate_expression(node.expression, context)
@@ -271,6 +336,20 @@ def _walk_from(
             run.status = RunStatus.WAITING_APPROVAL
             run.output = dict(context)
             db.flush()
+            from app.db.enums import Role
+            from app.services.notifications import notify_roles
+
+            notify_roles(
+                db,
+                tenant_id=run.tenant_id,
+                roles=[Role.OWNER, Role.ADMIN, Role.REVIEWER],
+                type="approval_required",
+                severity="warning",
+                title=f"Approval Needed: {node.label or node.id}",
+                body="A workflow run is waiting for human review in the department Approvals tab.",
+                link_url=f"/departments/{run.department_id}" if run.department_id else "/departments",
+                department_id=run.department_id,
+            )
             return run
 
         elif node.type == "action":
@@ -298,6 +377,20 @@ def _walk_from(
                 run.error = act_res.error or f"Action '{node.action}' failed"
                 run.finished_at = datetime.now(UTC)
                 db.flush()
+                from app.db.enums import Role
+                from app.services.notifications import notify_roles
+
+                notify_roles(
+                    db,
+                    tenant_id=run.tenant_id,
+                    roles=[Role.OWNER, Role.ADMIN],
+                    type="run_failed",
+                    severity="error",
+                    title=f"Action Failed: {node.label or node.action}",
+                    body=str(run.error or "Action failed")[:300],
+                    link_url=f"/departments/{run.department_id}/workflows/{run.workflow_id}" if run.department_id else "/departments",
+                    department_id=run.department_id,
+                )
                 return run
 
             step.status = RunStepStatus.COMPLETED
@@ -314,37 +407,184 @@ def _walk_from(
     return run
 
 
+def _walk_from(
+    db: Session,
+    *,
+    run: Run,
+    defn: WorkflowDefinition,
+    context: dict[str, Any],
+    step_index_start: int,
+    completed: dict[str, str | None] | None = None,
+    ai_service: DepartmentAiService | None = None,
+    checkpoint: Callable[[], None] | None = None,
+) -> Run:
+    """Run the DAG walk. Inline callers (no checkpoint: HTTP run-now, approval resume) never see
+    an unexpected node error as an exception: the run is marked FAILED and the request commits,
+    so completed actions keep their SUCCEEDED ActionLog and a client retry cannot re-send them
+    (F2-06). The Celery path (checkpoint set) lets errors propagate for retry/resume."""
+    kwargs = dict(
+        run=run,
+        defn=defn,
+        context=context,
+        step_index_start=step_index_start,
+        completed=completed,
+        ai_service=ai_service,
+        checkpoint=checkpoint,
+    )
+    if checkpoint is not None:
+        return _walk_from_impl(db, **kwargs)
+    try:
+        return _walk_from_impl(db, **kwargs)
+    except (HTTPException, SQLAlchemyError):
+        raise
+    except Exception as exc:
+        logger.exception("Run %s failed during inline execution", run.id)
+        now = datetime.now(UTC)
+        for st in db.scalars(
+            select(RunStep).where(RunStep.run_id == run.id, RunStep.status == RunStepStatus.RUNNING)
+        ):
+            st.status = RunStepStatus.FAILED
+            st.error = f"{type(exc).__name__}: {exc}"[:500]
+            st.finished_at = now
+        run.status = RunStatus.FAILED
+        run.error = f"{type(exc).__name__}: {exc}"[:500]
+        run.output = dict(context)
+        run.finished_at = now
+        db.flush()
+        return run
+
+
+# Runs in these states may be (re)started by a worker; anything else is parked or terminal.
+_CLAIMABLE_RUN_STATUSES = frozenset({RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.RETRYING})
+
+
 def execute_department_run(
     db: Session,
     run_id: uuid.UUID,
     *,
     ai_service: DepartmentAiService | None = None,
+    checkpoint: Callable[[], None] | None = None,
 ) -> Run:
-    run = db.scalar(select(Run).where(Run.id == run_id))
+    """Claim and execute (or resume) a department Run.
+
+    - Only QUEUED/RUNNING/RETRYING runs are executed; a redelivered task for a run that is
+      already terminal or parked (waiting/needs_review) is a no-op (F2-04).
+    - A run whose department is no longer ACTIVE is cancelled instead of executed (F2-04).
+    - Completed steps from an earlier attempt are never re-run: the walk resumes after them,
+      so a Celery retry does not repeat external actions (F1-04).
+    """
+    run = db.scalar(select(Run).where(Run.id == run_id).with_for_update())
     if run is None:
         raise ValueError(f"Run {run_id} not found")
+    if run.status not in _CLAIMABLE_RUN_STATUSES:
+        logger.info("Skipping run %s: status %s is not claimable", run.id, run.status)
+        return run
+
+    now = datetime.now(UTC)
+    from app.services.tenant_lifecycle import tenant_is_active
+
+    if not tenant_is_active(db, run.tenant_id):
+        run.status = RunStatus.CANCELLED
+        run.error = "Company is not active; run cancelled before execution."
+        run.finished_at = now
+        db.flush()
+        return run
+
+    if run.department_id is not None:
+        dept = db.scalar(select(Department).where(Department.id == run.department_id))
+        if dept is None or dept.status != DepartmentStatus.ACTIVE:
+            run.status = RunStatus.CANCELLED
+            run.error = "Department is not active; run cancelled before execution."
+            run.finished_at = now
+            db.flush()
+            return run
 
     ver = db.scalar(select(WorkflowVersion).where(WorkflowVersion.id == run.workflow_version_id))
     if ver is None:
         run.status = RunStatus.FAILED
         run.error = "Workflow version not found"
-        run.finished_at = datetime.now(UTC)
+        run.finished_at = now
         db.flush()
         return run
 
     defn = WorkflowDefinition.model_validate(ver.definition)
+    waiting_node_id = (run.resume_context or {}).get("waiting_node_id")
     run.status = RunStatus.RUNNING
-    run.started_at = run.started_at or datetime.now(UTC)
+    run.started_at = run.started_at or now
     db.flush()
 
-    context: dict[str, Any] = {"trigger": dict(run.input or {})}
+    if waiting_node_id:
+        return _resume_after_wait(
+            db, run=run, defn=defn, waiting_node_id=str(waiting_node_id), ai_service=ai_service, checkpoint=checkpoint
+        )
+
+    completed, next_index = _completed_steps_state(db, run)
+    if next_index > 0:
+        # Retry after partial progress: continue from the committed steps and their context.
+        context: dict[str, Any] = dict(run.output or {"trigger": dict(run.input or {})})
+    else:
+        context = {"trigger": dict(run.input or {})}
     return _walk_from(
         db,
         run=run,
         defn=defn,
         context=context,
-        step_index_start=0,
+        step_index_start=next_index,
+        completed=completed,
         ai_service=ai_service,
+        checkpoint=checkpoint,
+    )
+
+
+def _completed_steps_state(db: Session, run: Run) -> tuple[dict[str, str | None], int]:
+    """Return ({node_id: chosen_branch} for completed steps, next free step_index) for resuming a run."""
+    existing_steps = db.scalars(select(RunStep).where(RunStep.run_id == run.id)).all()
+    completed: dict[str, str | None] = {}
+    for st in existing_steps:
+        if st.status != RunStepStatus.COMPLETED or st.node_id is None:
+            continue
+        branch = (st.output or {}).get("branch") if st.step_type == "condition" else None
+        completed[st.node_id] = str(branch) if branch is not None else None
+    next_index = max((st.step_index for st in existing_steps), default=-1) + 1
+    return completed, next_index
+
+
+def _resume_after_wait(
+    db: Session,
+    *,
+    run: Run,
+    defn: WorkflowDefinition,
+    waiting_node_id: str,
+    ai_service: DepartmentAiService | None = None,
+    checkpoint: Callable[[], None] | None = None,
+) -> Run:
+    """Continue a run after its Wait node's timer elapsed, without re-running completed steps."""
+    completed, next_index = _completed_steps_state(db, run)
+    context: dict[str, Any] = dict(run.output or {"trigger": dict(run.input or {})})
+    resumed_at = datetime.now(UTC).isoformat()
+    wait_out = {**dict(context.get(waiting_node_id) or {}), "waited": True, "resumed_at": resumed_at}
+    context[waiting_node_id] = wait_out
+
+    wait_step = db.scalar(
+        select(RunStep)
+        .where(RunStep.run_id == run.id, RunStep.node_id == waiting_node_id)
+        .order_by(RunStep.step_index.desc())
+        .limit(1)
+    )
+    if wait_step is not None:
+        wait_step.output = wait_out
+    run.resume_context = None
+    run.output = dict(context)
+    db.flush()
+    return _walk_from(
+        db,
+        run=run,
+        defn=defn,
+        context=context,
+        step_index_start=next_index,
+        completed=completed,
+        ai_service=ai_service,
+        checkpoint=checkpoint,
     )
 
 
@@ -362,11 +602,13 @@ def decide_workflow_approval(
     ai_service: DepartmentAiService | None = None,
 ) -> WorkflowApproval:
     approval = db.scalar(
-        select(WorkflowApproval).where(
+        select(WorkflowApproval)
+        .where(
             WorkflowApproval.tenant_id == tenant_id,
             WorkflowApproval.department_id == department_id,
             WorkflowApproval.id == approval_id,
         )
+        .with_for_update()
     )
     if approval is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Approval request not found")
@@ -388,7 +630,7 @@ def decide_workflow_approval(
         raise HTTPException(status.HTTP_409_CONFLICT, "Approval has already been decided.")
 
     now = datetime.now(UTC)
-    run = db.scalar(select(Run).where(Run.id == approval.run_id))
+    run = db.scalar(select(Run).where(Run.id == approval.run_id).with_for_update())
     if run is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Associated run not found")
 
@@ -412,20 +654,14 @@ def decide_workflow_approval(
         return approval
 
     if decision != "approve":
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "decision must be 'approve' or 'reject'")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "decision must be 'approve' or 'reject'")
 
     approval.status = WorkflowApprovalStatus.APPROVED
     ver = db.scalar(select(WorkflowVersion).where(WorkflowVersion.id == run.workflow_version_id))
     if ver is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Workflow version for this run no longer exists")
     defn = WorkflowDefinition.model_validate(ver.definition)
-    existing_steps = db.scalars(select(RunStep).where(RunStep.run_id == run.id)).all()
-    completed: dict[str, str | None] = {}
-    for st in existing_steps:
-        if st.status != RunStepStatus.COMPLETED or st.node_id is None:
-            continue
-        branch = (st.output or {}).get("branch") if st.step_type == "condition" else None
-        completed[st.node_id] = str(branch) if branch is not None else None
+    completed, next_index = _completed_steps_state(db, run)
 
     run.status = RunStatus.RUNNING
     resume_context = dict(run.output or {"trigger": dict(run.input or {})})
@@ -455,7 +691,7 @@ def decide_workflow_approval(
         run=run,
         defn=defn,
         context=resume_context,
-        step_index_start=len(existing_steps),
+        step_index_start=next_index,
         completed=completed,
         ai_service=ai_service,
     )
@@ -464,18 +700,21 @@ def decide_workflow_approval(
 
 def expire_pending_approvals(db: Session, *, now_utc: datetime | None = None) -> int:
     now = now_utc or datetime.now(UTC)
+    # F2-12: lock the rows we expire and skip ones another beat/decision is handling.
     expired_rows = db.scalars(
-        select(WorkflowApproval).where(
+        select(WorkflowApproval)
+        .where(
             WorkflowApproval.status == WorkflowApprovalStatus.PENDING,
             WorkflowApproval.expires_at.is_not(None),
             WorkflowApproval.expires_at <= now,
         )
+        .with_for_update(skip_locked=True)
     ).all()
     count = 0
     for app in expired_rows:
         app.status = WorkflowApprovalStatus.EXPIRED
         app.decided_at = now
-        run = db.scalar(select(Run).where(Run.id == app.run_id))
+        run = db.scalar(select(Run).where(Run.id == app.run_id).with_for_update(skip_locked=True))
         if run is not None and run.status in (RunStatus.WAITING_APPROVAL, RunStatus.NEEDS_REVIEW):
             run.status = RunStatus.CANCELLED
             run.finished_at = now
@@ -584,6 +823,12 @@ def dispatch_department_event_triggers(
             if existing is not None:
                 continue
 
+        from app.services.billing import run_quota_available
+
+        if not run_quota_available(db, tenant_id):
+            logger.warning("Monthly run quota reached for tenant %s; skipping event-triggered run", tenant_id)
+            break
+
         run = Run(
             tenant_id=tenant_id,
             department_id=department_id,
@@ -687,7 +932,7 @@ def _execute_retrieve_node(
             .join(Department, Department.id == Run.department_id)
             .where(
                 Run.tenant_id == run.tenant_id,
-                Run.department_id.is_not(None),
+                Run.department_id == run.department_id,
                 Run.created_at >= since,
                 Department.status != DepartmentStatus.ARCHIVED,
             )
@@ -772,6 +1017,9 @@ def replay_department_run(
     root_run_id = str(orig_input.get("_replay_of_run_id") or orig.id)
     orig_input["_replay_of_run_id"] = root_run_id
 
+    from app.services.billing import enforce_run_quota
+
+    enforce_run_quota(db, tenant_id)
     new_run = Run(
         tenant_id=tenant_id,
         department_id=department_id,
@@ -847,7 +1095,7 @@ def _validate_workflow_connections(
             except ValueError as exc:
                 lbl = getattr(node, "label", None) or (node.get("label") if isinstance(node, dict) else "node")
                 raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
                     f"Node '{lbl}' has an invalid connection_id UUID.",
                 ) from exc
 
@@ -908,6 +1156,10 @@ class WorkflowEngine:
         from app.db.models.audit_log import AuditLog
 
         now = datetime.now(UTC)
+        from app.services.tenant_lifecycle import tenant_is_active
+
+        if not tenant_is_active(db, tenant_id):
+            raise ValueError("Cannot execute workflow: company is not active.")
         wf = db.get(Workflow, workflow_id)
         if not wf or wf.tenant_id != tenant_id:
             raise ValueError(f"Workflow {workflow_id} not found for this tenant.")
@@ -935,6 +1187,10 @@ class WorkflowEngine:
             existing_run = db.scalar(select(Run).where(Run.tenant_id == tenant_id, Run.idempotency_key == idem_key))
             if existing_run is not None:
                 return existing_run
+
+        from app.services.billing import enforce_plan_limit
+
+        enforce_plan_limit(db, tenant_id, "monthly_runs")
 
         run = Run(
             tenant_id=tenant_id,

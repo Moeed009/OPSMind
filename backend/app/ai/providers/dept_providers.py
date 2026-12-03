@@ -66,6 +66,25 @@ def _provider_error_message(resp: httpx.Response) -> str:
     return redact_text(str(msg))[:200] if msg else "no details"
 
 
+def _allowed_models(provider: str) -> set[str]:
+    """Models a tenant may request explicitly (F3-13): only those the operator configured."""
+    s = get_settings()
+    if provider == "groq":
+        names = (s.groq_model, s.groq_fast_model, s.groq_pro_model)
+    else:
+        names = (s.gemini_model, s.ai_fast_model, s.ai_pro_model)
+    return {n.strip() for n in names if n and n.strip()}
+
+
+def _require_allowed_model(provider: str, model: str, default_model: str | None) -> None:
+    if model == (default_model or "").strip():
+        return
+    if model not in _allowed_models(provider):
+        raise AIProviderUnavailableError(
+            f"Model '{model}' is not enabled for provider '{provider}'.", provider=provider
+        )
+
+
 class GroqHttpProvider:
     provider_name = "groq"
 
@@ -94,6 +113,7 @@ class GroqHttpProvider:
         model = (model_override or self._default_model).strip()
         if not model:
             raise AIProviderUnavailableError("Groq model is not configured", provider="groq")
+        _require_allowed_model("groq", model, self._default_model)
 
         payload: dict[str, Any] = {
             "model": model,
@@ -175,6 +195,7 @@ class GeminiHttpProvider:
         model = (model_override or self._default_model).strip()
         if not model:
             raise AIProviderUnavailableError("Gemini model is not configured", provider="gemini")
+        _require_allowed_model("gemini", model, self._default_model)
 
         url = f"{GEMINI_API_BASE}/{model}:generateContent"
         payload: dict[str, Any] = {

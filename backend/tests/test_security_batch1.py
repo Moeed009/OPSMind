@@ -24,6 +24,7 @@ from app.connectors.oauth import InMemoryOAuthStateStore, sign_state
 from app.connectors.service import ConnectionService, ConnectionView
 from app.db.enums import (
     ActionStatus,
+    ConnectionStatus,
     DepartmentRole,
     DepartmentStatus,
     DepartmentType,
@@ -40,6 +41,7 @@ from app.db.enums import (
 )
 from app.db.models import (
     ActionLog,
+    Connection,
     Department,
     DepartmentMember,
     Document,
@@ -272,11 +274,11 @@ def test_f01_composio_oauth_callback_rejects_missing_forged_and_replayed_state(m
 
 
 # ---------------------------------------------------------------------------
-# F-02: POST /connections/composio/execute — Allowlist, Approval Gate & Idempotency
+# F-02: POST /connections/composio/execute — Allowlist (Stripe removed) & Idempotency
 # ---------------------------------------------------------------------------
 
 
-def test_f02_composio_execute_blocks_unapproved_and_money_moving_without_approval(
+def test_f02_composio_execute_blocks_unapproved_and_stripe_tools(
     rolled_back_db: Session, monkeypatch
 ) -> None:
     from app.services import composio_service
@@ -347,7 +349,7 @@ def test_f02_composio_execute_blocks_unapproved_and_money_moving_without_approva
     rolled_back_db.add(step)
     rolled_back_db.flush()
 
-    # Pending (unapproved) ReviewTask — must NOT satisfy money-moving gate
+    # Pending (unapproved) ReviewTask on the run (fixture data)
     rolled_back_db.add(
         ReviewTask(
             id=uuid.uuid4(),
@@ -390,33 +392,7 @@ def test_f02_composio_execute_blocks_unapproved_and_money_moving_without_approva
         assert r_unapproved.status_code == 403, r_unapproved.text
         assert len(execute_calls) == 0
 
-        # 2. Money-moving Stripe tool without run_id -> 403
-        r_no_run = client.post(
-            "/connections/composio/execute",
-            json={
-                "tool_slug": "STRIPE_CREATE_REFUND",
-                "arguments": {"charge": "ch_1"},
-                "department_id": str(finance.id),
-            },
-        )
-        assert r_no_run.status_code == 403, r_no_run.text
-        assert len(execute_calls) == 0
-
-        # 3. Money-moving Stripe tool with run_id that only has OPEN ReviewTask -> 403
-        r_unapproved_run = client.post(
-            "/connections/composio/execute",
-            json={
-                "tool_slug": "STRIPE_CREATE_REFUND",
-                "arguments": {"charge": "ch_1"},
-                "department_id": str(finance.id),
-                "run_id": str(run.id),
-                "idempotency_key": "stripe-refund-key-1",
-            },
-        )
-        assert r_unapproved_run.status_code == 403, r_unapproved_run.text
-        assert len(execute_calls) == 0
-
-        # 4. Approve via WorkflowApproval -> succeeds, writes ActionLog, and replays idempotently
+        # 2. Stripe is no longer a connector: STRIPE_* tools are rejected even with an approved run
         rolled_back_db.add(
             WorkflowApproval(
                 id=uuid.uuid4(),
@@ -429,15 +405,67 @@ def test_f02_composio_execute_blocks_unapproved_and_money_moving_without_approva
             )
         )
         rolled_back_db.flush()
+        for slug in ("STRIPE_CREATE_REFUND", "STRIPE_LIST_CHARGES"):
+            r_stripe = client.post(
+                "/connections/composio/execute",
+                json={
+                    "tool_slug": slug,
+                    "arguments": {"charge": "ch_1"},
+                    "department_id": str(finance.id),
+                    "run_id": str(run.id),
+                    "idempotency_key": f"stripe-{slug}",
+                },
+            )
+            assert r_stripe.status_code == 403, r_stripe.text
+            assert "allowlist" in r_stripe.text
+        assert len(execute_calls) == 0
 
+        # 3a. Destructive verbs are never executable, even for an allowlisted toolkit (F3-21)
+        r_destructive = client.post(
+            "/connections/composio/execute",
+            json={
+                "tool_slug": "GMAIL_DELETE_MESSAGE",
+                "arguments": {"message_id": "m1"},
+                "department_id": str(finance.id),
+            },
+        )
+        assert r_destructive.status_code == 403, r_destructive.text
+        assert len(execute_calls) == 0
+
+        # 3b. Allowlisted tool without an active connection in this department -> 403 (F3-16)
+        r_no_conn = client.post(
+            "/connections/composio/execute",
+            json={
+                "tool_slug": "SLACK_SEND_MESSAGE",
+                "arguments": {"channel": "#finance", "text": "hello"},
+                "department_id": str(finance.id),
+            },
+        )
+        assert r_no_conn.status_code == 403, r_no_conn.text
+        assert len(execute_calls) == 0
+
+        rolled_back_db.add(
+            Connection(
+                id=uuid.uuid4(),
+                tenant_id=tenant.id,
+                department_id=finance.id,
+                provider="slack",
+                display_name="Finance Slack (Composio)",
+                external_account_id="ca_finance_slack",
+                status=ConnectionStatus.HEALTHY,
+            )
+        )
+        rolled_back_db.flush()
+
+        # 3c. Allowlisted tool with an active connection succeeds, writes ActionLog, replays idempotently
         r_ok = client.post(
             "/connections/composio/execute",
             json={
-                "tool_slug": "STRIPE_CREATE_REFUND",
-                "arguments": {"charge": "ch_1"},
+                "tool_slug": "SLACK_SEND_MESSAGE",
+                "arguments": {"channel": "#finance", "text": "hello"},
                 "department_id": str(finance.id),
                 "run_id": str(run.id),
-                "idempotency_key": "stripe-refund-key-1",
+                "idempotency_key": "slack-msg-key-1",
             },
         )
         assert r_ok.status_code == 200, r_ok.text
@@ -446,7 +474,8 @@ def test_f02_composio_execute_blocks_unapproved_and_money_moving_without_approva
         log_row = rolled_back_db.scalar(
             select(ActionLog).where(
                 ActionLog.tenant_id == tenant.id,
-                ActionLog.idempotency_key == "stripe-refund-key-1",
+                ActionLog.run_id == run.id,
+                ActionLog.idempotency_key == f"composio:{finance.id}:{run.id}:slack-msg-key-1",
             )
         )
         assert log_row is not None
@@ -456,11 +485,11 @@ def test_f02_composio_execute_blocks_unapproved_and_money_moving_without_approva
         r_replay = client.post(
             "/connections/composio/execute",
             json={
-                "tool_slug": "STRIPE_CREATE_REFUND",
-                "arguments": {"charge": "ch_1"},
+                "tool_slug": "SLACK_SEND_MESSAGE",
+                "arguments": {"channel": "#finance", "text": "hello"},
                 "department_id": str(finance.id),
                 "run_id": str(run.id),
-                "idempotency_key": "stripe-refund-key-1",
+                "idempotency_key": "slack-msg-key-1",
             },
         )
         assert r_replay.status_code == 200, r_replay.text
@@ -637,7 +666,7 @@ def test_f04_knowledge_delete_enforces_department_write_and_admin_shared(
 
 
 # ---------------------------------------------------------------------------
-# F-05: GET /reviews & POST /reviews/{id}/decide Department RBAC
+# F-05: GET /reviews (pending approvals) & department approval decisions: RBAC
 # ---------------------------------------------------------------------------
 
 
@@ -703,7 +732,7 @@ def test_f05_reviews_support_reviewer_blocked_from_finance_list_and_decide(
     )
     rolled_back_db.flush()
 
-    def _make_review_task(dept_id: uuid.UUID | None, name: str) -> ReviewTask:
+    def _make_approval(dept_id: uuid.UUID, name: str) -> WorkflowApproval:
         wf = Workflow(id=uuid.uuid4(), tenant_id=tenant.id, department_id=dept_id, name=name)
         rolled_back_db.add(wf)
         rolled_back_db.flush()
@@ -713,7 +742,11 @@ def test_f05_reviews_support_reviewer_blocked_from_finance_list_and_decide(
             workflow_id=wf.id,
             version_number=1,
             status=WorkflowVersionStatus.PUBLISHED,
-            definition={"trigger": {"type": "manual"}, "nodes": [], "edges": []},
+            definition={
+                "trigger": {"type": "manual"},
+                "nodes": [{"id": "approve_1", "type": "approval", "role": "reviewer"}],
+                "edges": [],
+            },
         )
         rolled_back_db.add(ver)
         rolled_back_db.flush()
@@ -724,40 +757,46 @@ def test_f05_reviews_support_reviewer_blocked_from_finance_list_and_decide(
             workflow_id=wf.id,
             workflow_version_id=ver.id,
             trigger_source=TriggerSource.MANUAL,
-            status=RunStatus.WAITING_HUMAN,
+            status=RunStatus.WAITING_APPROVAL,
             trace_id=uuid.uuid4().hex,
             input={},
         )
         rolled_back_db.add(run)
         rolled_back_db.flush()
-        step = RunStep(
+        rolled_back_db.add(
+            RunStep(
+                id=uuid.uuid4(),
+                tenant_id=tenant.id,
+                run_id=run.id,
+                step_index=0,
+                node_id="approve_1",
+                step_type="approval",
+                status=RunStepStatus.COMPLETED,
+            )
+        )
+        rolled_back_db.flush()
+        appr = WorkflowApproval(
             id=uuid.uuid4(),
             tenant_id=tenant.id,
+            department_id=dept_id,
             run_id=run.id,
-            step_index=0,
-            node_id="review_1",
-            step_type="approval",
-            status=RunStepStatus.COMPLETED,
+            node_id="approve_1",
+            required_role="reviewer",
+            status=WorkflowApprovalStatus.PENDING,
+            payload={"note": name},
         )
-        rolled_back_db.add(step)
+        rolled_back_db.add(appr)
         rolled_back_db.flush()
-        rt = ReviewTask(
-            id=uuid.uuid4(),
-            tenant_id=tenant.id,
-            run_id=run.id,
-            run_step_id=step.id,
-            status=ReviewTaskStatus.OPEN,
-            risk_reason=f"Review for {name}",
-            proposal={"note": name},
-            deadline_at=datetime.now(UTC) + timedelta(hours=24),
-        )
-        rolled_back_db.add(rt)
-        rolled_back_db.flush()
-        return rt
+        return appr
 
-    support_task = _make_review_task(support.id, "Support Flow")
-    finance_task = _make_review_task(finance.id, "Finance Flow")
-    legacy_task = _make_review_task(None, "Legacy Flow")
+    support_appr = _make_approval(support.id, "Support Flow")
+    finance_appr = _make_approval(finance.id, "Finance Flow")
+
+    def decide(dept_id: uuid.UUID, appr_id: uuid.UUID):
+        return client.post(
+            f"/departments/{dept_id}/approvals/{appr_id}/decide",
+            json={"decision": "approve", "comment": "test"},
+        )
 
     active_tc: dict[str, TenantContext] = {
         "tc": TenantContext(
@@ -771,70 +810,49 @@ def test_f05_reviews_support_reviewer_blocked_from_finance_list_and_decide(
     try:
         client = TestClient(app)
 
-        # 1. Support reviewer lists reviews -> sees Support + Legacy read-only, NEVER Finance
-        r_sup_list = client.get("/reviews?status=open")
+        # 1. Support reviewer lists pending approvals -> sees Support, NEVER Finance
+        r_sup_list = client.get("/reviews")
         assert r_sup_list.status_code == 200, r_sup_list.text
-        ids = {item["id"] for item in r_sup_list.json()}
-        assert str(support_task.id) in ids
-        assert str(legacy_task.id) in ids
-        assert str(finance_task.id) not in ids
+        ids = {item["id"] for item in r_sup_list.json()["items"]}
+        assert ids == {str(support_appr.id)}
 
-        # 2. Support reviewer CANNOT decide Finance task -> 403
-        r_sup_fin = client.post(
-            f"/reviews/{finance_task.id}/decide",
-            json={"decision": "approved", "reason": "cross-dept attempt"},
-        )
-        assert r_sup_fin.status_code == 403, r_sup_fin.text
+        # 2. Support reviewer CANNOT decide the Finance approval -> 403
+        assert decide(finance.id, finance_appr.id).status_code == 403
+        # ...not even by routing it through the Support department URL -> 404
+        assert decide(support.id, finance_appr.id).status_code == 404
 
-        # 3. Legacy task stays read-only -> 409
-        r_leg = client.post(
-            f"/reviews/{legacy_task.id}/decide",
-            json={"decision": "approved", "reason": "legacy attempt"},
-        )
-        assert r_leg.status_code == 409, r_leg.text
-
-        # 4. Support reviewer CAN decide Support task -> 200
-        r_sup_ok = client.post(
-            f"/reviews/{support_task.id}/decide",
-            json={"decision": "approved", "reason": "looks good"},
-        )
+        # 3. Support reviewer CAN decide the Support approval -> 200
+        r_sup_ok = decide(support.id, support_appr.id)
         assert r_sup_ok.status_code == 200, r_sup_ok.text
         assert r_sup_ok.json()["status"] == "approved"
 
-        # 5. Finance member with VIEWER dept role cannot list or decide Finance task
+        # 4. Finance member with VIEWER department role cannot list or decide
         active_tc["tc"] = TenantContext(
             user=finance_viewer,
             tenant_id=tenant.id,
             role=Role.REVIEWER,
             db=rolled_back_db,
         )
-        r_fv_list = client.get("/reviews?status=open&exclude_legacy=true")
+        r_fv_list = client.get("/reviews")
         assert r_fv_list.status_code == 200, r_fv_list.text
-        assert r_fv_list.json() == []
+        assert r_fv_list.json() == {"items": [], "total": 0}
+        assert decide(finance.id, finance_appr.id).status_code == 403
 
-        r_fv_dec = client.post(
-            f"/reviews/{finance_task.id}/decide",
-            json={"decision": "approved", "reason": "viewer attempt"},
-        )
-        assert r_fv_dec.status_code == 403, r_fv_dec.text
-
-        # 6. Company OWNER can list and decide Finance task -> 200
+        # 5. Company OWNER lists only the remaining pending (Finance) approval and decides it -> 200
         active_tc["tc"] = TenantContext(
             user=owner,
             tenant_id=tenant.id,
             role=Role.OWNER,
             db=rolled_back_db,
         )
-        r_own_list = client.get("/reviews?status=open&exclude_legacy=true")
+        r_own_list = client.get("/reviews")
         assert r_own_list.status_code == 200, r_own_list.text
-        assert {item["id"] for item in r_own_list.json()} == {str(finance_task.id)}
-
-        r_own_dec = client.post(
-            f"/reviews/{finance_task.id}/decide",
-            json={"decision": "approved", "reason": "owner approved"},
-        )
+        assert {item["id"] for item in r_own_list.json()["items"]} == {str(finance_appr.id)}
+        r_own_dec = decide(finance.id, finance_appr.id)
         assert r_own_dec.status_code == 200, r_own_dec.text
         assert r_own_dec.json()["status"] == "approved"
+        # Already decided -> 409
+        assert decide(finance.id, finance_appr.id).status_code == 409
     finally:
         app.dependency_overrides.clear()
 
@@ -926,6 +944,14 @@ def test_f13_execute_workflow_run_task_blocks_inactive_and_archived_department(
                     yield
                 finally:
                     nested.rollback()
+
+            # The task now manages its own commit/rollback (per-step checkpoints); keep the
+            # shared rolled-back test transaction intact.
+            def commit(self_inner):
+                return None
+
+            def rollback(self_inner):
+                return None
 
             def __getattr__(self_inner, item):
                 return getattr(rolled_back_db, item)

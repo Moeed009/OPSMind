@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Alert, AuthLayout, Button, Input } from '../components/ui';
-import { api, getErrorMessage } from '../lib/api';
+import { api, getErrorMessage, resolveSafeRedirect } from '../lib/api';
 import { encryptAuthPayload } from '../lib/payloadCrypto';
 
 export default function LoginPage() {
@@ -19,11 +19,9 @@ export default function LoginPage() {
       return api('/auth/login', { method: 'POST', body: { encrypted } });
     },
     onSuccess: async () => {
+      const target = resolveSafeRedirect(location.state, location.search);
       await queryClient.invalidateQueries({ queryKey: ['me'] });
       await queryClient.refetchQueries({ queryKey: ['me'] });
-      const from = (location.state as { from?: string } | null)?.from;
-      const target =
-        typeof from === 'string' && from.startsWith('/') && !from.startsWith('//') ? from : '/';
       navigate(target, { replace: true });
     },
   });

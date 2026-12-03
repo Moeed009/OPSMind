@@ -1,37 +1,79 @@
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Alert, AuthLayout, Button, ErrorState, Input } from '../components/ui';
 import { api, getErrorMessage } from '../lib/api';
+import { encryptAuthPayload } from '../lib/payloadCrypto';
 import { MIN_PASSWORD_LENGTH, type MessageResult } from '../lib/types';
 
-function readRecoveryParams() {
-  const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-  return { accessToken: params.get('access_token'), linkError: params.get('error_description') };
+interface RecoveryParams {
+  tokenHash: string | null;
+  accessToken: string | null;
+  linkError: string | null;
+}
+
+function readRecoveryParams(search: string, hash: string): RecoveryParams {
+  const effectiveSearch = search || window.location.search;
+  const effectiveHash = hash || window.location.hash;
+
+  const searchParams = new URLSearchParams(effectiveSearch);
+  const hashParams = new URLSearchParams(effectiveHash.replace(/^#/, ''));
+
+  const searchType = searchParams.get('type');
+  const hashType = hashParams.get('type');
+
+  const rawTokenHash = searchParams.get('token_hash');
+  const tokenHash =
+    rawTokenHash && (!searchType || searchType === 'recovery') ? rawTokenHash : null;
+
+  const rawAccessToken = hashParams.get('access_token');
+  const accessToken =
+    rawAccessToken && (!hashType || hashType === 'recovery') ? rawAccessToken : null;
+
+  const linkError =
+    searchParams.get('error_description') ?? hashParams.get('error_description') ?? null;
+
+  return { tokenHash, accessToken, linkError };
 }
 
 export default function ResetPasswordPage() {
-  const [{ accessToken, linkError }] = useState(readRecoveryParams);
+  const location = useLocation();
+  const [{ tokenHash, accessToken, linkError }] = useState(() =>
+    readRecoveryParams(location.search, location.hash),
+  );
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [fieldErrors, setFieldErrors] = useState<{ password?: string; confirm?: string }>({});
 
   useEffect(() => {
-    if (window.location.hash) {
+    if (window.location.hash || window.location.search) {
       window.history.replaceState(null, '', window.location.pathname);
     }
   }, []);
 
   const reset = useMutation({
-    mutationFn: () =>
-      api<MessageResult>('/auth/password/reset', {
+    mutationFn: async () => {
+      const payload = tokenHash
+        ? { token_hash: tokenHash, new_password: password }
+        : { access_token: accessToken, new_password: password };
+      const encrypted = await encryptAuthPayload(payload);
+      return api<MessageResult>('/auth/password/reset', {
         method: 'POST',
-        body: { access_token: accessToken, new_password: password },
-      }),
+        body: { encrypted },
+      });
+    },
+    onSuccess: () => {
+      setPassword('');
+      setConfirm('');
+      setFieldErrors({});
+    },
   });
 
   function onSubmit(event: FormEvent) {
     event.preventDefault();
+    if (reset.isError || reset.isSuccess) {
+      reset.reset();
+    }
     const errors: { password?: string; confirm?: string } = {};
     if (password.length < MIN_PASSWORD_LENGTH) {
       errors.password = `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`;
@@ -53,7 +95,7 @@ export default function ResetPasswordPage() {
     </Link>
   );
 
-  if (!accessToken) {
+  if ((!tokenHash && !accessToken) || linkError) {
     return (
       <AuthLayout title="Reset link problem" footer={loginLink}>
         <ErrorState
@@ -80,7 +122,11 @@ export default function ResetPasswordPage() {
   return (
     <AuthLayout title="Choose a new password" footer={loginLink}>
       <form noValidate onSubmit={onSubmit} className="space-y-4">
-        {reset.isError && <Alert kind="error">{getErrorMessage(reset.error)}</Alert>}
+        {reset.isError && (
+          <Alert kind="error" onClose={() => reset.reset()}>
+            {getErrorMessage(reset.error)}
+          </Alert>
+        )}
         <Input
           label="New password"
           type="password"
@@ -93,6 +139,7 @@ export default function ResetPasswordPage() {
           onChange={(event) => {
             setPassword(event.target.value);
             if (fieldErrors.password) setFieldErrors((prev) => ({ ...prev, password: undefined }));
+            if (reset.isError) reset.reset();
           }}
         />
         <Input
@@ -106,6 +153,7 @@ export default function ResetPasswordPage() {
           onChange={(event) => {
             setConfirm(event.target.value);
             if (fieldErrors.confirm) setFieldErrors((prev) => ({ ...prev, confirm: undefined }));
+            if (reset.isError) reset.reset();
           }}
         />
         <Button type="submit" className="w-full" loading={reset.isPending}>

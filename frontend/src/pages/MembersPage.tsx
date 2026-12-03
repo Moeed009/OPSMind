@@ -87,7 +87,7 @@ export function MembersPage() {
   const isOwner = myRole === 'owner';
 
   const membersQuery = useMembers();
-  const invitationsQuery = useInvitations();
+  const invitationsQuery = useInvitations({ enabled: canManage });
   const departmentsQuery = useDepartments();
 
   const changeRole = useChangeMemberRole();
@@ -316,12 +316,16 @@ export function MembersPage() {
       )}
 
       <Tabs
-        value={activeTab}
-        onValueChange={(v) => setActiveTab(v === 'invitations' ? 'invitations' : 'members')}
+        value={canManage ? activeTab : 'members'}
+        onValueChange={(v) => setActiveTab(canManage && v === 'invitations' ? 'invitations' : 'members')}
       >
         <TabsList>
           <TabsTrigger value="members">Members ({members.length})</TabsTrigger>
-          <TabsTrigger value="invitations">Pending Invitations ({invitations.length})</TabsTrigger>
+          {canManage && (
+            <TabsTrigger value="invitations">
+              Pending Invitations ({invitations.length})
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value="members" className="mt-4">
@@ -551,72 +555,113 @@ export function MembersPage() {
           )}
         </TabsContent>
 
-        <TabsContent value="invitations" className="mt-4">
-          {invitationsQuery.isLoading ? (
-            <Card>
-              <CardContent className="space-y-3 pt-5">
-                <Skeleton className="h-10 w-full" />
-                <Skeleton className="h-10 w-full" />
-              </CardContent>
-            </Card>
-          ) : invitationsQuery.isError ? (
-            <ErrorState
-              title="Could not load invitations"
-              message={getErrorMessage(invitationsQuery.error)}
-              onRetry={() => void invitationsQuery.refetch()}
-            />
-          ) : invitations.length === 0 ? (
-            <EmptyState
-              icon={Mail}
-              title="No pending invitations"
-              description="Tenant-level invitations you send will appear here until accepted or revoked."
-              action={
-                canManage ? (
-                  <Button variant="primary" size="sm" onClick={() => setInviteOpen(true)}>
-                    <Plus className="h-4 w-4" />
-                    Invite member
-                  </Button>
-                ) : undefined
-              }
-            />
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Email</TableHead>
-                  <TableHead>Role</TableHead>
-                  <TableHead>Expires</TableHead>
-                  {canManage && <TableHead className="text-right">Actions</TableHead>}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {invitations.map((inv) => (
-                  <TableRow key={inv.id}>
-                    <TableCell className="font-medium text-[var(--text)]">{inv.email}</TableCell>
-                    <TableCell>
-                      <RoleBadge role={inv.role} />
-                    </TableCell>
-                    <TableCell className="text-xs text-[var(--text-muted)]">
-                      {formatDate(inv.expires_at)}
-                    </TableCell>
-                    {canManage && (
-                      <TableCell className="text-right">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setConfirmRevokeInvite(inv)}
-                        >
-                          Revoke
-                        </Button>
-                      </TableCell>
-                    )}
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </TabsContent>
+        {canManage && (
+          <TabsContent value="invitations" className="mt-4">
+            {invitationsQuery.isLoading ? (
+              <Card>
+                <CardContent className="space-y-3 pt-5">
+                  <Skeleton className="h-10 w-full" />
+                  <Skeleton className="h-10 w-full" />
+                </CardContent>
+              </Card>
+            ) : invitationsQuery.isError ? (
+              <ErrorState
+                title="Could not load invitations"
+                message={getErrorMessage(invitationsQuery.error)}
+                onRetry={() => void invitationsQuery.refetch()}
+              />
+            ) : invitations.length === 0 ? (
+              <EmptyState
+                icon={Mail}
+                title="No pending invitations"
+                description="Tenant-level invitations you send will appear here until accepted or revoked."
+                action={
+                  canManage ? (
+                    <Button variant="primary" size="sm" onClick={() => setInviteOpen(true)}>
+                      <Plus className="h-4 w-4" />
+                      Invite member
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : (
+              <>
+                <div className="hidden md:block">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Email</TableHead>
+                        <TableHead>Role</TableHead>
+                        <TableHead>Expires</TableHead>
+                        {canManage && <TableHead className="text-right">Actions</TableHead>}
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {invitations.map((inv) => (
+                        <TableRow key={inv.id}>
+                          <TableCell className="font-medium text-[var(--text)]">
+                            {inv.email}
+                          </TableCell>
+                          <TableCell>
+                            <RoleBadge role={inv.role} />
+                          </TableCell>
+                          <TableCell className="text-xs text-[var(--text-muted)]">
+                            {formatDate(inv.expires_at)}
+                          </TableCell>
+                          {canManage && (
+                            <TableCell className="text-right">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setConfirmRevokeInvite(inv)}
+                              >
+                                Revoke
+                              </Button>
+                            </TableCell>
+                          )}
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+
+                <div className="space-y-3 md:hidden">
+                  {invitations.map((inv) => (
+                    <Card key={inv.id}>
+                      <CardContent className="space-y-3 pt-5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-[var(--text)]">
+                              {inv.email}
+                            </p>
+                            <p className="text-xs text-[var(--text-muted)]">
+                              Expires {formatDate(inv.expires_at)}
+                            </p>
+                          </div>
+                          <RoleBadge role={inv.role} />
+                        </div>
+                        {canManage && (
+                          <div className="flex items-center justify-end pt-1">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setConfirmRevokeInvite(inv)}
+                            >
+                              <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
+                              Revoke
+                            </Button>
+                          </div>
+                        )}
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+              </>
+            )}
+          </TabsContent>
+        )}
       </Tabs>
 
       <Dialog

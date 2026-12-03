@@ -14,6 +14,7 @@ from app.db.enums import Plan, Role, SubscriptionStatus
 from app.db.models import AuditLog, Membership, Subscription, Tenant, User
 from app.db.rls import set_rls_context
 from app.schemas.tenant import TenantCreate, TenantOut
+from app.services.platform_guard import assert_not_super_admin
 
 MAX_TENANTS_PER_USER = 1
 SLUG_ATTEMPTS = 5
@@ -34,6 +35,7 @@ def _is_slug_conflict(exc: IntegrityError) -> bool:
 
 def ensure_user(db: Session, user: AuthUser) -> User:
     """Return the locked local profile row for `user`, creating it on first use."""
+    assert_not_super_admin(db, user_id=user.id, email=user.email)
     if user.email:
         db.execute(
             pg_insert(User).values(id=user.id, email=user.email).on_conflict_do_nothing()

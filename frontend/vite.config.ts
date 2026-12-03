@@ -6,11 +6,15 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 
-const BACKEND_URL = 'http://127.0.0.1:8000';
+// Override with VITE_DEV_BACKEND_URL / VITE_DEV_PORT to point a dev server at a throwaway backend
+// (default: the local API on :8000).
+const BACKEND_URL = process.env.VITE_DEV_BACKEND_URL ?? 'http://127.0.0.1:8000';
+const DEV_PORT = Number(process.env.VITE_DEV_PORT ?? 5173);
 const certFile = path.resolve(import.meta.dirname, '.certs/localhost-cert.pem');
 const keyFile = path.resolve(import.meta.dirname, '.certs/localhost-key.pem');
+// VITE_DEV_INSECURE_HTTP=1 forces plain http (e.g. throwaway test servers); default is https when certs exist.
 const httpsConfig =
-  fs.existsSync(certFile) && fs.existsSync(keyFile)
+  process.env.VITE_DEV_INSECURE_HTTP !== '1' && fs.existsSync(certFile) && fs.existsSync(keyFile)
     ? {
         key: fs.readFileSync(keyFile),
         cert: fs.readFileSync(certFile),
@@ -20,16 +24,6 @@ const httpsConfig =
 const httpToHttpsRedirect = (): Plugin => ({
   name: 'http-to-https-redirect',
   configureServer(server) {
-    const activeHandles = (
-      process as unknown as { _getActiveHandles?: () => Array<{ destroy?: () => void; server?: unknown }> }
-    )._getActiveHandles?.();
-    if (activeHandles) {
-      for (const handle of activeHandles) {
-        if (handle && handle.server && handle.server !== server.httpServer && typeof handle.destroy === 'function') {
-          handle.destroy();
-        }
-      }
-    }
     server.httpServer?.on(
       'tlsClientError',
       (err: Error & { code?: string }, tlsSocket: Socket & { _parent?: Socket }) => {
@@ -60,7 +54,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), httpToHttpsRedirect()],
   server: {
     host: true,
-    port: 5173,
+    port: DEV_PORT,
     strictPort: true,
     https: httpsConfig,
     proxy: {
@@ -85,7 +79,12 @@ export default defineConfig({
       '/runs': { target: BACKEND_URL, changeOrigin: false },
       '/reviews': spaProxy,
       '/knowledge': spaProxy,
+      '/billing': { target: BACKEND_URL, changeOrigin: false },
+      '/notifications': { target: BACKEND_URL, changeOrigin: false },
+      '/audit-logs': { target: BACKEND_URL, changeOrigin: false },
       '/admin': spaProxy,
+      // Platform (Super Admin) API. SPA pages live under /platform, so there is no path collision.
+      '/superadmin': { target: BACKEND_URL, changeOrigin: false },
     },
   },
   test: { environment: 'node' },

@@ -60,3 +60,16 @@ export function deleteKnowledgeDocument(id: string): Promise<void> {
     method: 'DELETE',
   });
 }
+
+export interface SyncKnowledgeResult {
+  connection_id: string;
+  provider: string;
+  scope: string;
+  synced_count: number;
+}
+
+export function syncConnectionKnowledge(connectionId: string): Promise<SyncKnowledgeResult> {
+  return api<SyncKnowledgeResult>(`/knowledge/sync/${connectionId}`, {
+    method: 'POST',
+  });
+}

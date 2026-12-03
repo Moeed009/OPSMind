@@ -28,8 +28,8 @@ const VARIANT_STYLES: Record<BadgeVariant, string> = {
   amber: 'bg-[var(--warning-soft)] text-[var(--warning)] border-[var(--warning)]/25',
   danger: 'bg-[var(--danger-soft)] text-[var(--danger)] border-[var(--danger)]/25',
   rose: 'bg-[var(--danger-soft)] text-[var(--danger)] border-[var(--danger)]/25',
-  sky: 'bg-sky-500/10 text-sky-400 border-sky-500/25',
-  purple: 'bg-purple-500/10 text-purple-400 border-purple-500/25',
+  sky: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/25',
+  purple: 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/25',
 };
 
 const SIZE_STYLES: Record<BadgeSize, string> = {

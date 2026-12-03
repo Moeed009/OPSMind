@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   Archive,
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   Cpu,
   Edit3,
@@ -59,27 +61,84 @@ import {
   useRemoveDepartmentMember,
   useUpdateDepartment,
   useUpdateDepartmentMemberRole,
+  type DepartmentType,
 } from '../lib/departmentsApi';
-import { useActiveTenant } from '../lib/hooks';
+import { useActiveTenant, useMe } from '../lib/hooks';
+import { syncConnectionKnowledge } from '../lib/knowledgeApi';
 import { useMembers } from '../lib/membersApi';
 import type { DepartmentRole } from '../lib/types';
 import {
   useCreateDeptWorkflow,
   useDeleteDeptWorkflow,
+  useDeptApprovals,
   useResumeDeptWorkflow,
 } from '../lib/deptWorkflowsApi';
+
+const DEPT_TYPE_CHOICES: { value: DepartmentType; label: string }[] = [
+  { value: 'support', label: 'Customer Support' },
+  { value: 'finance', label: 'Finance & Accounts' },
+  { value: 'sales', label: 'Sales & CRM' },
+  { value: 'legal', label: 'Legal & Compliance' },
+  { value: 'operations', label: 'Internal Operations' },
+];
+
+const TIMEZONE_CHOICES = [
+  'Asia/Karachi',
+  'UTC',
+  'Asia/Dubai',
+  'Asia/Singapore',
+  'Asia/Tokyo',
+  'Europe/London',
+  'Europe/Berlin',
+  'America/New_York',
+  'America/Chicago',
+  'America/Los_Angeles',
+  'Australia/Sydney',
+];
+
+const KB_SYNCABLE_PROVIDERS = new Set(['hubspot', 'zoho_books', 'google_drive']);
+
+const PROVIDER_DISPLAY: Record<string, string> = {
+  gmail: 'Gmail',
+  google_drive: 'Google Drive',
+  google_calendar: 'Google Calendar',
+  google_sheets: 'Google Sheets',
+  slack: 'Slack',
+  hubspot: 'HubSpot',
+  zoho_books: 'Zoho Books',
+};
+
+function formatProvider(provider: string): string {
+  const key = provider.toLowerCase();
+  if (PROVIDER_DISPLAY[key]) return PROVIDER_DISPLAY[key];
+  return provider
+    .split('_')
+    .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+    .join(' ');
+}
+
+interface DeptGovernanceSettings {
+  require_human_review: boolean;
+  mandatory_human_approval: boolean;
+  financial_policy_strict: boolean;
+  auto_triage_enabled: boolean;
+}
 
 export default function DepartmentDetailPage() {
   const { id } = useParams<{ id: string }>();
   const departmentId = id ?? '';
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { active } = useActiveTenant();
+  const { data: me } = useMe();
   const { toast } = useToast();
 
   const isAdminOrOwner = active?.role === 'owner' || active?.role === 'admin';
+  const currentUserId = me?.id;
 
   const { data: dashboard, isLoading, error, refetch } = useDepartmentDashboard(departmentId);
   const { data: companyMembers } = useMembers();
+  const pendingApprovalsQuery = useDeptApprovals(departmentId, 'pending');
 
   const updateDept = useUpdateDepartment(departmentId);
   const statusMutation = useChangeDepartmentStatus();
@@ -95,7 +154,14 @@ export default function DepartmentDetailPage() {
   const createWorkflow = useCreateDeptWorkflow(departmentId);
   const deleteWorkflow = useDeleteDeptWorkflow(departmentId);
   const resumeWorkflow = useResumeDeptWorkflow(departmentId);
+
   const [deleteWfTarget, setDeleteWfTarget] = useState<{ id: string; name: string } | null>(null);
+  const [confirmStatusAction, setConfirmStatusAction] = useState<'deactivate' | 'archive' | null>(
+    null,
+  );
+  const [statusLoadingAction, setStatusLoadingAction] = useState<
+    'activate' | 'deactivate' | 'archive' | null
+  >(null);
 
   const [activeTab, setActiveTab] = useState('overview');
   const [assignModalOpen, setAssignModalOpen] = useState(false);
@@ -111,15 +177,31 @@ export default function DepartmentDetailPage() {
     id: string;
     label: string;
   } | null>(null);
+  const [deleteConnTarget, setDeleteConnTarget] = useState<{
+    id: string;
+    label: string;
+  } | null>(null);
+  const [pollingConnId, setPollingConnId] = useState<string | null>(null);
+  const [syncingConnId, setSyncingConnId] = useState<string | null>(null);
 
   const [wfModalOpen, setWfModalOpen] = useState(false);
   const [wfName, setWfName] = useState('');
   const [wfDesc, setWfDesc] = useState('');
+  const [wfCreateError, setWfCreateError] = useState<string | null>(null);
 
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editName, setEditName] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [editCap, setEditCap] = useState('');
+  const [editDeptType, setEditDeptType] = useState<DepartmentType>('operations');
+  const [editTimezone, setEditTimezone] = useState('Asia/Karachi');
+  const [editSettings, setEditSettings] = useState<DeptGovernanceSettings>({
+    require_human_review: false,
+    mandatory_human_approval: false,
+    financial_policy_strict: false,
+    auto_triage_enabled: false,
+  });
+  const [editError, setEditError] = useState<string | null>(null);
 
   if (isLoading) {
     return (
@@ -157,6 +239,7 @@ export default function DepartmentDetailPage() {
   const isDeptAdmin = isAdminOrOwner || dept.my_effective_role === 'admin';
   const canWriteWorkflows = isDeptAdmin || dept.my_effective_role === 'builder';
   const myRole = dept.my_effective_role ?? active?.role;
+  const pendingApprovalsCount = pendingApprovalsQuery.data?.length ?? 0;
 
   const assignedSet = new Set(members.map((m) => m.user_id));
   const unassignedCompanyMembers = (companyMembers ?? []).filter(
@@ -165,23 +248,82 @@ export default function DepartmentDetailPage() {
   const pausedWorkflows = workflows.filter((w) => w.latest_version_status === 'paused');
 
   const openEditModal = () => {
+    setEditError(null);
     setEditName(dept.name);
     setEditDesc(dept.description ?? '');
     setEditCap(dept.monthly_ai_cost_cap_usd != null ? String(dept.monthly_ai_cost_cap_usd) : '');
+    setEditDeptType((dept.department_type as DepartmentType | undefined) ?? 'operations');
+    setEditTimezone(dept.timezone || 'Asia/Karachi');
+    const rawSettings = dept.settings ?? {};
+    setEditSettings({
+      require_human_review: Boolean(rawSettings.require_human_review),
+      mandatory_human_approval: Boolean(rawSettings.mandatory_human_approval),
+      financial_policy_strict: Boolean(rawSettings.financial_policy_strict),
+      auto_triage_enabled: Boolean(rawSettings.auto_triage_enabled),
+    });
     setEditModalOpen(true);
   };
 
   const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
+    setEditError(null);
     const capVal = editCap.trim() ? Number(editCap) : null;
-    await updateDept.mutateAsync({
-      name: editName.trim() || dept.name,
-      description: editDesc.trim(),
-      monthly_ai_cost_cap_usd: capVal,
-      clear_cost_cap: !editCap.trim(),
-    });
-    setEditModalOpen(false);
-    toast({ title: 'Department updated', variant: 'success' });
+    try {
+      await updateDept.mutateAsync({
+        name: editName.trim() || dept.name,
+        description: editDesc.trim(),
+        department_type: editDeptType,
+        timezone: editTimezone.trim() || 'Asia/Karachi',
+        settings: {
+          ...(dept.settings ?? {}),
+          ...editSettings,
+        },
+        monthly_ai_cost_cap_usd: capVal,
+        clear_cost_cap: !editCap.trim(),
+      });
+      setEditModalOpen(false);
+      toast({ title: 'Department updated', variant: 'success' });
+    } catch (err) {
+      setEditError(getErrorMessage(err));
+    }
+  };
+
+  const handleStatusAction = async (action: 'activate' | 'deactivate' | 'archive') => {
+    setStatusLoadingAction(action);
+    try {
+      if (statusMutation.mutateAsync) {
+        await statusMutation.mutateAsync({ departmentId, action });
+      } else {
+        await new Promise<void>((resolve, reject) => {
+          statusMutation.mutate(
+            { departmentId, action },
+            {
+              onSuccess: () => resolve(),
+              onError: (err) => reject(err),
+            },
+          );
+        });
+      }
+      toast({
+        title:
+          action === 'activate'
+            ? 'Department activated'
+            : action === 'deactivate'
+              ? 'Department deactivated'
+              : 'Department archived',
+        variant: 'success',
+      });
+      setConfirmStatusAction(null);
+      void refetch();
+    } catch (err) {
+      toast({
+        title: `Could not ${action} department`,
+        description: getErrorMessage(err),
+        variant: 'danger',
+      });
+    } finally {
+      setStatusLoadingAction(null);
+    }
   };
 
   const handleAssignSubmit = async (e: FormEvent) => {
@@ -236,14 +378,19 @@ export default function DepartmentDetailPage() {
   const handleCreateDeptWorkflow = async (e: FormEvent) => {
     e.preventDefault();
     if (!wfName.trim()) return;
-    const created = await createWorkflow.mutateAsync({
-      name: wfName.trim(),
-      description: wfDesc.trim() || undefined,
-    });
-    setWfName('');
-    setWfDesc('');
-    setWfModalOpen(false);
-    navigate(`/departments/${departmentId}/workflows/${created.id}`);
+    setWfCreateError(null);
+    try {
+      const created = await createWorkflow.mutateAsync({
+        name: wfName.trim(),
+        description: wfDesc.trim() || undefined,
+      });
+      setWfName('');
+      setWfDesc('');
+      setWfModalOpen(false);
+      navigate(`/departments/${departmentId}/workflows/${created.id}`);
+    } catch (err) {
+      setWfCreateError(getErrorMessage(err));
+    }
   };
 
   const handleResumeWorkflow = async (workflowId: string, workflowName: string) => {
@@ -261,6 +408,51 @@ export default function DepartmentDetailPage() {
         description: getErrorMessage(err),
         variant: 'danger',
       });
+    }
+  };
+
+  const handlePollConnection = async (connId: string) => {
+    setPollingConnId(connId);
+    try {
+      const res = await pollConn.mutateAsync(connId);
+      toast({
+        title: 'Poll complete',
+        description:
+          res?.inserted && res.inserted > 0
+            ? `Ingested ${res.inserted} new event(s).`
+            : 'No new events found.',
+        variant: 'success',
+      });
+      void refetch();
+    } catch (err) {
+      toast({
+        title: 'Poll failed',
+        description: getErrorMessage(err),
+        variant: 'danger',
+      });
+    } finally {
+      setPollingConnId(null);
+    }
+  };
+
+  const handleSyncToKb = async (connId: string, providerName: string) => {
+    setSyncingConnId(connId);
+    try {
+      const res = await syncConnectionKnowledge(connId);
+      void queryClient.invalidateQueries({ queryKey: ['knowledge'] });
+      toast({
+        title: 'Synced to Knowledge Base',
+        description: `Indexed ${res.synced_count} record(s) from ${formatProvider(providerName)}.`,
+        variant: 'success',
+      });
+    } catch (err) {
+      toast({
+        title: 'Knowledge sync failed',
+        description: getErrorMessage(err),
+        variant: 'danger',
+      });
+    } finally {
+      setSyncingConnId(null);
     }
   };
 
@@ -288,8 +480,36 @@ export default function DepartmentDetailPage() {
     }
   };
 
+  const handleConfirmDeleteConnection = async () => {
+    if (!deleteConnTarget) return;
+    try {
+      const res = await deleteConn.mutateAsync(deleteConnTarget.id);
+      const count = res?.paused_workflows?.length ?? 0;
+      toast({
+        title: 'Connection deleted',
+        description:
+          count > 0
+            ? `Paused ${count} dependent workflow(s).`
+            : `${deleteConnTarget.label} was permanently deleted.`,
+        variant: count > 0 ? 'warning' : 'success',
+      });
+      setDeleteConnTarget(null);
+      void refetch();
+    } catch (err) {
+      toast({
+        title: 'Delete failed',
+        description: getErrorMessage(err),
+        variant: 'danger',
+      });
+    }
+  };
+
   const statusVariant =
     dept.status === 'active' ? 'success' : dept.status === 'inactive' ? 'warning' : 'neutral';
+
+  const timezoneOptions = TIMEZONE_CHOICES.includes(editTimezone)
+    ? TIMEZONE_CHOICES
+    : [editTimezone, ...TIMEZONE_CHOICES];
 
   return (
     <div className="space-y-6">
@@ -333,9 +553,8 @@ export default function DepartmentDetailPage() {
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() =>
-                        statusMutation.mutate({ departmentId, action: 'deactivate' })
-                      }
+                      loading={statusLoadingAction === 'deactivate'}
+                      onClick={() => setConfirmStatusAction('deactivate')}
                     >
                       <PauseCircle className="h-3.5 w-3.5" />
                       Deactivate
@@ -344,9 +563,8 @@ export default function DepartmentDetailPage() {
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() =>
-                        statusMutation.mutate({ departmentId, action: 'activate' })
-                      }
+                      loading={statusLoadingAction === 'activate'}
+                      onClick={() => void handleStatusAction('activate')}
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       Activate
@@ -356,9 +574,8 @@ export default function DepartmentDetailPage() {
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={() =>
-                        statusMutation.mutate({ departmentId, action: 'archive' })
-                      }
+                      loading={statusLoadingAction === 'archive'}
+                      onClick={() => setConfirmStatusAction('archive')}
                     >
                       <Archive className="h-3.5 w-3.5" />
                       Archive
@@ -383,7 +600,7 @@ export default function DepartmentDetailPage() {
                   <li key={wf.id} className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
                     <span className="font-medium text-[var(--text)]">{wf.name}</span>
                     {wf.pause_reason && <span>— {wf.pause_reason}</span>}
-                    {(isDeptAdmin || canWriteWorkflows) && (
+                    {isDeptAdmin && (
                       <Button
                         size="sm"
                         variant="secondary"
@@ -441,7 +658,16 @@ export default function DepartmentDetailPage() {
           <TabsTrigger value="connections">Connections ({connections.length})</TabsTrigger>
           <TabsTrigger value="templates">Templates</TabsTrigger>
           {(isDeptAdmin || myRole === 'reviewer' || isAdminOrOwner) && (
-            <TabsTrigger value="approvals">Approvals</TabsTrigger>
+            <TabsTrigger value="approvals">
+              <span className="inline-flex items-center gap-1.5">
+                Approvals
+                {pendingApprovalsCount > 0 && (
+                  <Badge variant="warning" size="xs">
+                    {pendingApprovalsCount}
+                  </Badge>
+                )}
+              </span>
+            </TabsTrigger>
           )}
         </TabsList>
 
@@ -456,7 +682,13 @@ export default function DepartmentDetailPage() {
                   </h3>
                 </div>
                 {canWriteWorkflows && (
-                  <Button size="sm" onClick={() => setWfModalOpen(true)}>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setWfCreateError(null);
+                      setWfModalOpen(true);
+                    }}
+                  >
                     <Plus className="h-3.5 w-3.5" />
                     New Workflow
                   </Button>
@@ -647,77 +879,103 @@ export default function DepartmentDetailPage() {
               />
             ) : (
               <div className="divide-y divide-[var(--border)]">
-                {members.map((m) => (
-                  <div
-                    key={m.user_id}
-                    className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div>
-                      <div className="text-sm font-medium text-[var(--text)]">
-                        {m.full_name || m.email}
+                {members.map((m) => {
+                  const isTargetCompanyAdmin = m.role === 'owner' || m.role === 'admin';
+                  const displayRole = isTargetCompanyAdmin ? m.role : m.effective_role;
+                  const isOtherDeptAdmin =
+                    !isAdminOrOwner &&
+                    m.effective_role === 'admin' &&
+                    m.user_id !== currentUserId;
+
+                  return (
+                    <div
+                      key={m.user_id}
+                      className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div>
+                        <div className="text-sm font-medium text-[var(--text)]">
+                          {m.full_name || m.email}
+                        </div>
+                        <div className="text-xs text-[var(--text-muted)]">{m.email}</div>
                       </div>
-                      <div className="text-xs text-[var(--text-muted)]">{m.email}</div>
+
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        {displayRole === 'reviewer' ? (
+                          <Tooltip content="Reviewers approve, edit, or reject AI proposals in Department Approvals.">
+                            <span>
+                              <RoleBadge role={displayRole} />
+                            </span>
+                          </Tooltip>
+                        ) : (
+                          <RoleBadge role={displayRole} />
+                        )}
+
+                        {isTargetCompanyAdmin ? (
+                          <Badge variant="neutral" size="xs">
+                            Company {m.role}
+                          </Badge>
+                        ) : (
+                          isDeptAdmin && (
+                            <select
+                              aria-label={`Department role for ${m.email}`}
+                              value={m.effective_role}
+                              disabled={updateMemberRole.isPending || isOtherDeptAdmin}
+                              onChange={async (e) => {
+                                setMemberActionError(null);
+                                try {
+                                  await updateMemberRole.mutateAsync({
+                                    userId: m.user_id,
+                                    role: e.target.value as DepartmentRole,
+                                  });
+                                  toast({ title: 'Department role updated', variant: 'success' });
+                                } catch (err) {
+                                  setMemberActionError(getErrorMessage(err));
+                                }
+                              }}
+                              className="h-8 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs text-[var(--text)] focus:border-[var(--primary)] focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              {isAdminOrOwner ? (
+                                <option value="admin">Dept Admin</option>
+                              ) : (
+                                m.effective_role === 'admin' && (
+                                  <option value="admin" hidden disabled>
+                                    Dept Admin
+                                  </option>
+                                )
+                              )}
+                              <option value="builder">Dept Builder</option>
+                              <option value="reviewer">Dept Reviewer</option>
+                              <option value="viewer">Dept Viewer</option>
+                            </select>
+                          )
+                        )}
+
+                        {isAdminOrOwner && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Remove ${m.email} from department`}
+                            onClick={async () => {
+                              setMemberActionError(null);
+                              try {
+                                await removeMember.mutateAsync(m.user_id);
+                                toast({
+                                  title: 'Member removed from department',
+                                  variant: 'success',
+                                });
+                              } catch (err) {
+                                setMemberActionError(getErrorMessage(err));
+                              }
+                            }}
+                            className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        )}
+                      </div>
                     </div>
-
-                    <div className="flex items-center gap-2.5 flex-wrap">
-                      {m.effective_role === 'reviewer' ? (
-                        <Tooltip content="Reviewers approve, edit, or reject AI proposals in the Review Inbox.">
-                          <span>
-                            <RoleBadge role={m.effective_role} />
-                          </span>
-                        </Tooltip>
-                      ) : (
-                        <RoleBadge role={m.effective_role} />
-                      )}
-
-                      {isDeptAdmin && (
-                        <select
-                          aria-label={`Department role for ${m.email}`}
-                          value={m.effective_role}
-                          disabled={updateMemberRole.isPending}
-                          onChange={async (e) => {
-                            setMemberActionError(null);
-                            try {
-                              await updateMemberRole.mutateAsync({
-                                userId: m.user_id,
-                                role: e.target.value as DepartmentRole,
-                              });
-                              toast({ title: 'Department role updated', variant: 'success' });
-                            } catch (err) {
-                              setMemberActionError(getErrorMessage(err));
-                            }
-                          }}
-                          className="h-8 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs text-[var(--text)] focus:border-[var(--primary)] focus:outline-none"
-                        >
-                          <option value="admin">Dept Admin</option>
-                          <option value="builder">Dept Builder</option>
-                          <option value="reviewer">Dept Reviewer</option>
-                          <option value="viewer">Dept Viewer</option>
-                        </select>
-                      )}
-
-                      {isAdminOrOwner && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          aria-label={`Remove ${m.email} from department`}
-                          onClick={async () => {
-                            setMemberActionError(null);
-                            try {
-                              await removeMember.mutateAsync(m.user_id);
-                              toast({ title: 'Member removed from department', variant: 'success' });
-                            } catch (err) {
-                              setMemberActionError(getErrorMessage(err));
-                            }
-                          }}
-                          className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </Card>
@@ -750,69 +1008,90 @@ export default function DepartmentDetailPage() {
               />
             ) : (
               <div className="divide-y divide-[var(--border)]">
-                {connections.map((c) => (
-                  <div
-                    key={c.id}
-                    className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-semibold uppercase text-[var(--text)]">
-                          {c.provider}
-                        </span>
-                        <span className="font-mono text-xs text-[var(--text-muted)]">
-                          {c.external_account_id}
-                        </span>
-                        <Badge
-                          variant={c.status === 'CONNECTED' ? 'success' : 'warning'}
-                          size="xs"
-                        >
-                          {c.status}
-                        </Badge>
+                {connections.map((c) => {
+                  const canSyncKb =
+                    canWriteWorkflows && KB_SYNCABLE_PROVIDERS.has(c.provider.toLowerCase());
+                  const isConnected =
+                    c.status === 'CONNECTED' || c.status.toLowerCase() === 'healthy';
+
+                  return (
+                    <div
+                      key={c.id}
+                      className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold text-[var(--text)]">
+                            {formatProvider(c.provider)}
+                          </span>
+                          <span className="font-mono text-xs text-[var(--text-muted)]">
+                            {c.external_account_id}
+                          </span>
+                          <Badge variant={isConnected ? 'success' : 'warning'} size="xs">
+                            {c.status}
+                          </Badge>
+                        </div>
+                        {c.last_error && (
+                          <p className="mt-1 text-xs text-[var(--danger)]">{c.last_error}</p>
+                        )}
                       </div>
-                      {c.last_error && (
-                        <p className="mt-1 text-xs text-[var(--danger)]">{c.last_error}</p>
+
+                      {(canSyncKb || isDeptAdmin) && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {canSyncKb && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              loading={syncingConnId === c.id}
+                              onClick={() => void handleSyncToKb(c.id, c.provider)}
+                            >
+                              <BookOpen className="h-3.5 w-3.5" />
+                              Sync to KB
+                            </Button>
+                          )}
+                          {isDeptAdmin && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                loading={pollingConnId === c.id}
+                                onClick={() => void handlePollConnection(c.id)}
+                              >
+                                Poll
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                                onClick={() =>
+                                  setDisconnectTarget({
+                                    id: c.id,
+                                    label: c.external_account_id || formatProvider(c.provider),
+                                  })
+                                }
+                              >
+                                Disconnect
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                aria-label={`Delete ${c.external_account_id || c.provider}`}
+                                onClick={() =>
+                                  setDeleteConnTarget({
+                                    id: c.id,
+                                    label: c.external_account_id || formatProvider(c.provider),
+                                  })
+                                }
+                              >
+                                <Trash2 className="h-4 w-4 text-[var(--danger)]" />
+                              </Button>
+                            </>
+                          )}
+                        </div>
                       )}
                     </div>
-
-                    {isDeptAdmin && (
-                      <div className="flex items-center gap-2">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() =>
-                            pollConn.mutate(c.id, { onSettled: () => void refetch() })
-                          }
-                        >
-                          Poll
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
-                          onClick={() =>
-                            setDisconnectTarget({
-                              id: c.id,
-                              label: c.external_account_id || c.provider,
-                            })
-                          }
-                        >
-                          Disconnect
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          aria-label={`Delete ${c.external_account_id || c.provider}`}
-                          onClick={() =>
-                            deleteConn.mutate(c.id, { onSuccess: () => void refetch() })
-                          }
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </Card>
@@ -887,8 +1166,10 @@ export default function DepartmentDetailPage() {
               <option value="viewer">Department Viewer</option>
             </Select>
 
-            {assignMembers.isError && (
-              <Alert kind="error">{getErrorMessage(assignMembers.error)}</Alert>
+            {(memberActionError || assignMembers.isError) && (
+              <Alert kind="error">
+                {memberActionError || getErrorMessage(assignMembers.error)}
+              </Alert>
             )}
 
             <div className="flex justify-end gap-2">
@@ -936,8 +1217,7 @@ export default function DepartmentDetailPage() {
             <option value="google_calendar">Google Calendar</option>
             <option value="google_sheets">Google Sheets</option>
             <option value="slack">Slack (Department Channel)</option>
-            <option value="hubspot">HubSpot (CRM & Tickets)</option>
-            <option value="stripe">Stripe</option>
+            <option value="hubspot">HubSpot (CRM &amp; Tickets)</option>
             <option value="zoho_books">Zoho Books (Finance)</option>
           </Select>
 
@@ -988,6 +1268,7 @@ export default function DepartmentDetailPage() {
 
       <Dialog open={wfModalOpen} onOpenChange={setWfModalOpen} title={`New Workflow in ${dept.name}`}>
         <form onSubmit={handleCreateDeptWorkflow} className="space-y-4">
+          {wfCreateError && <Alert kind="error">{wfCreateError}</Alert>}
           <Input
             label="Workflow Name"
             required
@@ -1027,6 +1308,7 @@ export default function DepartmentDetailPage() {
 
       <Dialog open={editModalOpen} onOpenChange={setEditModalOpen} title="Edit Department">
         <form onSubmit={handleSaveEdit} className="space-y-4">
+          {editError && <Alert kind="error">{editError}</Alert>}
           <Input
             label="Name"
             required
@@ -1038,6 +1320,30 @@ export default function DepartmentDetailPage() {
             value={editDesc}
             onChange={(e) => setEditDesc(e.target.value)}
           />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Select
+              label="Department Type"
+              value={editDeptType}
+              onChange={(e) => setEditDeptType(e.target.value as DepartmentType)}
+            >
+              {DEPT_TYPE_CHOICES.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </Select>
+            <Select
+              label="Timezone"
+              value={editTimezone}
+              onChange={(e) => setEditTimezone(e.target.value)}
+            >
+              {timezoneOptions.map((tz) => (
+                <option key={tz} value={tz}>
+                  {tz}
+                </option>
+              ))}
+            </Select>
+          </div>
           <Input
             label="Monthly AI Cost Cap (USD)"
             type="number"
@@ -1047,6 +1353,65 @@ export default function DepartmentDetailPage() {
             value={editCap}
             onChange={(e) => setEditCap(e.target.value)}
           />
+
+          <fieldset className="space-y-2 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface-muted)]/40 p-3">
+            <legend className="px-1 text-xs font-semibold text-[var(--text)]">
+              Governance Settings
+            </legend>
+            <label className="flex items-center gap-2 text-xs text-[var(--text)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editSettings.require_human_review}
+                onChange={(e) =>
+                  setEditSettings((prev) => ({
+                    ...prev,
+                    require_human_review: e.target.checked,
+                  }))
+                }
+              />
+              Require human review on low-confidence AI outputs
+            </label>
+            <label className="flex items-center gap-2 text-xs text-[var(--text)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editSettings.mandatory_human_approval}
+                onChange={(e) =>
+                  setEditSettings((prev) => ({
+                    ...prev,
+                    mandatory_human_approval: e.target.checked,
+                  }))
+                }
+              />
+              Mandatory human approval gate before external actions
+            </label>
+            <label className="flex items-center gap-2 text-xs text-[var(--text)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editSettings.financial_policy_strict}
+                onChange={(e) =>
+                  setEditSettings((prev) => ({
+                    ...prev,
+                    financial_policy_strict: e.target.checked,
+                  }))
+                }
+              />
+              Strict financial policy enforcement
+            </label>
+            <label className="flex items-center gap-2 text-xs text-[var(--text)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editSettings.auto_triage_enabled}
+                onChange={(e) =>
+                  setEditSettings((prev) => ({
+                    ...prev,
+                    auto_triage_enabled: e.target.checked,
+                  }))
+                }
+              />
+              Enable automated inbound triage
+            </label>
+          </fieldset>
+
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" size="sm" onClick={() => setEditModalOpen(false)}>
               Cancel
@@ -1059,6 +1424,27 @@ export default function DepartmentDetailPage() {
       </Dialog>
 
       <ConfirmDialog
+        open={Boolean(confirmStatusAction)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmStatusAction(null);
+        }}
+        title={
+          confirmStatusAction === 'archive' ? 'Archive department?' : 'Deactivate department?'
+        }
+        description={
+          confirmStatusAction === 'archive'
+            ? `Archiving ${dept.name} pauses published workflows and makes the department read-only until reactivated.`
+            : `Deactivating ${dept.name} temporarily pauses active workflows in this department.`
+        }
+        confirmLabel={confirmStatusAction === 'archive' ? 'Archive Department' : 'Deactivate'}
+        variant={confirmStatusAction === 'archive' ? 'danger' : 'primary'}
+        loading={Boolean(statusLoadingAction)}
+        onConfirm={() => {
+          if (confirmStatusAction) void handleStatusAction(confirmStatusAction);
+        }}
+      />
+
+      <ConfirmDialog
         open={Boolean(disconnectTarget)}
         onOpenChange={(open) => {
           if (!open) setDisconnectTarget(null);
@@ -1068,6 +1454,23 @@ export default function DepartmentDetailPage() {
         confirmLabel="Disconnect & Pause Workflows"
         loading={revokeConn.isPending}
         onConfirm={handleConfirmDisconnect}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteConnTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteConnTarget(null);
+        }}
+        title="Delete connection permanently?"
+        description={
+          deleteConnTarget
+            ? `Permanently delete ${deleteConnTarget.label} from ${dept.name}? Published workflows using it will be paused.`
+            : ''
+        }
+        confirmLabel="Delete Connection"
+        variant="danger"
+        loading={deleteConn.isPending}
+        onConfirm={handleConfirmDeleteConnection}
       />
 
       <ConfirmDialog

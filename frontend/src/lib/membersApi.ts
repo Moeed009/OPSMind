@@ -41,10 +41,11 @@ export function useRemoveMember() {
   });
 }
 
-export function useInvitations() {
+export function useInvitations(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: invitationsKey,
     queryFn: () => api<Invitation[]>('/invitations'),
+    enabled: options?.enabled ?? true,
   });
 }
 

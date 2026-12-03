@@ -15,7 +15,18 @@ import {
 } from 'lucide-react';
 import { getErrorMessage } from '../lib/api';
 import { useDecideDeptApproval, useDeptApprovals, type DeptApprovalOut } from '../lib/deptWorkflowsApi';
-import { Badge, Button, Card, CardContent, CardHeader, EmptyState, ErrorState, Input, Skeleton, useToast } from './ui';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  EmptyState,
+  ErrorState,
+  Input,
+  Skeleton,
+  useToast,
+} from './ui';
 
 export interface DeptApprovalsPanelProps {
   departmentId: string;
@@ -38,7 +49,6 @@ function parseStepValue(val: unknown): Record<string, unknown> | null {
         return parsed as Record<string, unknown>;
       }
     } catch {
-      // Legacy 250-char truncated JSON string: extract common fields via regex
       const extracted: Record<string, unknown> = {};
       const textMatch = /"text"\s*:\s*"((?:[^"\\]|\\.)*)/s.exec(trimmed);
       if (textMatch?.[1]) {
@@ -98,7 +108,6 @@ function summarizeApprovalPayload(payload: Record<string, unknown>): ParsedAppro
   let sources: string[] = [];
   let query: string | null = null;
 
-  // Direct low-confidence AI approval payload (`{ ai_output, confidence }`)
   if (payload.ai_output && typeof payload.ai_output === 'object') {
     const aiOut = payload.ai_output as Record<string, unknown>;
     if (typeof aiOut.text === 'string') agentDraft = aiOut.text;
@@ -161,50 +170,38 @@ function summarizeApprovalPayload(payload: Record<string, unknown>): ParsedAppro
   };
 }
 
+function approvalStatusBadge(item: DeptApprovalOut) {
+  switch (item.status) {
+    case 'approved':
+      return <Badge variant="success">Approved</Badge>;
+    case 'rejected':
+      return <Badge variant="danger">Rejected</Badge>;
+    case 'expired':
+      return <Badge variant="neutral">Expired</Badge>;
+    case 'pending':
+    default:
+      return <Badge variant="warning">Pending ({item.required_role})</Badge>;
+  }
+}
+
 export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
   const { toast } = useToast();
-  const approvalsQuery = useDeptApprovals(departmentId, 'pending');
+  const [statusFilter, setStatusFilter] = useState<'pending' | 'all'>('pending');
+  const approvalsQuery = useDeptApprovals(departmentId, statusFilter);
   const decide = useDecideDeptApproval(departmentId);
+
+  const [inFlightById, setInFlightById] = useState<Record<string, 'approve' | 'reject' | undefined>>({});
   const [comments, setComments] = useState<Record<string, string>>({});
   const [rawOpen, setRawOpen] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<Record<string, boolean>>({});
   const [editedDrafts, setEditedDrafts] = useState<Record<string, string>>({});
-
-  if (approvalsQuery.isLoading) {
-    return (
-      <div className="space-y-3">
-        <Skeleton className="h-32 w-full" />
-        <Skeleton className="h-32 w-full" />
-      </div>
-    );
-  }
-
-  if (approvalsQuery.isError) {
-    return (
-      <ErrorState
-        title="Could not load approvals"
-        message={getErrorMessage(approvalsQuery.error)}
-        onRetry={() => void approvalsQuery.refetch()}
-      />
-    );
-  }
-
-  const approvals = approvalsQuery.data ?? [];
-  if (approvals.length === 0) {
-    return (
-      <EmptyState
-        icon={ShieldAlert}
-        title="No pending approvals"
-        description="Workflow approval gates and low-confidence AI steps awaiting review will appear here."
-      />
-    );
-  }
 
   async function handleDecision(
     approvalId: string,
     decision: 'approve' | 'reject',
     originalDraft?: string | null,
   ) {
+    setInFlightById((prev) => ({ ...prev, [approvalId]: decision }));
     try {
       const customText = editedDrafts[approvalId];
       const hasEdits =
@@ -234,21 +231,104 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
         title: 'Decision failed',
         description: getErrorMessage(err),
       });
+    } finally {
+      setInFlightById((prev) => ({ ...prev, [approvalId]: undefined }));
     }
+  }
+
+  const filterBar = (
+    <div className="flex items-center justify-between gap-2">
+      <div
+        role="group"
+        aria-label="Filter approvals"
+        className="inline-flex rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-muted)] p-0.5"
+      >
+        <button
+          type="button"
+          aria-pressed={statusFilter === 'pending'}
+          onClick={() => setStatusFilter('pending')}
+          className={`rounded-[var(--radius-sm)] px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
+            statusFilter === 'pending'
+              ? 'bg-[var(--surface)] text-[var(--text)] shadow-[var(--shadow-xs)]'
+              : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+          }`}
+        >
+          Pending
+        </button>
+        <button
+          type="button"
+          aria-pressed={statusFilter === 'all'}
+          onClick={() => setStatusFilter('all')}
+          className={`rounded-[var(--radius-sm)] px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
+            statusFilter === 'all'
+              ? 'bg-[var(--surface)] text-[var(--text)] shadow-[var(--shadow-xs)]'
+              : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+          }`}
+        >
+          History
+        </button>
+      </div>
+    </div>
+  );
+
+  if (approvalsQuery.isLoading) {
+    return (
+      <div className="space-y-4">
+        {filterBar}
+        <div className="space-y-3">
+          <Skeleton className="h-32 w-full" />
+          <Skeleton className="h-32 w-full" />
+        </div>
+      </div>
+    );
+  }
+
+  if (approvalsQuery.isError) {
+    return (
+      <div className="space-y-4">
+        {filterBar}
+        <ErrorState
+          title="Could not load approvals"
+          message={getErrorMessage(approvalsQuery.error)}
+          onRetry={() => void approvalsQuery.refetch()}
+        />
+      </div>
+    );
+  }
+
+  const approvals = approvalsQuery.data ?? [];
+  if (approvals.length === 0) {
+    return (
+      <div className="space-y-4">
+        {filterBar}
+        <EmptyState
+          icon={ShieldAlert}
+          title={statusFilter === 'pending' ? 'No pending approvals' : 'No approval history'}
+          description={
+            statusFilter === 'pending'
+              ? 'Workflow approval gates and low-confidence AI steps awaiting review will appear here.'
+              : 'Completed, rejected, and expired workflow approvals will appear here.'
+          }
+        />
+      </div>
+    );
   }
 
   return (
     <div className="space-y-4">
+      {filterBar}
       {approvals.map((item: DeptApprovalOut) => {
         const summary = summarizeApprovalPayload(item.payload ?? {});
         const showRaw = Boolean(rawOpen[item.id]);
+        const isPendingItem = item.status === 'pending';
+        const cardInFlight = inFlightById[item.id];
 
         return (
           <Card key={item.id} className="overflow-hidden">
             <CardHeader className="border-b border-[var(--border)] bg-[var(--surface-muted)]/40 pb-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="warning">Pending ({item.required_role})</Badge>
+                  {approvalStatusBadge(item)}
                   <span className="font-mono text-xs text-[var(--text-muted)]">
                     Gate: {item.node_id}
                   </span>
@@ -287,7 +367,6 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
             </CardHeader>
 
             <CardContent className="space-y-4 pt-4">
-              {/* Customer Request / Trigger Summary */}
               {(summary.subject || summary.body || summary.query) && (
                 <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg)]/60 p-3 space-y-1">
                   <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
@@ -306,7 +385,6 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                 </div>
               )}
 
-              {/* AI Proposed Response / Editable Draft */}
               {(summary.agentDraft || editing[item.id]) && (
                 <div className="rounded-[var(--radius-md)] border border-[var(--primary)]/30 bg-[var(--primary-soft)]/40 p-3.5 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -320,40 +398,41 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                           Confidence: {Math.round(summary.agentConfidence * 100)}%
                         </span>
                       )}
-                      {!editing[item.id] ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditedDrafts((prev) => ({
-                              ...prev,
-                              [item.id]: prev[item.id] ?? summary.agentDraft ?? '',
-                            }));
-                            setEditing((prev) => ({ ...prev, [item.id]: true }));
-                          }}
-                          className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text)] hover:border-[var(--primary)] cursor-pointer"
-                        >
-                          <Edit3 className="h-3 w-3" />
-                          Edit Response
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditedDrafts((prev) => ({
-                              ...prev,
-                              [item.id]: summary.agentDraft ?? '',
-                            }));
-                            setEditing((prev) => ({ ...prev, [item.id]: false }));
-                          }}
-                          className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
-                        >
-                          <RotateCcw className="h-3 w-3" />
-                          Reset
-                        </button>
-                      )}
+                      {isPendingItem &&
+                        (!editing[item.id] ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditedDrafts((prev) => ({
+                                ...prev,
+                                [item.id]: prev[item.id] ?? summary.agentDraft ?? '',
+                              }));
+                              setEditing((prev) => ({ ...prev, [item.id]: true }));
+                            }}
+                            className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text)] hover:border-[var(--primary)] cursor-pointer"
+                          >
+                            <Edit3 className="h-3 w-3" />
+                            Edit Response
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditedDrafts((prev) => ({
+                                ...prev,
+                                [item.id]: summary.agentDraft ?? '',
+                              }));
+                              setEditing((prev) => ({ ...prev, [item.id]: false }));
+                            }}
+                            className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            Reset
+                          </button>
+                        ))}
                     </div>
                   </div>
-                  {editing[item.id] ? (
+                  {isPendingItem && editing[item.id] ? (
                     <textarea
                       rows={6}
                       value={editedDrafts[item.id] ?? summary.agentDraft ?? ''}
@@ -380,49 +459,59 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                 </div>
               )}
 
-              {/* Fallback or Toggleable Raw JSON */}
               {(showRaw || (!summary.subject && !summary.agentDraft)) && (
                 <pre className="max-h-48 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-muted)] p-3 font-mono text-xs text-[var(--text)]">
                   {JSON.stringify(item.payload, null, 2)}
                 </pre>
               )}
 
-              {/* Reviewer Decision Bar */}
-              <div className="flex flex-col gap-2 border-t border-[var(--border)] pt-3 sm:flex-row sm:items-center">
-                <div className="flex-1">
-                  <Input
-                    aria-label={`Comment for ${item.node_id}`}
-                    placeholder="Optional reviewer comment..."
-                    value={comments[item.id] ?? ''}
-                    onChange={(e) => setComments((prev) => ({ ...prev, [item.id]: e.target.value }))}
-                  />
+              {isPendingItem ? (
+                <div className="flex flex-col gap-2 border-t border-[var(--border)] pt-3 sm:flex-row sm:items-center">
+                  <div className="flex-1">
+                    <Input
+                      aria-label={`Comment for ${item.node_id}`}
+                      placeholder="Optional reviewer comment..."
+                      disabled={Boolean(cardInFlight)}
+                      value={comments[item.id] ?? ''}
+                      onChange={(e) => setComments((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="danger"
+                      loading={cardInFlight === 'reject'}
+                      disabled={Boolean(cardInFlight)}
+                      onClick={() => void handleDecision(item.id, 'reject', summary.agentDraft)}
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      Reject
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="primary"
+                      loading={cardInFlight === 'approve'}
+                      disabled={Boolean(cardInFlight)}
+                      onClick={() => void handleDecision(item.id, 'approve', summary.agentDraft)}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {editing[item.id] &&
+                      (editedDrafts[item.id] ?? '').trim() !== (summary.agentDraft ?? '').trim()
+                        ? 'Approve & Send Edited'
+                        : 'Approve'}
+                    </Button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="danger"
-                    disabled={decide.isPending}
-                    onClick={() => void handleDecision(item.id, 'reject', summary.agentDraft)}
-                  >
-                    <XCircle className="h-3.5 w-3.5" />
-                    Reject
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="primary"
-                    loading={decide.isPending}
-                    onClick={() => void handleDecision(item.id, 'approve', summary.agentDraft)}
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    {editing[item.id] &&
-                    (editedDrafts[item.id] ?? '').trim() !== (summary.agentDraft ?? '').trim()
-                      ? 'Approve & Send Edited'
-                      : 'Approve'}
-                  </Button>
-                </div>
-              </div>
+              ) : (
+                item.comment && (
+                  <div className="border-t border-[var(--border)] pt-3 text-xs text-[var(--text-muted)]">
+                    <span className="font-medium text-[var(--text)]">Decision note:</span>{' '}
+                    {item.comment}
+                  </div>
+                )
+              )}
             </CardContent>
           </Card>
         );

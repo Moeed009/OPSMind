@@ -125,7 +125,18 @@ export function useCreateDeptWorkflow(deptId: string) {
         method: 'POST',
         body: {
           ...body,
-          definition: body.definition ?? { trigger: { type: 'manual' }, nodes: [], edges: [] },
+          definition: body.definition ?? {
+            trigger: { type: 'manual' },
+            nodes: [
+              {
+                id: 'agent_1',
+                type: 'agent',
+                label: 'AI Step',
+                prompt: 'Process the incoming request and draft a clear response.',
+              },
+            ],
+            edges: [],
+          },
         },
       }),
     onSuccess: () => {
@@ -173,9 +184,16 @@ export function useResumeDeptWorkflow(deptId: string) {
 export function useUpdateDeptWorkflow(deptId: string, wfId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { name?: string; description?: string; definition?: DeptWorkflowDefinition }) =>
-      api<DeptWorkflowOut>(`/departments/${deptId}/workflows/${wfId}`, { method: 'PATCH', body }),
-    onSuccess: () => {
+    mutationFn: (body: {
+      name?: string;
+      description?: string;
+      definition?: DeptWorkflowDefinition;
+      /** F4-03: the updated_at the editor loaded; the API returns 409 if someone saved since. */
+      expected_updated_at?: string;
+    }) => api<DeptWorkflowOut>(`/departments/${deptId}/workflows/${wfId}`, { method: 'PATCH', body }),
+    onSuccess: (saved) => {
+      // Keep the concurrency token fresh immediately so a quick second save isn't a false 409.
+      qc.setQueryData(['dept-workflow', deptId, wfId], saved);
       void qc.invalidateQueries({ queryKey: ['dept-workflow', deptId, wfId] });
       void qc.invalidateQueries({ queryKey: ['dept-workflows', deptId] });
     },
@@ -349,12 +367,58 @@ export interface DeptWorkflowEvalOut {
   score: number;
   pass_threshold: number;
   passed: boolean;
+  checks?: Array<{
+    name: string;
+    passed: boolean;
+    detail: string;
+  }>;
   case_results: Array<{
-    index: number;
+    index?: number;
+    name?: string;
     passed: boolean;
     run_status?: string;
     reason?: string;
+    error?: string | null;
   }>;
+}
+
+export interface DeptWorkflowVersionOut {
+  id: string;
+  version_number: number;
+  status: DeptWorkflowStatus;
+  change_note: string | null;
+  created_at: string | null;
+  created_by: string | null;
+  published_by: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+}
+
+export function useDeptWorkflowVersions(deptId: string, wfId: string, enabled = true) {
+  return useQuery({
+    queryKey: ['dept-workflow-versions', deptId, wfId],
+    queryFn: () =>
+      api<DeptWorkflowVersionOut[]>(`/departments/${deptId}/workflows/${wfId}/versions`),
+    enabled: Boolean(deptId && wfId && enabled),
+  });
+}
+
+export function useRestoreDeptWorkflowVersion(deptId: string, wfId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (versionId: string) =>
+      api<DeptWorkflowOut>(`/departments/${deptId}/workflows/${wfId}/versions/${versionId}/restore`, {
+        method: 'POST',
+        body: {},
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['dept-workflow', deptId, wfId] });
+      void qc.invalidateQueries({ queryKey: ['dept-workflow-versions', deptId, wfId] });
+      void qc.invalidateQueries({ queryKey: ['dept-workflows', deptId] });
+      void qc.invalidateQueries({ queryKey: ['all-dept-workflows'] });
+      void qc.invalidateQueries({ queryKey: ['department-dashboard'] });
+    },
+  });
 }
 
 export function useEvaluateDeptWorkflow(deptId: string, wfId: string) {

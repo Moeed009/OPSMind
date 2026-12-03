@@ -205,21 +205,27 @@ describe('Auth & Company screens', () => {
 
     // TenantSwitcher empty state & multi-tenant switching
     cleanup();
+    const qc1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     mockUseActiveTenant.mockReturnValue({ tenants: [], active: null });
     render(
       <ThemeProvider>
-        <TenantSwitcher />
+        <QueryClientProvider client={qc1}>
+          <TenantSwitcher />
+        </QueryClientProvider>
       </ThemeProvider>,
     );
     expect(screen.getByText('No workspace')).toBeTruthy();
 
     cleanup();
+    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const t1 = { id: 't-1', name: 'Acme One', slug: 'acme-1', region: 'eu', plan: 'free', role: 'owner' };
     const t2 = { id: 't-2', name: 'Acme Two', slug: 'acme-2', region: 'us', plan: 'pro', role: 'admin' };
     mockUseActiveTenant.mockReturnValue({ tenants: [t1, t2], active: t1 });
     render(
       <ThemeProvider>
-        <TenantSwitcher />
+        <QueryClientProvider client={qc2}>
+          <TenantSwitcher />
+        </QueryClientProvider>
       </ThemeProvider>,
     );
     fireEvent.click(screen.getByRole('button', { name: /Acme One/i }));

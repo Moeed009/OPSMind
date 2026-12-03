@@ -11,6 +11,7 @@ import {
   Input,
   PageHeader,
   RoleBadge,
+  Select,
   Skeleton,
 } from '../components/ui';
 import { getErrorMessage } from '../lib/api';
@@ -19,6 +20,7 @@ import {
   useDepartments,
   useDepartmentTemplates,
   type DepartmentTemplate,
+  type DepartmentType,
 } from '../lib/departmentsApi';
 import { useActiveTenant } from '../lib/hooks';
 import { useAllDeptWorkflows } from '../lib/deptWorkflowsApi';
@@ -31,6 +33,30 @@ const GRADIENT_STRIPS = [
   'from-rose-500 to-pink-500',
 ];
 
+const DEPT_TYPE_CHOICES: { value: DepartmentType; label: string }[] = [
+  { value: 'support', label: 'Customer Support' },
+  { value: 'finance', label: 'Finance & Accounts' },
+  { value: 'sales', label: 'Sales & CRM' },
+  { value: 'legal', label: 'Legal & Compliance' },
+  { value: 'operations', label: 'Internal Operations' },
+];
+
+const TIMEZONE_CHOICES = [
+  'Asia/Karachi',
+  'UTC',
+  'Asia/Dubai',
+  'Asia/Singapore',
+  'Asia/Tokyo',
+  'Europe/London',
+  'Europe/Berlin',
+  'America/New_York',
+  'America/Chicago',
+  'America/Los_Angeles',
+  'Australia/Sydney',
+];
+
+const CODE_REGEX = /^[a-z0-9-]+$/;
+
 export default function DepartmentsPage() {
   const navigate = useNavigate();
   const { active } = useActiveTenant();
@@ -42,8 +68,11 @@ export default function DepartmentsPage() {
 
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
+  const [codeError, setCodeError] = useState<string | null>(null);
   const [description, setDescription] = useState('');
   const [selectedTemplate, setSelectedTemplate] = useState('');
+  const [departmentType, setDepartmentType] = useState<DepartmentType>('operations');
+  const [timezone, setTimezone] = useState('Asia/Karachi');
   const [costCap, setCostCap] = useState('');
 
   const { data: departments, isLoading, error, refetch } = useDepartments(showArchived);
@@ -76,15 +105,22 @@ export default function DepartmentsPage() {
   const applyTemplate = (tpl: DepartmentTemplate) => {
     setSelectedTemplate(tpl.key);
     setName(tpl.name);
-    setCode(tpl.code);
+    setCode(tpl.code.toLowerCase());
+    setCodeError(null);
     setDescription(tpl.description);
+    if (DEPT_TYPE_CHOICES.some((c) => c.value === tpl.key)) {
+      setDepartmentType(tpl.key as DepartmentType);
+    }
   };
 
   const resetModal = () => {
     setName('');
     setCode('');
+    setCodeError(null);
     setDescription('');
     setSelectedTemplate('');
+    setDepartmentType('operations');
+    setTimezone('Asia/Karachi');
     setCostCap('');
     setCreateOpen(false);
   };
@@ -92,13 +128,22 @@ export default function DepartmentsPage() {
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    const trimmedCode = code.trim();
+    if (trimmedCode && !CODE_REGEX.test(trimmedCode)) {
+      setCodeError('Department code must contain only lowercase letters, numbers, and hyphens.');
+      return;
+    }
+    setCodeError(null);
+
     const parsedCap = costCap.trim() ? Number(costCap) : null;
     try {
       const created = await createMutation.mutateAsync({
         name: name.trim(),
-        code: code.trim() || undefined,
+        code: trimmedCode || undefined,
         description: description.trim() || undefined,
         template_key: selectedTemplate || undefined,
+        department_type: departmentType,
+        timezone: timezone.trim() || 'Asia/Karachi',
         monthly_ai_cost_cap_usd: parsedCap !== null && !Number.isNaN(parsedCap) ? parsedCap : null,
       });
       resetModal();
@@ -121,13 +166,10 @@ export default function DepartmentsPage() {
         }
         actions={
           canManage ? (
-            <button
-              onClick={() => setCreateOpen(true)}
-              className="inline-flex items-center gap-2 rounded-[var(--radius-lg)] bg-gradient-to-r from-[var(--primary)] to-purple-500 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:opacity-90 transition-opacity"
-            >
+            <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
               <Plus className="h-4 w-4" />
               New Department
-            </button>
+            </Button>
           ) : undefined
         }
       />
@@ -187,13 +229,10 @@ export default function DepartmentsPage() {
           }
           action={
             canManage && !searchQuery ? (
-              <button
-                onClick={() => setCreateOpen(true)}
-                className="inline-flex items-center gap-2 rounded-[var(--radius-lg)] bg-gradient-to-r from-[var(--primary)] to-purple-500 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:opacity-90 transition-opacity"
-              >
+              <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
                 <Plus className="h-4 w-4" />
                 New Department
-              </button>
+              </Button>
             ) : undefined
           }
         />
@@ -202,10 +241,11 @@ export default function DepartmentsPage() {
           {filtered.map((dept, idx) => {
             const pausedCount = pausedByDept.get(dept.id) ?? 0;
             const myRole = dept.my_effective_role ?? active?.role;
+            const statusLower = String(dept.status).toLowerCase();
             const statusVariant =
-              dept.status === 'active'
+              statusLower === 'active'
                 ? 'success'
-                : dept.status === 'inactive'
+                : statusLower === 'inactive'
                   ? 'warning'
                   : 'neutral';
             const gradientClass = GRADIENT_STRIPS[idx % GRADIENT_STRIPS.length];
@@ -213,10 +253,18 @@ export default function DepartmentsPage() {
             return (
               <div
                 key={dept.id}
-                className="group rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:-translate-y-1 transition-all duration-200 overflow-hidden cursor-pointer flex flex-col justify-between"
+                role="link"
+                tabIndex={0}
+                aria-label={`Open ${dept.name} department`}
+                className="group rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:-translate-y-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] transition-all duration-200 overflow-hidden cursor-pointer flex flex-col justify-between"
                 onClick={() => navigate(`/departments/${dept.id}`)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    navigate(`/departments/${dept.id}`);
+                  }
+                }}
               >
-                {/* Colored top strip */}
                 <div className={`h-[3px] w-full bg-gradient-to-r ${gradientClass}`} />
 
                 <div className="p-5 space-y-3 flex-1">
@@ -268,7 +316,7 @@ export default function DepartmentsPage() {
                     <span className="text-[var(--text-subtle)]">My role:</span>
                     {myRole && <RoleBadge role={myRole} />}
                   </div>
-                  <span className="inline-flex items-center gap-1 font-semibold text-[var(--primary)] opacity-0 group-hover:opacity-100 transition-opacity">
+                  <span className="inline-flex items-center gap-1 font-semibold text-[var(--primary)] opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-visible:opacity-100 transition-opacity">
                     Open
                     <ArrowRight className="h-3.5 w-3.5" />
                   </span>
@@ -320,6 +368,7 @@ export default function DepartmentsPage() {
           {createMutation.isError && (
             <Alert kind="error">{getErrorMessage(createMutation.error)}</Alert>
           )}
+          {codeError && <Alert kind="error">{codeError}</Alert>}
 
           <Input
             label="Department Name"
@@ -332,9 +381,37 @@ export default function DepartmentsPage() {
             label="Department Code (optional)"
             placeholder="e.g. support"
             hint="Lowercase letters, numbers, or hyphens. Unique per company."
+            error={codeError ?? undefined}
             value={code}
-            onChange={(e) => setCode(e.target.value)}
+            onChange={(e) => {
+              setCode(e.target.value);
+              if (codeError) setCodeError(null);
+            }}
           />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Select
+              label="Department Type"
+              value={departmentType}
+              onChange={(e) => setDepartmentType(e.target.value as DepartmentType)}
+            >
+              {DEPT_TYPE_CHOICES.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </Select>
+            <Select
+              label="Timezone"
+              value={timezone}
+              onChange={(e) => setTimezone(e.target.value)}
+            >
+              {TIMEZONE_CHOICES.map((tz) => (
+                <option key={tz} value={tz}>
+                  {tz}
+                </option>
+              ))}
+            </Select>
+          </div>
           <Input
             label="Description (optional)"
             placeholder="What workflows and mailboxes belong here?"

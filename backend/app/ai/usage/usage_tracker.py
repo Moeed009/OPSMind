@@ -66,7 +66,9 @@ class UsageTracker:
         if db is None:
             return _IN_MEMORY_SPEND.get(key, Decimal("0.000000")), _IN_MEMORY_CAP.get(key, default_cap)
 
-        tenant = db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
+        # F3-04: plain read. A FOR UPDATE here was held until the run committed, i.e. across the
+        # whole LLM call, serializing every AI call and Stripe webhook for the tenant.
+        tenant = db.scalar(select(Tenant).where(Tenant.id == tenant_id))
         cap = (
             Decimal(str(tenant.monthly_ai_cost_cap_usd))
             if tenant and tenant.monthly_ai_cost_cap_usd is not None

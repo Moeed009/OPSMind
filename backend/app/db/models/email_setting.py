@@ -12,7 +12,7 @@ class EmailSetting(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (UniqueConstraint("tenant_id"),)
 
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("tenants.id", ondelete="CASCADE"), unique=True, index=True
+        ForeignKey("tenants.id", ondelete="CASCADE")
     )
     provider: Mapped[str] = mapped_column(String(50), default="smtp")
     smtp_host: Mapped[str | None] = mapped_column(String(255), nullable=True)

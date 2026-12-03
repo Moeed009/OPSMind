@@ -38,5 +38,9 @@ celery_app.conf.update(
             "task": "opsmind.schedule_department_workflows",
             "schedule": 60.0,
         },
+        "reembed-missing-chunks": {
+            "task": "opsmind.reembed_missing_chunks",
+            "schedule": 900.0,
+        },
     },
 )

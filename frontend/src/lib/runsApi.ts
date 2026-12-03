@@ -49,13 +49,6 @@ export interface WorkflowRun {
   steps?: RunStep[];
 }
 
-export async function executeWorkflow(workflowId: string, inputData: Record<string, any> = {}): Promise<WorkflowRun> {
-  return api<WorkflowRun>(`/runs/workflows/${workflowId}/execute`, {
-    method: 'POST',
-    body: { input_data: inputData },
-  });
-}
-
 export async function fetchRuns(
   statusOrOptions?: string | { status?: string; excludeLegacy?: boolean },
 ): Promise<WorkflowRun[]> {
@@ -68,8 +61,4 @@ export async function fetchRuns(
   }
   const qs = params.toString();
   return api<WorkflowRun[]>(`/runs${qs ? `?${qs}` : ''}`);
-}
-
-export async function fetchRunDetails(runId: string): Promise<WorkflowRun> {
-  return api<WorkflowRun>(`/runs/${runId}`);
 }

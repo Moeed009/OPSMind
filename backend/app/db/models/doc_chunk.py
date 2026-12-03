@@ -34,7 +34,7 @@ class DocChunk(UUIDPrimaryKeyMixin, TimestampMixin, TenantScopedMixin, Base):
             postgresql_using="hnsw",
             postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
-    )
+   )
 
     document_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     chunk_index: Mapped[int] = mapped_column(Integer)

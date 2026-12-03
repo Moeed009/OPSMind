@@ -38,5 +38,8 @@ def test_all_section_8_tables_have_models():
         "documents", "doc_chunks", "eval_sets", "eval_results", "guardrail_events",
         "usage_records", "subscriptions", "api_keys", "audit_logs", "invitations",
         "email_settings", "departments", "department_members", "workflow_templates", "workflow_approvals", "ai_runs", "oauth_states",
+        "notifications", "stripe_webhook_events",
+        "platform_admins", "platform_security_logs",
+        "platform_admin_recovery_codes", "platform_admin_mfa_challenges",
     }
     assert set(Base.metadata.tables) == expected

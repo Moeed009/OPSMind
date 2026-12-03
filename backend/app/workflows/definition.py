@@ -101,6 +101,14 @@ class EventTrigger(BaseModel):
     type: Literal["event"] = "event"
     source: str = Field(min_length=1, max_length=120)
 
+    @field_validator("source")
+    @classmethod
+    def _reject_unsupported_trigger(cls, v: str) -> str:
+        clean = v.strip()
+        if clean.lower() == "webhook.received":
+            raise ValueError("webhook.received trigger is not supported yet.")
+        return clean
+
 
 class ManualTrigger(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -114,11 +122,19 @@ TriggerDefinition = Annotated[
 ]
 
 
+class NodePosition(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    x: float
+    y: float
+
+
 class _BaseNode(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(min_length=1, max_length=64)
     label: str | None = Field(default=None, max_length=200)
+    position: NodePosition | None = None
 
 
 class ClassifyNode(_BaseNode):
@@ -197,6 +213,14 @@ class WaitNode(_BaseNode):
     type: Literal["wait"] = "wait"
     wait_seconds: int = Field(default=60, ge=1, le=86400)
     until_expression: str | None = None
+
+    @field_validator("until_expression")
+    @classmethod
+    def _check_until_expression(cls, v: str | None) -> str | None:
+        if v is not None and v.strip():
+            validate_expression(v)
+            return v.strip()
+        return None
 
 
 WorkflowNode = Annotated[

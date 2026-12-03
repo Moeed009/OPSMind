@@ -13,7 +13,6 @@ EXPECTED_PROVIDERS = {
     "google_sheets",
     "hubspot",
     "slack",
-    "stripe",
     "zoho_books",
 }
 
@@ -72,18 +71,3 @@ def test_slack_connector_health_and_account():
     health = asyncio.run(conn.health(tokens))
     assert health.status == ConnectionStatus.CONNECTED
 
-
-def test_stripe_connector_health_and_account():
-    from app.connectors.stripe.connector import StripeConnector
-    http = MockHttpClient({
-        "https://api.stripe.com/v1/account": HttpResponse(200, {"id": "acct_12345", "business_profile": {"name": "OpsMind Billing"}}),
-        "https://api.stripe.com/v1/balance": HttpResponse(200, {"available": [{"amount": 1000, "currency": "usd"}]})
-    })
-    conn = StripeConnector(http, "stripe_cid", "stripe_sec")
-    tokens = TokenSet(access_token="sk_test_mock")
-
-    account_id = asyncio.run(conn.fetch_account_id(tokens))
-    assert account_id == "acct_12345 (OpsMind Billing)"
-
-    health = asyncio.run(conn.health(tokens))
-    assert health.status == ConnectionStatus.CONNECTED

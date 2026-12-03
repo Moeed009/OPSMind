@@ -113,8 +113,8 @@ export function StatCard({
     indigo: 'bg-[var(--primary-soft)] text-[var(--primary)] border-[var(--primary)]/25',
     emerald: 'bg-[var(--success-soft)] text-[var(--success)] border-[var(--success)]/25',
     amber: 'bg-[var(--warning-soft)] text-[var(--warning)] border-[var(--warning)]/25',
-    sky: 'bg-sky-500/10 text-sky-400 border-sky-500/25',
-    purple: 'bg-purple-500/10 text-purple-400 border-purple-500/25',
+    sky: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/25',
+    purple: 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/25',
   };
 
   return (

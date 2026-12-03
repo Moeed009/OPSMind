@@ -1,8 +1,4 @@
-"""Application service: the layer FastAPI routes call. Pure Python, no web/DB imports.
 
-Responsibilities: permission checks, tenant isolation, OAuth start/finish (upsert + encrypt),
-revoke, list, health, manual poll, sanitized audit entries.
-"""
 from __future__ import annotations
 
 import secrets
@@ -14,7 +10,7 @@ from typing import Protocol
 
 from . import crypto
 from .base import ConnectionStatus, Connector, OAuth2Connector, TokenSet
-from .errors import AccountAlreadyBound, ConnectorError, Forbidden, InvalidOAuthState, NotFound
+from .errors import ConnectorError, Forbidden, InvalidOAuthState, NotFound
 from .ingestion import ConnectionRepo, ConnectionState, PollResult, poll_connection
 from .oauth import (
     STATE_TTL_SECONDS,
@@ -138,20 +134,31 @@ class ConnectionService:
     async def _resolve_account_conflict(
         self, tenant_id: str, provider: str, account_id: str, department_id: str | None
     ) -> str | None:
+        """Return existing connection_id if this account is already connected in the SAME department.
+
+        Different departments within the same tenant are allowed to connect the same external
+        account (e.g. a shared Gmail inbox) as separate, department-isolated connection records.
+        """
         if hasattr(self.repo, "get_account_binding"):
-            binding = await self.repo.get_account_binding(tenant_id, provider, account_id)
+            try:
+                binding = await self.repo.get_account_binding(
+                    tenant_id, provider, account_id, department_id=department_id
+                )
+            except TypeError:
+                binding = await self.repo.get_account_binding(tenant_id, provider, account_id)
             if binding is not None:
-                existing_id, existing_status, existing_dept_id = binding
-                if existing_status != ConnectionStatus.REVOKED:
-                    norm_existing = str(existing_dept_id) if existing_dept_id else None
-                    norm_new = str(department_id) if department_id else None
-                    if norm_existing != norm_new:
-                        raise AccountAlreadyBound(
-                            "This external account is already connected to another department."
-                        )
-                return existing_id
+                existing_id, _existing_status, existing_dept_id = binding
+                norm_existing = str(existing_dept_id) if existing_dept_id else None
+                norm_new = str(department_id) if department_id else None
+                if norm_existing == norm_new:
+                    return existing_id
             return None
-        return await self.repo.find_by_account(tenant_id, provider, account_id)
+        try:
+            return await self.repo.find_by_account(
+                tenant_id, provider, account_id, department_id=department_id
+            )
+        except TypeError:
+            return await self.repo.find_by_account(tenant_id, provider, account_id)
 
     async def finish_oauth(self, code: str, state: str) -> ConnectionView:
         """Callback entry. No Actor: identity comes from the server-side state row."""
@@ -277,7 +284,18 @@ class ConnectionService:
                 tokens = TokenSet.from_dict(crypto.decrypt_json(
                     state.credentials_ciphertext, state.credentials_key_id,
                     tenant_id=state.tenant_id, connection_id=state.id, keyring=self.keyring))
-                await self.factory(state.provider).revoke(tokens)
+                access = tokens.access_token or ""
+                if access.startswith("composio_managed:"):
+                    # F3-16: also revoke the account at Composio, not just our local row.
+                    import asyncio
+
+                    from app.services import composio_service
+
+                    await asyncio.to_thread(
+                        composio_service.revoke_connected_account, access.split(":", 1)[1]
+                    )
+                else:
+                    await self.factory(state.provider).revoke(tokens)
             except Exception:  # noqa: BLE001
                 pass
         await self.repo.mark_revoked(connection_id, tenant_id=actor.tenant_id)

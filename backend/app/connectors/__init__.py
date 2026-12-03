@@ -6,7 +6,6 @@ from . import (
     google_sheets,
     hubspot,
     slack,
-    stripe,
     zoho_books,
 )
 
@@ -17,6 +16,5 @@ __all__ = [
     "google_sheets",
     "hubspot",
     "slack",
-    "stripe",
     "zoho_books",
 ]

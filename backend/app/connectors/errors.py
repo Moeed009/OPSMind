@@ -34,6 +34,14 @@ class PollInProgress(ConnectorError):
 class ConnectionRevoked(ConnectorError):
     """Connection is REVOKED; polling is not allowed."""
 
+class ManagedByComposio(ConnectorError):
+    """Credentials are a Composio-managed reference, not a provider token.
+
+    Direct OAuth polling must not be attempted (the provider would reject the
+    placeholder token and the connection would be wrongly marked NEEDS_REAUTH).
+    Callers route these connections to the Composio polling path instead.
+    """
+
 class Forbidden(ConnectorError):
     """Actor lacks the required permission."""
 

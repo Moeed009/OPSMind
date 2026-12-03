@@ -10,11 +10,8 @@ client = TestClient(app)
 def test_health_returns_ok():
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {
-        "status": "ok",
-        "app": "OpsMind",
-        "environment": "development",
-    }
+    # F1-17: the public health endpoint no longer discloses the environment name.
+    assert response.json() == {"status": "ok", "app": "OpsMind"}
 
 
 def test_ready_when_dependencies_up(monkeypatch: pytest.MonkeyPatch):

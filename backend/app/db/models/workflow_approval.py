@@ -18,7 +18,7 @@ from app.db.types import enum_column
 class WorkflowApproval(UUIDPrimaryKeyMixin, TenantScopedMixin, Base):
     __tablename__ = "workflow_approvals"
     __table_args__ = (
-        tenant_fk("department_id", "departments"),
+        tenant_fk("department_id", "departments", ondelete="SET NULL"),
         tenant_fk("run_id", "runs", ondelete="CASCADE"),
         Index("ix_workflow_approvals_tenant_dept_status", "tenant_id", "department_id", "status"),
         Index("ix_workflow_approvals_tenant_run_id", "tenant_id", "run_id"),

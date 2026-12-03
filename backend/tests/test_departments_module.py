@@ -668,6 +668,52 @@ class TestDepartmentModule:
         assert dashboard.metrics.ai_total_tokens == 7000
         assert dashboard.metrics.ai_cost_usd > Decimal("0")
 
+    def test_dashboard_counts_department_ai_tokens_once_from_usage_records(self, db_session: Session):
+        """Department AI writes both an ai_runs row and a usage_records row; the dashboard must
+        count that call exactly once, from usage_records (the same source as cost)."""
+        import asyncio
+
+        from app.ai.providers.dept_providers import FakeProvider
+        from app.ai.services.dept_ai_service import AiContext, DepartmentAiService
+        from app.db.models import AIRun
+        from app.db.models.usage_record import UsageRecord
+        from app.workflows.definition import AINode
+
+        ctx = _seed_tenant_and_users(db_session)
+        tenant_a, owner = ctx["tenant_a"], ctx["owner"]
+        ops = create_department(
+            db_session,
+            tenant_id=tenant_a.id,
+            actor_id=owner.id,
+            actor_role=Role.OWNER,
+            payload=DepartmentCreate(name="Ops", code="ops", monthly_ai_cost_cap_usd=Decimal("10.00")),
+        )
+        UsageTracker.set_in_memory_cap(tenant_a.id, Decimal("50.00"))
+        svc = DepartmentAiService(providers={"groq": FakeProvider("groq"), "gemini": FakeProvider("gemini")})
+        node = AINode(id="ai_1", task="classify", labels=["billing", "query"], confidence_threshold=0.5)
+        res = asyncio.run(
+            svc.run(db_session, AiContext(tenant_id=tenant_a.id, department_id=ops.id), "classify", "Invoice question", node)
+        )
+        call_tokens = int(res.input_tokens or 0) + int(res.output_tokens or 0)
+        assert call_tokens > 0
+
+        # Both tables carry this call...
+        airun_tokens = sum(
+            (r.input_tokens or 0) + (r.output_tokens or 0)
+            for r in db_session.scalars(select(AIRun).where(AIRun.department_id == ops.id))
+        )
+        usage_rows = db_session.scalars(select(UsageRecord).where(UsageRecord.department_id == ops.id)).all()
+        assert airun_tokens == call_tokens
+        assert sum(r.total_tokens or 0 for r in usage_rows) == call_tokens
+
+        # ...but the dashboard counts it once.
+        dashboard = get_department_dashboard(
+            db_session, tenant_id=tenant_a.id, user_id=owner.id, role=Role.OWNER, department_id=ops.id
+        )
+        assert dashboard.metrics.ai_requests_count == 1
+        assert dashboard.metrics.ai_total_tokens == call_tokens
+        assert dashboard.metrics.ai_prompt_tokens + dashboard.metrics.ai_completion_tokens == call_tokens
+
 
 class TestDepartmentRolesAndConnectionLifecycle:
     def test_role_resolver_null_fallback_override_and_multi_department(self, db_session: Session):

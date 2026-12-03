@@ -62,17 +62,19 @@ class World:
         )
         return uid, email
 
-    def company(self, roles=ROLES) -> dict:
+    def company(self, roles=ROLES, plan: str = "pro") -> dict:
+        # Default to the unlimited plan so RBAC tests are not affected by seat limits;
+        # seat limits are covered by test_free_plan_seat_limit_blocks_invites_with_402.
         tid = uuid.uuid4()
         TENANTS.append(tid)
         users = {}
         with self.engine.begin() as conn:
             conn.execute(
                 text(
-                    "insert into tenants (id, name, slug, region) "
-                    "values (:i, 'MI Co', :s, 'eu')"
+                    "insert into tenants (id, name, slug, region, plan) "
+                    "values (:i, 'MI Co', :s, 'eu', :p)"
                 ),
-                {"i": tid, "s": f"mi-{tid.hex[:12]}"},
+                {"i": tid, "s": f"mi-{tid.hex[:12]}", "p": plan},
             )
             for role in roles:
                 uid = self.new_user_id()
@@ -341,6 +343,16 @@ def test_owner_creates_invitation_and_token_is_hashed(world):
 def test_invite_role_rules(shared, actor, role, expected):
     r = invite(shared["users"][actor], shared["tenant"], new_email(), role)
     assert r.status_code == expected
+
+
+def test_free_plan_seat_limit_blocks_invites_with_402(world):
+    # Free plan: 3 seats, counting members plus pending invitations.
+    c = world.company(("owner", "viewer"), plan="free")
+    tenant, owner = c["tenant"], c["users"]["owner"]
+    assert invite(owner, tenant, new_email()).status_code == 201  # 2 members + 1 pending = 3
+    r = invite(owner, tenant, new_email())
+    assert r.status_code == 402
+    assert "plan allows up to 3" in r.json()["detail"]
 
 
 def test_cannot_invite_as_owner(shared):

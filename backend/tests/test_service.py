@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlparse
 
 from app.connectors import crypto
 from app.connectors.base import ConnectionStatus, Event
-from app.connectors.errors import AccountAlreadyBound, Forbidden, InvalidOAuthState, NotFound, PollInProgress
+from app.connectors.errors import Forbidden, InvalidOAuthState, NotFound, PollInProgress
 from app.connectors.oauth import InMemoryOAuthStateStore
 from app.connectors.service import (
     CONNECTIONS_MANAGE,
@@ -131,15 +131,15 @@ class ServiceTests(unittest.TestCase):
         )
         self.assertEqual(getattr(self.repo.conns[v1.id], "department_id", None), "dept-a")
 
-        # Connecting the same external account to another department raises AccountAlreadyBound (409)
-        with self.assertRaises(AccountAlreadyBound):
-            run(
-                self.svc.direct_connect(
-                    ADMIN, "gmail", "shared@acme.com", {"access_token": "tok2"}, department_id="dept-b"
-                )
+        # Connecting the same external account to another department creates an isolated connection
+        v_b = run(
+            self.svc.direct_connect(
+                ADMIN, "gmail", "shared@acme.com", {"access_token": "tok2"}, department_id="dept-b"
             )
-        # No silent move occurred
+        )
+        self.assertNotEqual(v_b.id, v1.id)
         self.assertEqual(getattr(self.repo.conns[v1.id], "department_id", None), "dept-a")
+        self.assertEqual(getattr(self.repo.conns[v_b.id], "department_id", None), "dept-b")
 
         # Reconnecting in the SAME department updates credentials in place
         v2 = run(
@@ -149,14 +149,9 @@ class ServiceTests(unittest.TestCase):
         )
         self.assertEqual(v2.id, v1.id)
 
-        # Revoked account is free to be connected to another department
+        # Revoking dept-a does not affect dept-b
         run(self.svc.revoke(ADMIN, v1.id))
-        v3 = run(
-            self.svc.direct_connect(
-                ADMIN, "gmail", "shared@acme.com", {"access_token": "tok4"}, department_id="dept-b"
-            )
-        )
-        self.assertEqual(getattr(self.repo.conns[v3.id], "department_id", None), "dept-b")
+        self.assertEqual(self.repo.conns[v_b.id].status, ConnectionStatus.CONNECTED)
 
 
 if __name__ == "__main__":

@@ -246,7 +246,7 @@ def test_data_api_roles_have_no_table_access(owner_engine, role):
             text(
                 "select count(*) from information_schema.tables t "
                 "where t.table_schema = 'public' and t.table_name <> 'alembic_version' "
-                "and has_table_privilege(:r, format('public.%I', t.table_name), "
+                "and has_table_privilege(:r, format('%I.%I', t.table_schema, t.table_name), "
                 "'SELECT,INSERT,UPDATE,DELETE')"
             ),
             {"r": role},

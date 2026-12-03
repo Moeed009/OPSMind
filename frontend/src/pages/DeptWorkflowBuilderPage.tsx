@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   addEdge,
@@ -67,11 +67,14 @@ import {
   useDeptWorkflow,
   useDeptWorkflowLifecycle,
   useDeptWorkflowRuns,
+  useDeptWorkflowVersions,
   useEvaluateDeptWorkflow,
   useReplayDeptRun,
+  useRestoreDeptWorkflowVersion,
   useTestDeptAi,
   useUpdateDeptWorkflow,
   type AiTestResponse,
+  type DeptWorkflowEvalOut,
 } from '../lib/deptWorkflowsApi';
 import { useActiveTenant } from '../lib/hooks';
 import {
@@ -161,7 +164,7 @@ function toFlowNodes(nodes: DeptWorkflowNode[]): Node[] {
   return nodes.map((n, idx) => ({
     id: n.id,
     type: 'custom',
-    position: { x: 100 + (idx % 3) * 300, y: 100 + Math.floor(idx / 3) * 160 },
+    position: n.position ?? { x: 100 + (idx % 3) * 300, y: 100 + Math.floor(idx / 3) * 160 },
     data: { ...n, label: n.label || n.id },
   }));
 }
@@ -217,6 +220,8 @@ export default function DeptWorkflowBuilderPage() {
   const [aiTestResult, setAiTestResult] = useState<AiTestResponse | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [runsOpen, setRunsOpen] = useState(false);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [preflightResult, setPreflightResult] = useState<DeptWorkflowEvalOut | null>(null);
   const [runNowOpen, setRunNowOpen] = useState(false);
   const [runNowRecipient, setRunNowRecipient] = useState('');
   const [runNowSubject, setRunNowSubject] = useState('Duplicate invoice refund request for $400');
@@ -227,15 +232,26 @@ export default function DeptWorkflowBuilderPage() {
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
 
   const runDetailQuery = useDeptRunDetail(deptId, selectedRunId);
+  const versionsQuery = useDeptWorkflowVersions(deptId, wfId, versionsOpen);
+  const restoreVersion = useRestoreDeptWorkflowVersion(deptId, wfId);
 
   const wf = wfQuery.data;
   const syncToken = wf ? `${wf.id}:${wf.version}:${wf.updated_at}` : '';
-  if (wf && syncToken !== syncedKey) {
-    setSyncedKey(syncToken);
-    setTrigger(wf.definition?.trigger ?? { type: 'manual' });
-    setNodes(toFlowNodes(wf.definition?.nodes ?? []));
-    setEdges(toFlowEdges(wf.definition?.edges ?? []));
-  }
+  // F4-02: never overwrite unsaved canvas edits with a background refetch.
+  const dirtyRef = useRef(false);
+  const baselinePendingRef = useRef(false);
+  const [hydrateTick, setHydrateTick] = useState(0);
+  useEffect(() => {
+    if (wf && syncToken && syncToken !== syncedKey) {
+      if (dirtyRef.current) return;
+      setSyncedKey(syncToken);
+      baselinePendingRef.current = true;
+      setHydrateTick((n) => n + 1);
+      setTrigger(wf.definition?.trigger ?? { type: 'manual' });
+      setNodes(toFlowNodes(wf.definition?.nodes ?? []));
+      setEdges(toFlowEdges(wf.definition?.edges ?? []));
+    }
+  }, [wf, syncToken, syncedKey]);
 
   const dept = dashQuery.data?.department;
   const deptTimezone = (dept as { timezone?: string } | undefined)?.timezone ?? 'Asia/Karachi';
@@ -244,6 +260,7 @@ export default function DeptWorkflowBuilderPage() {
   const canEdit = isCompanyAdmin || effRole === 'admin' || effRole === 'builder';
   const canReview = isCompanyAdmin || effRole === 'admin' || effRole === 'reviewer';
   const canAdmin = isCompanyAdmin || effRole === 'admin';
+  const isCanvasEditable = canEdit && wf?.status !== 'in_review';
 
   const connectedProviders = useMemo(() => {
     const set = new Set<string>();
@@ -257,7 +274,6 @@ export default function DeptWorkflowBuilderPage() {
     const out: { value: string; label: string }[] = [];
     if (connectedProviders.has('gmail')) out.push({ value: 'gmail.new_email', label: 'Gmail: New Email' });
     if (connectedProviders.has('slack')) out.push({ value: 'slack.message', label: 'Slack: New Message' });
-    out.push({ value: 'webhook.received', label: 'Webhook: Received' });
     return out;
   }, [connectedProviders]);
 
@@ -287,9 +303,6 @@ export default function DeptWorkflowBuilderPage() {
     if (connectedProviders.has('google_sheets')) {
       out.push({ value: 'sheets.append_row', label: 'Google Sheets: Append Row (Read-Only Export)' });
     }
-    if (connectedProviders.has('stripe')) {
-      out.push({ value: 'stripe.create_refund', label: 'Stripe: Create Refund (Approval Required)' });
-    }
     return out;
   }, [connectedProviders]);
 
@@ -302,6 +315,10 @@ export default function DeptWorkflowBuilderPage() {
           id: n.id,
           type: nodeType,
           label: (d.label as string) ?? n.id,
+          position: {
+            x: Math.round(n.position?.x ?? 100),
+            y: Math.round(n.position?.y ?? 100),
+          },
         };
 
         if (nodeType === 'classify') {
@@ -391,6 +408,30 @@ export default function DeptWorkflowBuilderPage() {
       })),
     [edges],
   );
+
+  const payloadJson = useMemo(
+    () => JSON.stringify({ trigger, nodes: definitionNodes, edges: definitionEdges }),
+    [trigger, definitionNodes, definitionEdges],
+  );
+  const [baselineJson, setBaselineJson] = useState<string | null>(null);
+  useEffect(() => {
+    if (baselinePendingRef.current) {
+      baselinePendingRef.current = false;
+      setBaselineJson(payloadJson);
+    }
+  }, [payloadJson, hydrateTick]);
+  const isDirty = baselineJson !== null && payloadJson !== baselineJson;
+  useEffect(() => {
+    dirtyRef.current = isDirty;
+  }, [isDirty]);
+  useEffect(() => {
+    if (!isDirty) return undefined;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [isDirty]);
 
   const nodeValidationErrors = useMemo(() => {
     const map: Record<string, string[]> = {};
@@ -498,15 +539,25 @@ export default function DeptWorkflowBuilderPage() {
 
   async function handleSave() {
     try {
-      await updateWf.mutateAsync({ definition: buildPayload() });
+      await updateWf.mutateAsync({ definition: buildPayload(), expected_updated_at: wf?.updated_at });
+      setBaselineJson(payloadJson);
       toast({ variant: 'success', title: 'Workflow saved' });
     } catch (err) {
       toast({ variant: 'danger', title: 'Save failed', description: getErrorMessage(err) });
     }
   }
 
-  async function handleLifecycle(fn: () => Promise<unknown>, successTitle: string) {
+  async function handleLifecycle(
+    fn: () => Promise<unknown>,
+    successTitle: string,
+    saveFirst = false,
+  ) {
     try {
+      // F4-02: submit/activate/resume act on the saved definition, so persist unsaved edits first.
+      if (saveFirst && isDirty && canEdit) {
+        await updateWf.mutateAsync({ definition: buildPayload(), expected_updated_at: wf?.updated_at });
+        setBaselineJson(payloadJson);
+      }
       await fn();
       toast({ variant: 'success', title: successTitle });
     } catch (err) {
@@ -592,7 +643,7 @@ export default function DeptWorkflowBuilderPage() {
 
           <Select
             label="Trigger Type"
-            disabled={!canEdit}
+            disabled={!isCanvasEditable}
             value={trigger.type}
             onChange={(e) => {
               const t = e.target.value as DeptTriggerConfig['type'];
@@ -601,7 +652,7 @@ export default function DeptWorkflowBuilderPage() {
               } else if (t === 'event') {
                 setTrigger({
                   type: 'event',
-                  source: availableEventSources[0]?.value ?? 'webhook.received',
+                  source: availableEventSources[0]?.value ?? 'gmail.new_email',
                 });
               } else {
                 setTrigger({ type: 'manual' });
@@ -617,7 +668,7 @@ export default function DeptWorkflowBuilderPage() {
             <ScheduleEditor
               value={trigger}
               timezone={deptTimezone}
-              disabled={!canEdit}
+              disabled={!isCanvasEditable}
               onChange={setTrigger}
             />
           )}
@@ -779,37 +830,39 @@ export default function DeptWorkflowBuilderPage() {
                 onChange={(e) => patchSelectedNode({ model: e.target.value || null })}
               />
 
-              <div className="space-y-2 border-t border-[var(--border)] pt-3">
-                <Input
-                  label="Test Sample Input"
-                  value={aiSampleInput}
-                  onChange={(e) => setAiSampleInput(e.target.value)}
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  className="w-full"
-                  loading={testAi.isPending}
-                  onClick={() => void handleTestAiNode()}
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-violet-400" />
-                  Test {selectedNode.type} node
-                </Button>
-                {aiTestResult && (
-                  <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-muted)] p-2.5 text-xs space-y-1">
-                    <div className="flex items-center justify-between">
-                      <Badge variant="primary">{aiTestResult.provider}</Badge>
-                      <span className="font-mono text-[var(--text-muted)]">
-                        {aiTestResult.latency_ms}ms
-                      </span>
+              {canEdit && (
+                <div className="space-y-2 border-t border-[var(--border)] pt-3">
+                  <Input
+                    label="Test Sample Input"
+                    value={aiSampleInput}
+                    onChange={(e) => setAiSampleInput(e.target.value)}
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="w-full"
+                    loading={testAi.isPending}
+                    onClick={() => void handleTestAiNode()}
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-violet-400" />
+                    Test {selectedNode.type} node
+                  </Button>
+                  {aiTestResult && (
+                    <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-muted)] p-2.5 text-xs space-y-1">
+                      <div className="flex items-center justify-between">
+                        <Badge variant="primary">{aiTestResult.provider}</Badge>
+                        <span className="font-mono text-[var(--text-muted)]">
+                          {aiTestResult.latency_ms}ms
+                        </span>
+                      </div>
+                      <pre className="overflow-x-auto font-mono text-[11px] text-[var(--text)]">
+                        {JSON.stringify(aiTestResult.output, null, 2)}
+                      </pre>
                     </div>
-                    <pre className="overflow-x-auto font-mono text-[11px] text-[var(--text)]">
-                      {JSON.stringify(aiTestResult.output, null, 2)}
-                    </pre>
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -1059,6 +1112,10 @@ export default function DeptWorkflowBuilderPage() {
             <History className="h-3.5 w-3.5" />
             Runs ({runsQuery.data?.length ?? 0})
           </Button>
+          <Button type="button" variant="secondary" size="sm" onClick={() => setVersionsOpen(true)}>
+            <Layers className="h-3.5 w-3.5" />
+            Versions
+          </Button>
 
           {canEdit && wf.status !== 'in_review' && (
             <Button
@@ -1082,6 +1139,7 @@ export default function DeptWorkflowBuilderPage() {
                 void handleLifecycle(
                   () => lifecycle.submitReview.mutateAsync(),
                   'Submitted for review',
+                  true,
                 )
               }
             >
@@ -1142,24 +1200,25 @@ export default function DeptWorkflowBuilderPage() {
                 onClick={() =>
                   void handleLifecycle(async () => {
                     const res = await evalWf.mutateAsync();
+                    setPreflightResult(res);
                     if (!res.passed) {
                       throw new Error(
-                        `Eval score ${res.score.toFixed(2)} below threshold ${res.pass_threshold.toFixed(2)}`,
+                        `Preflight score ${res.score.toFixed(2)} below threshold ${res.pass_threshold.toFixed(2)}`,
                       );
                     }
                     return res;
-                  }, 'Evaluation passed')
+                  }, 'Preflight check passed')
                 }
               >
                 <FlaskConical className="h-3.5 w-3.5" />
-                Run Eval
+                Preflight Check
               </Button>
               <Button
                 type="button"
                 size="sm"
                 loading={lifecycle.activate.isPending}
                 onClick={() =>
-                  void handleLifecycle(() => lifecycle.activate.mutateAsync(), 'Workflow activated')
+                  void handleLifecycle(() => lifecycle.activate.mutateAsync(), 'Workflow activated', true)
                 }
               >
                 Activate
@@ -1188,7 +1247,7 @@ export default function DeptWorkflowBuilderPage() {
               size="sm"
               loading={lifecycle.resume.isPending}
               onClick={() =>
-                void handleLifecycle(() => lifecycle.resume.mutateAsync(), 'Workflow resumed')
+                void handleLifecycle(() => lifecycle.resume.mutateAsync(), 'Workflow resumed', true)
               }
             >
               <Play className="h-3.5 w-3.5" />
@@ -1346,11 +1405,11 @@ export default function DeptWorkflowBuilderPage() {
               rfInstanceRef.current = instance;
               instance.fitView({ padding: 0.25 });
             }}
-            onNodesChange={canEdit ? onNodesChange : undefined}
-            onEdgesChange={canEdit ? onEdgesChange : undefined}
-            onConnect={canEdit ? onConnect : undefined}
-            nodesDraggable={canEdit}
-            nodesConnectable={canEdit}
+            onNodesChange={isCanvasEditable ? onNodesChange : undefined}
+            onEdgesChange={isCanvasEditable ? onEdgesChange : undefined}
+            onConnect={isCanvasEditable ? onConnect : undefined}
+            nodesDraggable={isCanvasEditable}
+            nodesConnectable={isCanvasEditable}
             connectionLineType={ConnectionLineType.SmoothStep}
             nodeTypes={NODE_TYPES}
             onNodeClick={(_, n) => {
@@ -1474,7 +1533,11 @@ export default function DeptWorkflowBuilderPage() {
         maxWidth="max-w-2xl"
       >
         <div className="space-y-4">
-          {(runsQuery.data ?? []).length === 0 ? (
+          {runsQuery.isLoading ? (
+            <Skeleton className="h-24 w-full" />
+          ) : runsQuery.isError ? (
+            <Alert kind="error">{getErrorMessage(runsQuery.error)}</Alert>
+          ) : (runsQuery.data ?? []).length === 0 ? (
             <p className="text-xs text-[var(--text-muted)]">No runs recorded yet.</p>
           ) : (
             <div className="max-h-48 space-y-2 overflow-y-auto">
@@ -1508,6 +1571,10 @@ export default function DeptWorkflowBuilderPage() {
             </div>
           )}
 
+          {selectedRunId && runDetailQuery.isLoading && <Skeleton className="h-32 w-full" />}
+          {selectedRunId && runDetailQuery.isError && (
+            <Alert kind="error">{getErrorMessage(runDetailQuery.error)}</Alert>
+          )}
           {runDetailQuery.data && (
             <Card>
               <CardHeader className="pb-2">
@@ -1515,7 +1582,7 @@ export default function DeptWorkflowBuilderPage() {
                   <h3 className="text-xs font-semibold text-[var(--text)]">
                     Run Steps ({runDetailQuery.data.steps.length})
                   </h3>
-                  {canEdit && selectedRunId && (
+                  {canAdmin && selectedRunId && (
                     <Button
                       type="button"
                       variant="secondary"
@@ -1561,6 +1628,101 @@ export default function DeptWorkflowBuilderPage() {
             </Card>
           )}
         </div>
+      </Dialog>
+
+      {/* Version History Dialog */}
+      <Dialog
+        open={versionsOpen}
+        onOpenChange={setVersionsOpen}
+        title="Version History"
+        description="Inspect saved versions and restore a prior version as a new draft."
+        maxWidth="max-w-xl"
+      >
+        <div className="space-y-3">
+          {versionsQuery.isLoading ? (
+            <Skeleton className="h-24 w-full" />
+          ) : versionsQuery.isError ? (
+            <Alert kind="error">{getErrorMessage(versionsQuery.error)}</Alert>
+          ) : (versionsQuery.data ?? []).length === 0 ? (
+            <p className="text-xs text-[var(--text-muted)]">No versions found.</p>
+          ) : (
+            <div className="max-h-72 space-y-2 overflow-y-auto">
+              {(versionsQuery.data ?? []).map((v) => (
+                <div
+                  key={v.id}
+                  className="flex items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--border)] p-3 text-xs"
+                >
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-[var(--text)]">v{v.version_number}</span>
+                      <Badge variant={v.status === 'active' ? 'success' : 'neutral'}>
+                        {v.status}
+                      </Badge>
+                    </div>
+                    {v.change_note && (
+                      <p className="text-[var(--text-muted)]">{v.change_note}</p>
+                    )}
+                  </div>
+                  {canEdit && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      loading={restoreVersion.isPending}
+                      onClick={() =>
+                        void handleLifecycle(async () => {
+                          await restoreVersion.mutateAsync(v.id);
+                          setVersionsOpen(false);
+                        }, `Restored v${v.version_number} as draft`)
+                      }
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Restore as Draft
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Dialog>
+
+      {/* Preflight Check Results Dialog */}
+      <Dialog
+        open={Boolean(preflightResult)}
+        onOpenChange={(open) => {
+          if (!open) setPreflightResult(null);
+        }}
+        title="Preflight Check Results"
+        description={
+          preflightResult
+            ? `Score ${(preflightResult.score * 100).toFixed(0)}% (threshold ${(preflightResult.pass_threshold * 100).toFixed(0)}%)`
+            : undefined
+        }
+      >
+        {preflightResult && (
+          <div className="space-y-2.5">
+            <Alert kind={preflightResult.passed ? 'success' : 'error'}>
+              {preflightResult.passed
+                ? 'All preflight checks passed. Ready to activate.'
+                : 'Preflight check failed. Resolve highlighted items before activating.'}
+            </Alert>
+            {(preflightResult.checks ?? []).map((chk) => (
+              <div
+                key={chk.name}
+                className="flex items-start justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--border)] p-2.5 text-xs"
+              >
+                <div>
+                  <p className="font-semibold text-[var(--text)]">{chk.name}</p>
+                  <p className="text-[var(--text-muted)]">{chk.detail}</p>
+                </div>
+                <Badge variant={chk.passed ? 'success' : 'danger'}>
+                  {chk.passed ? 'Pass' : 'Fail'}
+                </Badge>
+              </div>
+            ))}
+          </div>
+        )}
       </Dialog>
     </div>
   );

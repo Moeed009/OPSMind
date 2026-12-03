@@ -1,0 +1,24 @@
+# Cache & virtual environments
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local secrets & generated keys
+.env
+.env.*
+!.env.example
+*.pem
+.auth_rsa_key.pem
+
+# Tests & Docker metadata
+tests/
+Dockerfile
+.dockerignore
+.git/
+.gitignore

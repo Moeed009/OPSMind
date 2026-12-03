@@ -8,8 +8,10 @@ import {
   CheckCircle2,
   Clock,
   Database,
+  Eye,
   Globe,
   Lock,
+  PauseCircle,
   Plug,
   Plus,
   ShieldCheck,
@@ -30,10 +32,10 @@ import {
 } from '../components/ui';
 import { getErrorMessage } from '../lib/api';
 import { useActiveTenant, useCurrentTenant, useMe } from '../lib/hooks';
-import { useAllDeptWorkflows } from '../lib/deptWorkflowsApi';
+import { useAllDeptWorkflows, type DeptWorkflowStatus } from '../lib/deptWorkflowsApi';
 import { useConnections } from '../lib/connectionsApi';
 import { fetchRuns } from '../lib/runsApi';
-import { fetchReviews } from '../lib/reviewsApi';
+import { fetchPendingApprovals } from '../lib/reviewsApi';
 import { REGION_LABELS } from '../lib/types';
 
 function runStatusVariant(status: string): 'success' | 'warning' | 'danger' | 'primary' | 'neutral' {
@@ -41,6 +43,8 @@ function runStatusVariant(status: string): 'success' | 'warning' | 'danger' | 'p
     case 'succeeded':
       return 'success';
     case 'waiting_human':
+    case 'waiting_approval':
+    case 'needs_review':
     case 'paused':
       return 'warning';
     case 'failed':
@@ -61,6 +65,8 @@ function runStatusAccent(status: string): string {
     case 'running':
       return 'border-l-2 border-[var(--primary)] bg-gradient-to-r from-[color-mix(in_srgb,var(--primary)_8%,transparent)] to-transparent';
     case 'waiting_human':
+    case 'waiting_approval':
+    case 'needs_review':
     case 'paused':
       return 'border-l-2 border-[var(--warning)] bg-gradient-to-r from-[color-mix(in_srgb,var(--warning)_8%,transparent)] to-transparent';
     default:
@@ -68,38 +74,100 @@ function runStatusAccent(status: string): string {
   }
 }
 
+function workflowStatusDisplay(status: DeptWorkflowStatus): {
+  variant: 'success' | 'primary' | 'warning' | 'neutral';
+  label: string;
+  dotClass: string;
+  Icon: typeof CheckCircle2;
+} {
+  switch (status) {
+    case 'active':
+      return {
+        variant: 'success',
+        label: 'Active',
+        dotClass: 'bg-[var(--success)]',
+        Icon: CheckCircle2,
+      };
+    case 'in_review':
+      return {
+        variant: 'primary',
+        label: 'In Review',
+        dotClass: 'bg-[var(--primary)]',
+        Icon: Eye,
+      };
+    case 'paused':
+      return {
+        variant: 'warning',
+        label: 'Paused',
+        dotClass: 'bg-[var(--warning)]',
+        Icon: PauseCircle,
+      };
+    case 'draft':
+    default:
+      return {
+        variant: 'neutral',
+        label: 'Draft',
+        dotClass: 'bg-[var(--text-subtle)]',
+        Icon: Clock,
+      };
+  }
+}
+
 export default function DashboardPage() {
   const { data: me } = useMe();
   const { active } = useActiveTenant();
   const tenant = useCurrentTenant(active?.id);
-  const { data: workflows, isLoading: wfLoading } = useAllDeptWorkflows();
-  const { data: connections, isLoading: connLoading } = useConnections();
+  const {
+    data: workflows,
+    isLoading: wfLoading = false,
+    isError: wfError = false,
+    error: wfErr,
+  } = useAllDeptWorkflows();
+  const {
+    data: connections,
+    isLoading: connLoading = false,
+    isError: connError = false,
+  } = useConnections();
 
-  const { data: recentRuns, isLoading: runsLoading } = useQuery({
+  const {
+    data: recentRuns,
+    isLoading: runsLoading,
+    isError: runsError,
+    error: runsErr,
+  } = useQuery({
     queryKey: ['runs', 'recent', active?.id],
     queryFn: () => fetchRuns({ excludeLegacy: true }),
     enabled: Boolean(active?.id),
     refetchInterval: 10000,
   });
 
-  const { data: pendingReviews } = useQuery({
+  const {
+    data: pendingReviewsData,
+    isLoading: reviewsLoading,
+    isError: reviewsError,
+    error: reviewsErr,
+  } = useQuery({
     queryKey: ['reviews', 'open', active?.id],
-    queryFn: () => fetchReviews('open'),
+    queryFn: () => fetchPendingApprovals(),
     enabled: Boolean(active?.id),
     refetchInterval: 15000,
   });
 
-  const totalWorkflows = workflows?.length ?? 0;
-  const publishedWorkflows =
-    workflows?.filter((w) => w.status === 'active' || w.active_version != null).length ?? 0;
-  const draftWorkflows = totalWorkflows - publishedWorkflows;
+  const activeWorkflows = workflows?.filter((w) => w.status === 'active').length ?? 0;
+  const inReviewWorkflows = workflows?.filter((w) => w.status === 'in_review').length ?? 0;
+  const pausedWorkflows = workflows?.filter((w) => w.status === 'paused').length ?? 0;
+  const draftWorkflows = workflows?.filter((w) => w.status === 'draft').length ?? 0;
+
+  const wfSubtitleParts = [`${activeWorkflows} published`];
+  if (inReviewWorkflows > 0) wfSubtitleParts.push(`${inReviewWorkflows} in review`);
+  if (pausedWorkflows > 0) wfSubtitleParts.push(`${pausedWorkflows} paused`);
+  wfSubtitleParts.push(`${draftWorkflows} draft`);
 
   const connectedTools = connections?.filter((c) => c.status === 'CONNECTED').length ?? 0;
   const totalTools = connections?.length ?? 0;
 
-  const activeReviews =
-    pendingReviews?.filter((t) => t.department_id != null && !t.is_legacy_readonly) ?? [];
-  const pendingCount = activeReviews.length;
+  const activeReviews = pendingReviewsData?.items ?? [];
+  const pendingCount = pendingReviewsData?.total ?? activeReviews.length;
 
   const activeRuns = recentRuns?.filter((r) => r.department_id !== null) ?? [];
   const totalRuns = activeRuns.length;
@@ -118,14 +186,13 @@ export default function DashboardPage() {
     <div className="space-y-6">
       {/* ── Welcome Banner ── */}
       <div className="relative overflow-hidden rounded-[var(--radius-2xl)] border border-[var(--border)] bg-gradient-to-r from-[var(--primary)]/5 via-[var(--surface)] to-purple-500/5 p-6">
-        {/* Decorative orbs */}
         <div className="absolute -right-16 -top-16 h-48 w-48 rounded-full bg-[var(--primary)]/8 blur-3xl pointer-events-none" />
         <div className="absolute -left-10 -bottom-10 h-32 w-32 rounded-full bg-purple-500/6 blur-2xl pointer-events-none" />
         <div className="relative">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-[var(--text)]">
-                Welcome back, {userName} 👋
+                Welcome back, {userName}
               </h1>
               <p className="mt-1 text-sm text-[var(--text-muted)] max-w-lg">
                 Orchestrate department workflows, monitor live executions, and review AI-gated actions.
@@ -157,30 +224,40 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           title="Active Workflows"
-          value={wfLoading ? '—' : totalWorkflows}
-          subtitle={`${publishedWorkflows} published • ${draftWorkflows} draft`}
+          value={wfLoading || wfError ? '—' : activeWorkflows}
+          subtitle={wfError ? 'Could not load workflows' : wfSubtitleParts.join(' • ')}
           icon={Workflow}
           colorScheme="indigo"
         />
         <StatCard
           title="Live Success Rate"
-          value={runsLoading ? '—' : `${successRate}%`}
-          subtitle={`${succeededRuns} of ${totalRuns} runs passed`}
+          value={runsLoading || runsError ? '—' : `${successRate}%`}
+          subtitle={
+            runsError ? 'Could not load runs' : `${succeededRuns} of ${totalRuns} runs passed`
+          }
           icon={Activity}
           trend={totalRuns > 0 ? `${totalRuns} recent` : 'Standing by'}
           colorScheme="emerald"
         />
         <StatCard
           title="Connected Services"
-          value={connLoading ? '—' : connectedTools}
-          subtitle={`${totalTools} total configured`}
+          value={connLoading || connError ? '—' : connectedTools}
+          subtitle={connError ? 'Could not load connections' : `${totalTools} total configured`}
           icon={Plug}
           colorScheme="sky"
         />
         <StatCard
           title="Human Approval Queue"
-          value={pendingCount > 0 ? `${pendingCount} Pending` : 'Zero Backlog'}
-          subtitle="AI guardrail gating active"
+          value={
+            reviewsLoading
+              ? '—'
+              : reviewsError
+                ? '—'
+                : pendingCount > 0
+                  ? `${pendingCount} Pending`
+                  : 'Zero Backlog'
+          }
+          subtitle={reviewsError ? 'Could not load approvals' : 'AI guardrail gating active'}
           icon={ShieldCheck}
           trend={pendingCount > 0 ? 'Action Needed' : 'Nominal'}
           colorScheme="amber"
@@ -189,10 +266,8 @@ export default function DashboardPage() {
 
       {/* ── Main content grid ── */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-
         {/* ── Workflows & Pipelines ── */}
         <Card className="lg:col-span-2 flex flex-col justify-between overflow-hidden">
-          {/* gradient top bar */}
           <div className="h-0.5 bg-gradient-to-r from-[var(--primary)] to-purple-500" />
           <div>
             <CardHeader className="border-b border-[var(--border)]">
@@ -219,10 +294,13 @@ export default function DashboardPage() {
                   <Skeleton className="h-12 w-full" />
                   <Skeleton className="h-12 w-full" />
                 </div>
+              ) : wfError ? (
+                <Alert kind="error">{getErrorMessage(wfErr)}</Alert>
               ) : workflows && workflows.length > 0 ? (
                 <div className="space-y-1">
                   {workflows.slice(0, 4).map((wf) => {
-                    const isPublished = wf.status === 'active' || wf.active_version != null;
+                    const st = workflowStatusDisplay(wf.status);
+                    const StatusIcon = st.Icon;
                     return (
                       <Link
                         key={wf.id}
@@ -230,12 +308,7 @@ export default function DashboardPage() {
                         className="group flex items-center justify-between gap-4 hover:bg-[var(--surface-muted)] rounded-[var(--radius-lg)] px-3 py-3 transition-all duration-150"
                       >
                         <div className="min-w-0 flex items-center gap-2.5">
-                          {/* colored dot indicator */}
-                          <span
-                            className={`h-2 w-2 shrink-0 rounded-full ${
-                              isPublished ? 'bg-[var(--success)]' : 'bg-[var(--warning)]'
-                            }`}
-                          />
+                          <span className={`h-2 w-2 shrink-0 rounded-full ${st.dotClass}`} />
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
                               <span className="truncate text-sm font-semibold text-[var(--text)] group-hover:text-[var(--primary)]">
@@ -252,16 +325,8 @@ export default function DashboardPage() {
                         </div>
 
                         <div className="flex shrink-0 items-center gap-2.5">
-                          <Badge variant={isPublished ? 'success' : 'warning'}>
-                            {isPublished ? (
-                              <>
-                                <CheckCircle2 className="h-3 w-3" /> Published
-                              </>
-                            ) : (
-                              <>
-                                <Clock className="h-3 w-3" /> Draft
-                              </>
-                            )}
+                          <Badge variant={st.variant}>
+                            <StatusIcon className="h-3 w-3" /> {st.label}
                           </Badge>
                           <ArrowUpRight className="h-3.5 w-3.5 text-[var(--text-subtle)] group-hover:text-[var(--primary)]" />
                         </div>
@@ -298,8 +363,8 @@ export default function DashboardPage() {
             <div className="flex items-center gap-2">
               <Lock className="h-3.5 w-3.5 text-[var(--success)]" />
               <span>
-                Policy Guardrails Enforced:{' '}
-                <strong className="text-[var(--text)]">$500 Limit Auto-Escalation</strong>
+                Department Governance:{' '}
+                <strong className="text-[var(--text)]">Tenant &amp; Role Scoped</strong>
               </span>
             </div>
           </div>
@@ -307,10 +372,67 @@ export default function DashboardPage() {
 
         {/* ── Right column ── */}
         <div className="space-y-6">
+          {/* ── Pending Human Approvals ── */}
+          <Card className="overflow-hidden">
+            <div className="h-0.5 bg-gradient-to-r from-[var(--warning)] to-[var(--primary)]" />
+            <CardHeader className="border-b border-[var(--border)]">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-[var(--warning)]" />
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text)]">
+                    Pending Approvals
+                  </h3>
+                </div>
+                {!reviewsLoading && !reviewsError && (
+                  <Badge variant={pendingCount > 0 ? 'warning' : 'neutral'} size="xs">
+                    {pendingCount}
+                  </Badge>
+                )}
+              </div>
+            </CardHeader>
+
+            <CardContent className="pt-4">
+              {reviewsLoading ? (
+                <div className="space-y-2">
+                  <Skeleton className="h-11 w-full" />
+                  <Skeleton className="h-11 w-full" />
+                </div>
+              ) : reviewsError ? (
+                <Alert kind="error">{getErrorMessage(reviewsErr)}</Alert>
+              ) : activeReviews.length > 0 ? (
+                <div className="space-y-2">
+                  {activeReviews.slice(0, 5).map((item) => (
+                    <Link
+                      key={item.id}
+                      to={`/departments/${item.department_id}`}
+                      className="group flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--border)] p-2.5 text-xs transition-colors hover:border-[var(--primary)] hover:bg-[var(--surface-muted)]"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-[var(--text)] group-hover:text-[var(--primary)]">
+                          {item.title ||
+                            item.workflow_name ||
+                            item.risk_reason ||
+                            `Gate ${item.node_id ?? item.id.slice(0, 8)}`}
+                        </p>
+                        <p className="mt-0.5 truncate text-[11px] text-[var(--text-subtle)]">
+                          {item.department_name || 'Department Approval'}
+                          {item.required_role ? ` • ${item.required_role}` : ''}
+                        </p>
+                      </div>
+                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)] group-hover:text-[var(--primary)]" />
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <p className="py-4 text-center text-xs text-[var(--text-subtle)]">
+                  No pending approvals across your departments.
+                </p>
+              )}
+            </CardContent>
+          </Card>
 
           {/* ── Live DAG Telemetry ── */}
           <Card className="overflow-hidden">
-            {/* gradient top bar */}
             <div className="h-0.5 bg-gradient-to-r from-[var(--success)] to-[var(--primary)]" />
             <CardHeader className="border-b border-[var(--border)]">
               <div className="flex items-center justify-between">
@@ -330,6 +452,8 @@ export default function DashboardPage() {
                   <Skeleton className="h-11 w-full" />
                   <Skeleton className="h-11 w-full" />
                 </div>
+              ) : runsError ? (
+                <Alert kind="error">{getErrorMessage(runsErr)}</Alert>
               ) : activeRuns.length > 0 ? (
                 <div className="space-y-2">
                   {activeRuns.slice(0, 4).map((run) => (
@@ -361,7 +485,6 @@ export default function DashboardPage() {
 
           {/* ── Organization Specs ── */}
           <Card className="overflow-hidden">
-            {/* gradient top bar */}
             <div className="h-0.5 bg-gradient-to-r from-[var(--primary)] to-purple-500" />
             <CardHeader className="border-b border-[var(--border)]">
               <div className="flex items-center justify-between">
@@ -387,7 +510,6 @@ export default function DashboardPage() {
 
               {tenant.data && (
                 <div className="divide-y divide-[var(--border)] text-xs">
-                  {/* Tenant Name */}
                   <div className="flex items-center justify-between py-2.5">
                     <span className="flex items-center gap-1.5 text-[var(--text-muted)]">
                       <Building2 className="h-3.5 w-3.5 text-[var(--text-subtle)]" />
@@ -395,7 +517,6 @@ export default function DashboardPage() {
                     </span>
                     <span className="font-semibold text-[var(--text)]">{tenant.data.name}</span>
                   </div>
-                  {/* Data Isolation */}
                   <div className="flex items-center justify-between py-2.5">
                     <span className="flex items-center gap-1.5 text-[var(--text-muted)]">
                       <Database className="h-3.5 w-3.5 text-[var(--text-subtle)]" />
@@ -403,7 +524,6 @@ export default function DashboardPage() {
                     </span>
                     <span className="font-mono font-medium text-[var(--success)]">RLS Active</span>
                   </div>
-                  {/* Region */}
                   <div className="flex items-center justify-between py-2.5">
                     <span className="flex items-center gap-1.5 text-[var(--text-muted)]">
                       <Globe className="h-3.5 w-3.5 text-[var(--text-subtle)]" />
@@ -413,7 +533,6 @@ export default function DashboardPage() {
                       {REGION_LABELS[tenant.data.region] || tenant.data.region}
                     </span>
                   </div>
-                  {/* Plan Tier — gradient badge */}
                   <div className="flex items-center justify-between py-2.5">
                     <span className="flex items-center gap-1.5 text-[var(--text-muted)]">
                       <Award className="h-3.5 w-3.5 text-[var(--text-subtle)]" />
@@ -427,7 +546,6 @@ export default function DashboardPage() {
               )}
             </CardContent>
           </Card>
-
         </div>
       </div>
     </div>

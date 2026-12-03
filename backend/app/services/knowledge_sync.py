@@ -209,11 +209,7 @@ def sync_connector_to_knowledge_hub(
     fetcher = record_fetcher or _default_fetch_records
     records = fetcher(conn)
     scope = "department_private" if conn.department_id is not None else "company_shared"
-    source_enum = (
-        DocumentSource.GDRIVE
-        if conn.provider == "google_drive"
-        else DocumentSource.UPLOAD
-    )
+    source_enum = DocumentSource.CONNECTOR
 
     synced = 0
     for rec in records:

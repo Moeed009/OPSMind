@@ -74,6 +74,8 @@ vi.mock('../lib/deptWorkflowsApi', () => ({
   }),
   useDeptWorkflowRuns: () => ({ data: [] }),
   useDeptRunDetail: () => ({ data: null }),
+  useDeptWorkflowVersions: () => ({ data: [] }),
+  useRestoreDeptWorkflowVersion: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useEvaluateDeptWorkflow: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useReplayDeptRun: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useTestDeptAi: () => ({ mutateAsync: vi.fn(), isPending: false }),

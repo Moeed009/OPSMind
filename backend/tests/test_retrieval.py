@@ -527,7 +527,8 @@ def test_policy_qa_unknown_question_triggers_idk_and_approval_escalation(
     assert finished.output["retrieve_1"]["match_count"] == 0
     assert "I don't know" in finished.output["agent_1"]["text"]
     assert finished.output["agent_1"]["has_reliable_source"] is False
-    assert finished.status == RunStatus.WAITING_APPROVAL
+    # Unknown answer escalates at the AI node itself (NEEDS_REVIEW + pending WorkflowApproval).
+    assert finished.status == RunStatus.NEEDS_REVIEW
 
     approvals = app_role_db.scalars(
         select(WorkflowApproval).where(

@@ -57,16 +57,24 @@ class InMemoryConnectionRepo:
         self.last_error[connection_id] = last_error
         self.retry_after[connection_id] = retry_after
 
-    async def find_by_account(self, tenant_id, provider, account_id):
+    async def find_by_account(self, tenant_id, provider, account_id, department_id=None):
+        norm_dept = str(department_id) if department_id else None
         for c in self.conns.values():
-            if (c.tenant_id, c.provider, c.external_account_id) == (tenant_id, provider, account_id):
+            c_dept = str(getattr(c, "department_id", None)) if getattr(c, "department_id", None) else None
+            if (c.tenant_id, c.provider, c.external_account_id, c_dept) == (
+                tenant_id, provider, account_id, norm_dept
+            ):
                 return c.id
         return None
 
-    async def get_account_binding(self, tenant_id, provider, account_id):
+    async def get_account_binding(self, tenant_id, provider, account_id, department_id=None):
+        norm_dept = str(department_id) if department_id else None
         for c in self.conns.values():
-            if (c.tenant_id, c.provider, c.external_account_id) == (tenant_id, provider, account_id):
-                return (c.id, c.status, getattr(c, "department_id", None))
+            c_dept = str(getattr(c, "department_id", None)) if getattr(c, "department_id", None) else None
+            if (c.tenant_id, c.provider, c.external_account_id, c_dept) == (
+                tenant_id, provider, account_id, norm_dept
+            ):
+                return (c.id, c.status, c_dept)
         return None
 
     async def upsert_credentials(

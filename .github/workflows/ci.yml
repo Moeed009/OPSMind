@@ -50,6 +50,7 @@ jobs:
       TEST_APP_DATABASE_URL: postgresql+psycopg://opsmind_app:opsmind_app@localhost:5432/opsmind_test
       REDIS_URL: redis://localhost:6379/0
       PGPASSWORD: opsmind
+      SUPERADMIN_JWT_SECRET: "ci-test-only-superadmin-jwt-secret-min-32-chars!"
     steps:
       - uses: actions/checkout@v4
 
@@ -69,6 +70,9 @@ jobs:
         run: |
           psql "postgresql://opsmind@localhost:5432/opsmind_test" -v ON_ERROR_STOP=1 -c "CREATE ROLE opsmind_app LOGIN PASSWORD 'opsmind_app' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;"
           psql "postgresql://opsmind@localhost:5432/opsmind_test" -v ON_ERROR_STOP=1 -c "GRANT CONNECT ON DATABASE opsmind_test TO opsmind_app; GRANT USAGE ON SCHEMA public TO opsmind_app;"
+          # Supabase's API roles; the RLS isolation tests assert they cannot touch tenant tables
+          # (they skip without these roles, which the next step treats as a failure).
+          psql "postgresql://opsmind@localhost:5432/opsmind_test" -v ON_ERROR_STOP=1 -c "CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;"
 
       - name: Apply migrations
         run: uv run alembic upgrade head
@@ -76,11 +80,30 @@ jobs:
       - name: Check migrations match models
         run: uv run alembic check
 
+      - name: Check single migration head and database at head
+        run: uv run python scripts/check_migrations.py --db
+
       - name: Test
         env:
           CONNECTOR_ENCRYPTION_KEYS: '{"test-v1":"b3BzbWluZC10ZXN0LW9ubHktMzItYnl0ZS1rZXktMDE="}'
           CONNECTOR_ENCRYPTION_CURRENT_KEY_ID: test-v1
-        run: uv run pytest -q
+        run: uv run pytest -q -rs
+
+      - name: Dependency vulnerability audit (report only)
+        continue-on-error: true
+        run: uv run --with pip-audit pip-audit --progress-spinner off
+
+      - name: Enforce RLS Isolation Tests (no skips allowed)
+        env:
+          CONNECTOR_ENCRYPTION_KEYS: '{"test-v1":"b3BzbWluZC10ZXN0LW9ubHktMzItYnl0ZS1rZXktMDE="}'
+          CONNECTOR_ENCRYPTION_CURRENT_KEY_ID: test-v1
+        run: |
+          set -o pipefail
+          uv run pytest -q tests/test_rls_isolation.py -rs | tee rls.log
+          if grep -qi "SKIPPED" rls.log; then
+            echo "ERROR: RLS isolation tests were skipped in CI!"
+            exit 1
+          fi
 
   frontend:
     runs-on: ubuntu-latest
@@ -108,3 +131,16 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Dependency vulnerability audit (production deps)
+        run: npm audit --omit=dev --audit-level=high
+
+  docker-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build backend image
+        run: docker build ./backend
+      - name: Build frontend image
+        run: docker build ./frontend

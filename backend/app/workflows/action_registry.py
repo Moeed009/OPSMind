@@ -73,30 +73,6 @@ ACTION_REGISTRY: dict[str, ActionSpec] = {
         available=True,
         dispatcher_action="google_drive.upload_file",
     ),
-    "stripe.create_refund": ActionSpec(
-        key="stripe.create_refund",
-        provider="stripe",
-        available=True,
-        dispatcher_action="stripe.create_refund",
-    ),
-    "stripe.create_charge": ActionSpec(
-        key="stripe.create_charge",
-        provider="stripe",
-        available=True,
-        dispatcher_action="stripe.create_charge",
-    ),
-    "stripe.create_payout": ActionSpec(
-        key="stripe.create_payout",
-        provider="stripe",
-        available=True,
-        dispatcher_action="stripe.create_payout",
-    ),
-    "stripe.create_transfer": ActionSpec(
-        key="stripe.create_transfer",
-        provider="stripe",
-        available=True,
-        dispatcher_action="stripe.create_transfer",
-    ),
     "sheets.create_spreadsheet": ActionSpec(
         key="sheets.create_spreadsheet",
         provider="google_sheets",

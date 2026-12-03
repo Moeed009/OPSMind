@@ -19,11 +19,7 @@ from app.services.embeddings import GeminiEmbeddingService, embed_query_text, l2
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _SAFE_LEXEME_RE = re.compile(r"'([a-z0-9_]+)'")
 
-# Focused queries (<= 8 unique stemmed lexemes) must match at least max(2, ceil(0.5 * N))
-# lexemes when N >= 2, preventing single-word false positives (e.g. "allowance" in
-# "What is the Mars relocation allowance?" matching an unrelated "travel allowance" chunk).
-# Longer natural-language payloads (> 8 lexemes, e.g. full support emails) allow >= 1 match
-# ranked by coverage-weighted ts_rank_cd.
+
 _FOCUSED_QUERY_MAX_LEXEMES = 8
 _FOCUSED_QUERY_MIN_RATIO = 0.5
 
@@ -140,14 +136,7 @@ def chunk_text(
 
 
 def _extract_safe_lexemes(db: Session, query: str, *, max_lexemes: int | None = None) -> list[str]:
-    """Extract deduplicated alphanumeric stemmed lexemes via Postgres `plainto_tsquery('english', :q)`.
-
-    Because `plainto_tsquery` treats all tsquery operators (`&`, `|`, `!`, `:`, `'`, `"`, `(`, `)`)
-    as plain punctuation and `_SAFE_LEXEME_RE` only accepts `^[a-z0-9_]+$` tokens, arbitrary user
-    input can never trigger a `tsquery` syntax error.
-    Caps output at `max_lexemes` (defaulting to `settings.retrieval_max_lexemes`, default 32)
-    unique lexemes in order of appearance.
-    """
+    
     cleaned = (query or "").strip()
     if not cleaned:
         return []
@@ -191,7 +180,7 @@ def _search_fts_candidates(
     """Run F-07a PostgreSQL FTS query with matched-lexeme guard and return `(chunk_id, RetrievedChunk)`."""
     if not lexemes:
         return []
-
+ 
     tsq_text = " | ".join(f"'{lex}'" for lex in lexemes)
     tsq_expr = text("CAST(:tsq AS tsquery)").bindparams(tsq=tsq_text)
 
@@ -309,13 +298,7 @@ def fuse_rrf_candidates(
     top_k: int,
     rrf_k: int = 60,
 ) -> list[RetrievedChunk]:
-    """Fuse ranked FTS and pgvector candidate lists using Reciprocal Rank Fusion (RRF).
-
-    Score(d) = sum_{list in (fts, vec)} 1 / (rrf_k + rank_1_based(d)).
-    Chunks appearing in both lists receive the sum of both reciprocal ranks and outrank
-    single-list matches at comparable positions. Tie-breaking uses the best individual
-    rank position, then original relevance/similarity score, then chunk_index.
-    """
+    
     if not fts_candidates and not vector_candidates:
         return []
     if not vector_candidates:
@@ -379,13 +362,7 @@ def search_knowledge_chunks(
     query_embedding: list[float] | None = None,
     embedding_service: GeminiEmbeddingService | None = None,
 ) -> list[RetrievedChunk]:
-    """Hybrid FTS + pgvector cosine retrieval fused with Reciprocal Rank Fusion (F-07a + F-07b).
-
-    - Always applies strict tenant + department scoping (`DocumentStatus.READY`) to both FTS and vector queries.
-    - Preserves the F-07a minimum matched-lexeme guard on FTS candidates.
-    - Applies `retrieval_vector_min_similarity` (default 0.35) to vector candidates.
-    - Cleanly falls back to FTS-only when no query embedding is available (missing key or API error).
-    """
+   
     settings = get_settings()
     eff_top_k = int(top_k if top_k is not None else settings.retrieval_default_top_k)
     eff_top_k = max(1, min(eff_top_k, settings.retrieval_max_top_k))
@@ -401,17 +378,20 @@ def search_knowledge_chunks(
         return []
 
     lexemes = _extract_safe_lexemes(db, query, max_lexemes=settings.retrieval_max_lexemes)
-    if not lexemes:
-        return []
-
-    fts_candidates = _search_fts_candidates(
-        db,
-        tenant_id=tenant_id,
-        department_id=department_id,
-        lexemes=lexemes,
-        candidate_limit=candidate_limit,
-        include_company_shared=include_company_shared,
-        eff_min_rank=eff_min_rank,
+    # F3-10: no FTS lexemes (e.g. non-English or stop-word-only queries) must not disable the
+    # vector leg; the similarity threshold still filters unrelated chunks.
+    fts_candidates = (
+        _search_fts_candidates(
+            db,
+            tenant_id=tenant_id,
+            department_id=department_id,
+            lexemes=lexemes,
+            candidate_limit=candidate_limit,
+            include_company_shared=include_company_shared,
+            eff_min_rank=eff_min_rank,
+        )
+        if lexemes
+        else []
     )
 
     resolved_embedding = query_embedding

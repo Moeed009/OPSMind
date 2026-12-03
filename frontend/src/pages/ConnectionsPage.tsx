@@ -49,7 +49,6 @@ const PROVIDERS = [
   { value: 'google_sheets', label: 'Google Sheets' },
   { value: 'slack', label: 'Slack' },
   { value: 'hubspot', label: 'HubSpot (CRM & Tickets)' },
-  { value: 'stripe', label: 'Stripe' },
   { value: 'zoho_books', label: 'Zoho Books' },
 ];
 
@@ -71,6 +70,23 @@ function statusVariant(status: ConnectionStatus): 'success' | 'danger' | 'warnin
   }
 }
 
+const PROVIDER_LABELS: Record<string, string> = {
+  gmail: 'Gmail',
+  slack: 'Slack',
+  hubspot: 'HubSpot',
+  google_drive: 'Google Drive',
+  google_calendar: 'Google Calendar',
+  google_sheets: 'Google Sheets',
+  zoho_books: 'Zoho Books',
+};
+
+function formatProviderName(provider: string): string {
+  return (
+    PROVIDER_LABELS[provider.toLowerCase()] ??
+    provider.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+  );
+}
+
 export function ConnectionsPage() {
   const { active } = useActiveTenant();
   const { toast } = useToast();
@@ -78,6 +94,7 @@ export function ConnectionsPage() {
   const isCompanyAdmin = role === 'owner' || role === 'admin';
 
   const [deptFilter, setDeptFilter] = useState<string>('all');
+  const [pollingId, setPollingId] = useState<string | null>(null);
   const departmentsQuery = useDepartments();
   const connectionsQuery = useConnections();
 
@@ -182,6 +199,7 @@ export function ConnectionsPage() {
   }
 
   async function handlePoll(conn: Connection) {
+    setPollingId(conn.id);
     try {
       const res = await poll.mutateAsync(conn.id);
       toast({
@@ -198,6 +216,8 @@ export function ConnectionsPage() {
         title: 'Poll failed',
         description: getErrorMessage(err),
       });
+    } finally {
+      setPollingId(null);
     }
   }
 
@@ -388,8 +408,8 @@ export function ConnectionsPage() {
                               <Mail className="h-4 w-4" />
                             </div>
                             <div className="min-w-0">
-                              <p className="truncate text-sm font-semibold text-[var(--text)] capitalize">
-                                {conn.provider}
+                              <p className="truncate text-sm font-semibold text-[var(--text)]">
+                                {formatProviderName(conn.provider)}
                               </p>
                               <p className="truncate text-xs text-[var(--text-muted)]">
                                 {conn.external_account_id}
@@ -424,7 +444,7 @@ export function ConnectionsPage() {
                                 type="button"
                                 variant="secondary"
                                 size="sm"
-                                loading={poll.isPending}
+                                loading={pollingId === conn.id}
                                 onClick={() => void handlePoll(conn)}
                               >
                                 <RefreshCw className="h-3.5 w-3.5" />

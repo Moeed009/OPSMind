@@ -2,17 +2,127 @@ services:
   redis:
     image: redis:7-alpine
     container_name: opsmind-redis
-    command: ["redis-server", "--appendonly", "yes"]
+    # Set REDIS_PASSWORD (root .env) to require AUTH; required for any non-local deployment.
+    # Unset keeps the passwordless local-dev behaviour.
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - 'if [ -n "$$REDIS_PASSWORD" ]; then exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"; else exec redis-server --appendonly yes; fi'
     ports:
-      - "6379:6379"
+      # Loopback only: an unauthenticated Redis broker reachable from the network lets anyone
+      # enqueue Celery tasks (e.g. run any tenant's workflow). Remove this mapping in production.
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     mem_limit: 128m
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then export REDISCLI_AUTH=\"$$REDIS_PASSWORD\"; fi; redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
 
+  # Optional local PostgreSQL + pgvector (for offline dev; default uses external Supabase Postgres)
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: opsmind-postgres
+    profiles: ["local-db"]
+    environment:
+      POSTGRES_USER: opsmind
+      POSTGRES_PASSWORD: opsmind_dev_password
+      POSTGRES_DB: opsmind
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U opsmind -d opsmind"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # F4-09: apply database migrations once before the API/worker/beat start.
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: opsmind-migrate
+    command: ["alembic", "upgrade", "head"]
+    env_file:
+      - ./backend/.env
+    restart: "no"
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: opsmind-backend
+    env_file:
+      - ./backend/.env
+    environment:
+      REDIS_URL: redis://:${REDIS_PASSWORD:-}@redis:6379/0
+      # Trust X-Forwarded-For from nginx (the only network client; nginx overwrites the header
+      # with the real client IP). Needed for per-IP auth rate limits.
+      FORWARDED_ALLOW_IPS: "*"
+    ports:
+      # Loopback only (for the Vite dev proxy). Public traffic must go through nginx on :80.
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: opsmind-worker
+    command: ["celery", "-A", "app.core.celery_app:celery_app", "worker", "--loglevel=info"]
+    env_file:
+      - ./backend/.env
+    environment:
+      REDIS_URL: redis://:${REDIS_PASSWORD:-}@redis:6379/0
+    depends_on:
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: opsmind-beat
+    command: ["celery", "-A", "app.core.celery_app:celery_app", "beat", "--loglevel=info"]
+    env_file:
+      - ./backend/.env
+    environment:
+      REDIS_URL: redis://:${REDIS_PASSWORD:-}@redis:6379/0
+    depends_on:
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: opsmind-frontend
+    ports:
+      - "80:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
 volumes:
   redis_data:
+  postgres_data:

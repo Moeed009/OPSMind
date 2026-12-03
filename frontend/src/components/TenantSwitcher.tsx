@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { Building2, Check, ChevronDown } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useActiveTenant } from '../lib/hooks';
@@ -6,6 +7,7 @@ import { Badge } from './ui';
 
 export default function TenantSwitcher() {
   const { tenants, active } = useActiveTenant();
+  const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
@@ -90,7 +92,14 @@ export default function TenantSwitcher() {
                   role="option"
                   aria-selected={isSelected}
                   onClick={() => {
-                    setTenantId(t.id);
+                    if (t.id !== active.id) {
+                      const isTenantQuery = (q: { queryKey: readonly unknown[] }) =>
+                        q.queryKey[0] !== 'me';
+                      setTenantId(t.id);
+                      void queryClient.cancelQueries({ predicate: isTenantQuery });
+                      queryClient.removeQueries({ type: 'inactive', predicate: isTenantQuery });
+                      void queryClient.resetQueries({ predicate: isTenantQuery });
+                    }
                     setOpen(false);
                   }}
                   className={`flex w-full items-center justify-between rounded-[var(--radius-md)] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${

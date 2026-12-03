@@ -3,7 +3,6 @@ import {
   BookOpen,
   Building2,
   ChevronDown,
-  Inbox,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -18,13 +17,13 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState, type ComponentType } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
 import { useActiveTenant, useMe } from '../lib/hooks';
-import { fetchReviews } from '../lib/reviewsApi';
 import { setTenantId } from '../lib/tenant';
 import { useTheme } from '../lib/themeContext';
+import NotificationBell from './NotificationBell';
 import TenantSwitcher from './TenantSwitcher';
 import { Badge, RoleBadge, Tooltip } from './ui';
 
@@ -145,20 +144,11 @@ export default function AppShell() {
     });
   };
 
-  const { data: openReviews } = useQuery({
-    queryKey: ['reviews', 'open', active?.id],
-    queryFn: () => fetchReviews('open'),
-    enabled: Boolean(active?.id),
-    refetchInterval: 15000,
-  });
-
-  const pendingCount = openReviews?.length ?? 0;
   const isAdminOrOwner = active?.role === 'owner' || active?.role === 'admin';
 
   const navItems: NavItem[] = [
     { label: 'Overview', to: '/', icon: LayoutDashboard },
     { label: 'Departments', to: '/departments', icon: Building2 },
-    { label: 'Review Inbox', to: '/reviews', icon: Inbox, badge: pendingCount },
     { label: 'Knowledge Base', to: '/knowledge', icon: BookOpen },
     { label: 'Connectors', to: '/connectors', icon: Plug },
     { label: 'Members', to: '/members', icon: Users },
@@ -169,6 +159,9 @@ export default function AppShell() {
 
   const logout = useMutation({
     mutationFn: () => api('/auth/logout', { method: 'POST' }),
+    onMutate: () => {
+      void queryClient.cancelQueries();
+    },
     onSettled: () => {
       setTenantId(null);
       queryClient.clear();
@@ -189,9 +182,7 @@ export default function AppShell() {
     to === '/' ? location.pathname === '/' : location.pathname.startsWith(to);
 
   // Full-bleed studio layout for workflow canvas pages
-  const isCanvasRoute =
-    /^\/departments\/[^/]+\/workflows\/[^/]+/.test(location.pathname) ||
-    /^\/workflows\/[^/]+/.test(location.pathname);
+  const isCanvasRoute = /^\/departments\/[^/]+\/workflows\/[^/]+/.test(location.pathname);
 
   return (
     <div className="flex min-h-screen w-full overflow-x-clip bg-[var(--bg)] text-[var(--text)]">
@@ -305,6 +296,8 @@ export default function AppShell() {
                   <RoleBadge role={active.role} />
                 </div>
               )}
+
+              <NotificationBell />
 
               <Tooltip content={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
                 <button

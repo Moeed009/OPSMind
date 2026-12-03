@@ -1,7 +1,15 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Building2, CheckCircle2, LogOut, MailWarning, Sparkles, UserCheck } from 'lucide-react';
+import {
+  Building2,
+  CheckCircle2,
+  LogOut,
+  MailWarning,
+  Sparkles,
+  UserCheck,
+  UserPlus,
+} from 'lucide-react';
 import {
   Alert,
   AuthLayout,
@@ -15,8 +23,9 @@ import {
 import { api, getErrorMessage } from '../lib/api';
 import { useMe } from '../lib/hooks';
 import { useInvitationInfo } from '../lib/membersApi';
+import { encryptAuthPayload } from '../lib/payloadCrypto';
 import { setTenantId } from '../lib/tenant';
-import type { SignupResult, Tenant } from '../lib/types';
+import { MIN_PASSWORD_LENGTH, type SignupResult, type Tenant } from '../lib/types';
 
 export default function AcceptInvitePage() {
   const [params] = useSearchParams();
@@ -26,49 +35,72 @@ export default function AcceptInvitePage() {
   const { data: me, isLoading: loadingMe } = useMe();
   const { data: inviteInfo, isLoading: loadingInfo, error: infoError } = useInvitationInfo(token);
 
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [password, setPassword] = useState('');
   const [passwordError, setPasswordError] = useState<string | undefined>(undefined);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [confirmationEmail, setConfirmationEmail] = useState<string | null>(null);
   const [acceptedTenant, setAcceptedTenant] = useState<Tenant | null>(null);
+
+  const currentEmail = me?.email?.trim().toLowerCase();
+  const isLoggedOut = !currentEmail;
+  const inviteReturnPath = token ? `/accept-invite?token=${encodeURIComponent(token)}` : '/accept-invite';
+  const loginReturnUrl = token
+    ? `/login?from=${encodeURIComponent(`/accept-invite?token=${token}`)}`
+    : '/login';
+
+  const applyTenantSwitch = async (tenant: Tenant) => {
+    const isTenantQuery = (q: { queryKey: readonly unknown[] }) => q.queryKey[0] !== 'me';
+    setAcceptedTenant(tenant);
+    setTenantId(tenant.id);
+    void queryClient.cancelQueries({ predicate: isTenantQuery });
+    queryClient.removeQueries({ type: 'inactive', predicate: isTenantQuery });
+    void queryClient.resetQueries({ predicate: isTenantQuery });
+    await queryClient.invalidateQueries({ queryKey: ['me'] });
+  };
 
   const accept = useMutation({
     mutationFn: () => api<Tenant>('/invitations/accept', { method: 'POST', body: { token } }),
-    onSuccess: async (tenant) => {
-      setAcceptedTenant(tenant);
-      setTenantId(tenant.id);
-      await queryClient.invalidateQueries({ queryKey: ['me'] });
-    },
+    onSuccess: applyTenantSwitch,
   });
 
   const logout = useMutation({
     mutationFn: () => api('/auth/logout', { method: 'POST' }),
-    onSuccess: async () => {
+    onSettled: () => {
       setTenantId(null);
-      await queryClient.invalidateQueries({ queryKey: ['me'] });
-      navigate(`/login?from=${encodeURIComponent(`/accept-invite?token=${token}`)}`, {
+      queryClient.clear();
+      navigate(loginReturnUrl, {
         replace: true,
+        state: { from: inviteReturnPath },
       });
     },
   });
 
-  const directLoginAndAccept = useMutation({
-    mutationFn: async () => {
-      if (!inviteInfo?.email) return undefined;
+  const directAuthAndAccept = useMutation({
+    mutationFn: async (): Promise<Tenant | null> => {
+      if (!inviteInfo?.email) return null;
       setAuthError(null);
-      try {
+      setConfirmationEmail(null);
+      const normalizedEmail = inviteInfo.email.trim().toLowerCase();
+      const encrypted = await encryptAuthPayload({
+        email: normalizedEmail,
+        password,
+      });
+
+      if (authMode === 'signup') {
+        const signupRes = await api<SignupResult>('/auth/signup', {
+          method: 'POST',
+          body: { encrypted },
+        });
+        if (signupRes.confirmation_required) {
+          setConfirmationEmail(signupRes.user.email);
+          return null;
+        }
+      } else {
         await api('/auth/login', {
           method: 'POST',
-          body: { email: inviteInfo.email.toLowerCase(), password },
+          body: { encrypted },
         });
-      } catch (err: unknown) {
-        try {
-          await api<SignupResult>('/auth/signup', {
-            method: 'POST',
-            body: { email: inviteInfo.email.toLowerCase(), password },
-          });
-        } catch {
-          throw err;
-        }
       }
 
       return api<Tenant>('/invitations/accept', {
@@ -77,10 +109,9 @@ export default function AcceptInvitePage() {
       });
     },
     onSuccess: async (tenant) => {
+      setPassword('');
       if (tenant) {
-        setAcceptedTenant(tenant);
-        setTenantId(tenant.id);
-        await queryClient.invalidateQueries({ queryKey: ['me'] });
+        await applyTenantSwitch(tenant);
       }
     },
     onError: (err: unknown) => {
@@ -88,7 +119,11 @@ export default function AcceptInvitePage() {
     },
   });
 
-  const backLink = (
+  const backLink = isLoggedOut ? (
+    <Link to={loginReturnUrl} className="font-medium text-[var(--primary)] hover:underline">
+      Back to login
+    </Link>
+  ) : (
     <Link to="/" className="font-medium text-[var(--primary)] hover:underline">
       Go to dashboard
     </Link>
@@ -103,7 +138,7 @@ export default function AcceptInvitePage() {
           description="This invitation link is incomplete. Please open the full link from your invitation email."
           action={
             <Button variant="secondary" size="sm" onClick={() => navigate('/login')}>
-              Go to log in
+              Back to login
             </Button>
           }
         />
@@ -113,7 +148,11 @@ export default function AcceptInvitePage() {
 
   if (loadingInfo || loadingMe) {
     return (
-      <AuthLayout title="Verifying invitation" subtitle="Checking invitation details..." footer={backLink}>
+      <AuthLayout
+        title="Verifying invitation"
+        subtitle="Checking invitation details..."
+        footer={backLink}
+      >
         <div className="space-y-3" aria-label="Loading invitation">
           <Skeleton className="h-20 w-full" />
           <Skeleton className="h-9 w-full" />
@@ -152,11 +191,20 @@ export default function AcceptInvitePage() {
     );
   }
 
-  const currentEmail = me?.email?.trim().toLowerCase();
+  if (confirmationEmail) {
+    return (
+      <AuthLayout title="Confirm your email" footer={backLink}>
+        <Alert kind="success">
+          We sent a confirmation link to <strong>{confirmationEmail}</strong>. Confirm your email,
+          then return to this invitation link to join <strong>{inviteInfo.tenant_name}</strong>.
+        </Alert>
+      </AuthLayout>
+    );
+  }
+
   const invitedEmail = inviteInfo.email.trim().toLowerCase();
   const isMatch = Boolean(currentEmail && currentEmail === invitedEmail);
   const isMismatch = Boolean(currentEmail && currentEmail !== invitedEmail);
-  const isLoggedOut = !currentEmail;
 
   return (
     <AuthLayout
@@ -225,53 +273,119 @@ export default function AcceptInvitePage() {
 
         {isLoggedOut && (
           <div className="space-y-4">
+            <div
+              role="tablist"
+              aria-label="Authentication mode"
+              className="grid grid-cols-2 gap-1 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-muted)] p-1 text-xs"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === 'login'}
+                onClick={() => {
+                  setAuthMode('login');
+                  setPasswordError(undefined);
+                  setAuthError(null);
+                }}
+                className={`rounded-[var(--radius-sm)] py-1.5 font-medium transition-colors cursor-pointer ${
+                  authMode === 'login'
+                    ? 'bg-[var(--surface)] text-[var(--text)] shadow-[var(--shadow-xs)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                }`}
+              >
+                Sign in
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === 'signup'}
+                onClick={() => {
+                  setAuthMode('signup');
+                  setPasswordError(undefined);
+                  setAuthError(null);
+                }}
+                className={`rounded-[var(--radius-sm)] py-1.5 font-medium transition-colors cursor-pointer ${
+                  authMode === 'signup'
+                    ? 'bg-[var(--surface)] text-[var(--text)] shadow-[var(--shadow-xs)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                }`}
+              >
+                Create account
+              </button>
+            </div>
+
             {authError && <Alert kind="error">{authError}</Alert>}
 
             <form
               noValidate
               onSubmit={(e) => {
                 e.preventDefault();
+                setAuthError(null);
                 if (!password) {
                   setPasswordError('Password is required.');
                   return;
                 }
+                if (authMode === 'signup' && password.length < MIN_PASSWORD_LENGTH) {
+                  setPasswordError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
+                  return;
+                }
                 setPasswordError(undefined);
-                directLoginAndAccept.mutate();
+                directAuthAndAccept.mutate();
               }}
               className="space-y-3"
             >
               <p className="text-xs text-[var(--text-muted)]">
-                Enter your password for <strong className="text-[var(--text)]">{inviteInfo.email}</strong>{' '}
-                to accept this invitation:
+                {authMode === 'signup' ? 'Choose a password' : 'Enter your password'} for{' '}
+                <strong className="text-[var(--text)]">{inviteInfo.email}</strong> to accept this
+                invitation:
               </p>
 
               <Input
                 label="Account Password"
                 type="password"
                 showPasswordToggle
+                autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
                 required
-                placeholder="Enter your password"
+                hint={
+                  authMode === 'signup'
+                    ? `At least ${MIN_PASSWORD_LENGTH} characters.`
+                    : undefined
+                }
+                placeholder={
+                  authMode === 'signup' ? 'Create a strong password' : 'Enter your password'
+                }
                 value={password}
                 error={passwordError}
                 onChange={(e) => {
                   setPassword(e.target.value);
                   if (passwordError) setPasswordError(undefined);
+                  if (authError) setAuthError(null);
                 }}
               />
 
               <Button
                 type="submit"
                 className="w-full"
-                loading={directLoginAndAccept.isPending}
+                loading={directAuthAndAccept.isPending}
               >
-                <UserCheck className="h-4 w-4" />
-                Sign in &amp; accept invitation
+                {authMode === 'signup' ? (
+                  <>
+                    <UserPlus className="h-4 w-4" />
+                    Create account &amp; accept invitation
+                  </>
+                ) : (
+                  <>
+                    <UserCheck className="h-4 w-4" />
+                    Sign in &amp; accept invitation
+                  </>
+                )}
               </Button>
             </form>
 
             <div className="pt-1 text-center">
               <Link
-                to={`/login?from=${encodeURIComponent(`/accept-invite?token=${token}`)}`}
+                to={loginReturnUrl}
+                state={{ from: inviteReturnPath }}
                 className="text-xs font-medium text-[var(--primary)] hover:underline"
               >
                 Already have a different account? Go to Login

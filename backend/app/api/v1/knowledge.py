@@ -1,4 +1,3 @@
-"""Knowledge Hub API: Manage tenant- and department-scoped documents, file uploads, chunks, and connector sync."""
 from __future__ import annotations
 
 import hashlib
@@ -142,9 +141,15 @@ def _persist_knowledge_document(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "department_id is required when scope is department_private.",
         )
-    if department_id is not None:
-        from app.services import department as department_service
+    from app.services import department as department_service
 
+    if scope == "company_shared" and not department_service.is_company_admin(tc.role):
+        # F2-09: company-shared documents feed every department's RAG; only owners/admins publish them.
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Only company owners and admins can publish company-shared documents.",
+        )
+    if department_id is not None:
         department_service.check_department_access(
             tc.db,
             tenant_id=tc.tenant_id,
@@ -171,8 +176,7 @@ def _persist_knowledge_document(
         )
     except StorageUploadError as exc:
         if upload_filename is not None:
-            # For explicit file uploads, surface storage errors if credentials are configured,
-            # or fall back gracefully only when Supabase Storage is not configured in local dev/test
+            
             msg = str(exc)
             if "not configured" not in msg.lower():
                 raise HTTPException(
@@ -181,64 +185,74 @@ def _persist_knowledge_document(
                 ) from exc
             logger.info("Supabase Storage not configured; indexing uploaded file chunks without remote binary.")
 
-    doc = Document(
-        id=doc_id,
-        tenant_id=tc.tenant_id,
-        department_id=department_id,
-        scope=scope,
-        source=DocumentSource.UPLOAD,
-        title=clean_title,
-        source_url=source_url.strip() if source_url else None,
-        mime_type=mime_type,
-        size_bytes=len(raw_bytes),
-        storage_path=storage_path,
-        content_hash=content_hash,
-        status=DocumentStatus.READY,
-        indexed_at=now,
-        uploaded_by=tc.user.id,
-    )
-    tc.db.add(doc)
-    tc.db.flush()
+    # F3-09: the binary is already in Storage; if indexing/DB work fails, remove it so it
+    # doesn't become an orphaned blob.
+    try:
+        doc = Document(
+            id=doc_id,
+            tenant_id=tc.tenant_id,
+            department_id=department_id,
+            scope=scope,
+            source=DocumentSource.UPLOAD,
+            title=clean_title,
+            source_url=source_url.strip() if source_url else None,
+            mime_type=mime_type,
+            size_bytes=len(raw_bytes),
+            storage_path=storage_path,
+            content_hash=content_hash,
+            status=DocumentStatus.READY,
+            indexed_at=now,
+            uploaded_by=tc.user.id,
+        )
+        tc.db.add(doc)
+        tc.db.flush()
 
-    chunks = chunk_text(clean_content)
-    vectors, emb_model = embed_document_chunks(chunks, title=clean_title)
-    for idx, chunk_str in enumerate(chunks):
-        vec = vectors[idx] if idx < len(vectors) else None
+        chunks = chunk_text(clean_content)
+        vectors, emb_model = embed_document_chunks(chunks, title=clean_title)
+        for idx, chunk_str in enumerate(chunks):
+            vec = vectors[idx] if idx < len(vectors) else None
+            tc.db.add(
+                DocChunk(
+                    tenant_id=tc.tenant_id,
+                    document_id=doc.id,
+                    chunk_index=idx,
+                    content=chunk_str,
+                    token_count=max(1, len(chunk_str.split())),
+                    metadata_={
+                        "title": clean_title,
+                        "scope": scope,
+                        "storage_path": storage_path,
+                        "filename": upload_filename,
+                    },
+                    embedding=vec,
+                    embedding_model=emb_model if vec is not None else None,
+                )
+            )
+
         tc.db.add(
-            DocChunk(
+            AuditLog(
                 tenant_id=tc.tenant_id,
-                document_id=doc.id,
-                chunk_index=idx,
-                content=chunk_str,
-                token_count=max(1, len(chunk_str.split())),
-                metadata_={
+                actor_user_id=tc.user.id,
+                action="document.created",
+                entity_type="document",
+                entity_id=str(doc.id),
+                details={
                     "title": clean_title,
+                    "chunks": len(chunks),
                     "scope": scope,
+                    "mime_type": mime_type,
                     "storage_path": storage_path,
-                    "filename": upload_filename,
                 },
-                embedding=vec,
-                embedding_model=emb_model if vec is not None else None,
             )
         )
-
-    tc.db.add(
-        AuditLog(
-            tenant_id=tc.tenant_id,
-            actor_user_id=tc.user.id,
-            action="document.created",
-            entity_type="document",
-            entity_id=str(doc.id),
-            details={
-                "title": clean_title,
-                "chunks": len(chunks),
-                "scope": scope,
-                "mime_type": mime_type,
-                "storage_path": storage_path,
-            },
-        )
-    )
-    tc.db.flush()
+        tc.db.flush()
+    except Exception:
+        if storage_path:
+            try:
+                delete_knowledge_doc_from_supabase_storage(storage_path=storage_path)
+            except Exception:  # noqa: BLE001
+                logger.warning("Could not remove orphaned storage object %s", storage_path)
+        raise
 
     return KnowledgeDocumentOut(
         id=doc.id,
@@ -282,7 +296,7 @@ def list_knowledge_documents(
     elif not department_service.is_company_admin(tc.role):
         assigned_ids = department_service.get_assigned_department_ids(
             tc.db, tc.tenant_id, tc.user.id
-        )
+        ) 
         if assigned_ids:
             stmt = stmt.where(
                 or_(
@@ -352,7 +366,7 @@ def create_knowledge_document(
 
 
 @router.post("/upload", response_model=KnowledgeDocumentOut, status_code=status.HTTP_201_CREATED)
-async def upload_knowledge_document_file(
+def upload_knowledge_document_file(
     tc: Annotated[TenantContext, Depends(require_permission(Permission.KNOWLEDGE_WRITE))],
     file: Annotated[UploadFile, File(...)],
     title: Annotated[str | None, Form()] = None,
@@ -363,7 +377,9 @@ async def upload_knowledge_document_file(
     """Upload a `.pdf`, `.docx`, `.txt`, or `.md` file to the Supabase Storage `knowledge-docs` bucket,
     extract its text, and index chunked + 384-d embedded `doc_chunks` rows."""
     filename = (file.filename or "document.txt").strip()
-    raw_bytes = await file.read()
+    # F3-02: plain `def` runs in the threadpool, so parsing/embedding never blocks the event loop.
+    # F3-11: read at most limit+1 bytes instead of the whole (possibly huge) upload into memory.
+    raw_bytes = file.file.read(MAX_UPLOAD_SIZE_BYTES + 1)
     extracted_text, canonical_mime = extract_text_from_document_bytes(filename, raw_bytes)
 
     default_title = Path(filename).stem.replace("_", " ").replace("-", " ").strip() or "Uploaded Document"

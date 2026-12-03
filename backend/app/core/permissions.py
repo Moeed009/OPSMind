@@ -44,7 +44,7 @@ PERMISSION_ROLES: dict[Permission, frozenset[Role]] = {
     Permission.POLICIES_MANAGE: _ADMINS,
     Permission.WORKFLOWS_READ: _EVERYONE,
     Permission.WORKFLOWS_WRITE: _BUILDERS,
-    Permission.WORKFLOWS_PUBLISH: _BUILDERS,
+    Permission.WORKFLOWS_PUBLISH: _ADMINS,
     Permission.KNOWLEDGE_READ: _EVERYONE,
     Permission.KNOWLEDGE_WRITE: _BUILDERS,
     Permission.RUNS_READ: _EVERYONE,

@@ -14,6 +14,7 @@ from .errors import (
     ConnectionRevoked,
     ConnectorError,
     CursorExpired,
+    ManagedByComposio,
     PollInProgress,
     RateLimited,
     ReauthRequired,
@@ -21,6 +22,12 @@ from .errors import (
 )
 
 REFRESH_SKEW_SECONDS = 60
+COMPOSIO_TOKEN_PREFIX = "composio_"
+
+
+def is_composio_managed_token(access_token: str | None) -> bool:
+    """Composio connections store `composio_managed:<account>` instead of a provider token."""
+    return bool(access_token) and str(access_token).startswith(COMPOSIO_TOKEN_PREFIX)
 
 @dataclass
 class ConnectionState:
@@ -90,6 +97,9 @@ async def poll_connection(
         tokens = TokenSet.from_dict(
             crypto.decrypt_json(state.credentials_ciphertext, state.credentials_key_id, **aad)
         )
+        if is_composio_managed_token(tokens.access_token):
+            # Checked before the try-block below so no status is written for these rows.
+            raise ManagedByComposio("connection is managed by Composio; use the Composio poll path")
 
         async def persist(t: TokenSet) -> None:
             ct, kid = crypto.encrypt(t.to_dict(), **aad)

@@ -17,6 +17,7 @@ export interface DeptTemplateGalleryProps {
 export function DeptTemplateGallery({ departmentId, canUse, onUsed }: DeptTemplateGalleryProps) {
   const { toast } = useToast();
   const [includeAll, setIncludeAll] = useState(false);
+  const [usingKey, setUsingKey] = useState<string | null>(null);
   const templatesQuery = useDeptWorkflowTemplates(departmentId, includeAll);
   const useTemplate = useUseDeptWorkflowTemplate(departmentId);
 
@@ -51,6 +52,7 @@ export function DeptTemplateGallery({ departmentId, canUse, onUsed }: DeptTempla
   }
 
   async function handleUse(key: string) {
+    setUsingKey(key);
     try {
       const wf = await useTemplate.mutateAsync(key);
       toast({
@@ -65,6 +67,8 @@ export function DeptTemplateGallery({ departmentId, canUse, onUsed }: DeptTempla
         title: 'Could not use template',
         description: getErrorMessage(err),
       });
+    } finally {
+      setUsingKey(null);
     }
   }
 
@@ -72,7 +76,7 @@ export function DeptTemplateGallery({ departmentId, canUse, onUsed }: DeptTempla
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-[var(--text-muted)]">
-          Showing {templates.length} template(s){includeAll ? ' across all 6 departments' : ' for this department'}.
+          Showing {templates.length} template(s){includeAll ? ' across all departments' : ' for this department'}.
         </p>
         <Button
           type="button"
@@ -80,7 +84,7 @@ export function DeptTemplateGallery({ departmentId, canUse, onUsed }: DeptTempla
           variant="secondary"
           onClick={() => setIncludeAll((v) => !v)}
         >
-          {includeAll ? 'This department only' : 'Show all departments (12)'}
+          {includeAll ? 'This department only' : 'Show all templates'}
         </Button>
       </div>
       <div className="grid gap-4 md:grid-cols-2">
@@ -117,11 +121,11 @@ export function DeptTemplateGallery({ departmentId, canUse, onUsed }: DeptTempla
             </CardContent>
           </div>
           {canUse && (
-            <div className="flex justify-end border-t border-[var(--border)] pt-3">
+            <div className="flex justify-end border-t border-[var(--border)] px-5 pb-4 pt-3">
               <Button
                 type="button"
                 size="sm"
-                loading={useTemplate.isPending}
+                loading={usingKey === tpl.key}
                 onClick={() => void handleUse(tpl.key)}
               >
                 Use template

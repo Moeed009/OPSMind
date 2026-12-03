@@ -51,12 +51,14 @@ class SlackConnector(OAuth2Connector):
         if resp.status == 429:
             ra = resp.headers.get("Retry-After")
             raise RateLimited(float(ra) if ra and ra.replace(".", "", 1).isdigit() else 5.0)
+        if resp.status in (401, 403):
+            raise ReauthRequired(f"slack auth rejected: {resp.status}")
         if resp.status >= 500:
             raise ConnectorError(f"slack server error: {resp.status}")
         body = resp.body if isinstance(resp.body, dict) else {}
         if not body.get("ok", True):
             err = body.get("error", "unknown_error")
-            if err in ("invalid_auth", "token_revoked", "account_inactive", "token_expired"):
+            if err in ("invalid_auth", "token_revoked", "account_inactive", "token_expired", "not_authed"):
                 raise ReauthRequired(f"slack auth failed: {err}")
             if err in ("ratelimited",):
                 raise RateLimited(5.0)

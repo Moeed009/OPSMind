@@ -1,7 +1,9 @@
 from fastapi import APIRouter
 
 from app.api.v1 import (
+    audit_logs,
     auth,
+    billing,
     connectors,
     current_tenant,
     department_ai,
@@ -12,6 +14,7 @@ from app.api.v1 import (
     knowledge,
     me,
     members,
+    notifications,
     reviews,
     runs,
     tenants,
@@ -33,3 +36,7 @@ router.include_router(email_settings.router)
 router.include_router(runs.router)
 router.include_router(reviews.router)
 router.include_router(knowledge.router)
+router.include_router(billing.router)
+router.include_router(billing.webhook_alias_router)
+router.include_router(notifications.router)
+router.include_router(audit_logs.router)

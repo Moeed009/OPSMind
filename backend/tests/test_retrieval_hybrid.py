@@ -434,7 +434,7 @@ def test_vector_similarity_threshold_and_unknown_question_zero_matches(app_role_
     finished = execute_department_run(app_role_db, run.id, ai_service=svc)
     assert finished.output["retrieve_1"]["match_count"] == 0
     assert "I don't know" in finished.output["agent_1"]["text"]
-    assert finished.status == RunStatus.WAITING_APPROVAL
+    assert finished.status == RunStatus.NEEDS_REVIEW
     approvals = app_role_db.scalars(
         select(WorkflowApproval).where(WorkflowApproval.run_id == run.id)
     ).all()
@@ -672,7 +672,6 @@ def test_knowledge_file_upload_saves_to_supabase_knowledge_docs_bucket_and_index
 ) -> None:
     """Verify `POST /knowledge/upload` extracts text (.docx / .txt), uploads the raw file to
     Supabase Storage bucket `knowledge-docs`, saves `storage_path`, indexes chunks, and deletes from Storage."""
-    import asyncio
     import io
 
     from docx import Document as DocxDocument
@@ -707,15 +706,14 @@ def test_knowledge_file_upload_saves_to_supabase_knowledge_docs_bucket_and_index
         docx_bytes = buf.getvalue()
 
         upload_file = UploadFile(filename="enterprise_sla_policy.docx", file=io.BytesIO(docx_bytes))
-        created = asyncio.run(
-            upload_knowledge_document_file(
-                tc=tc,
-                file=upload_file,
-                title=None,
-                scope="department_private",
-                department_id=str(support.id),
-                source_url="https://internal.acme.com/sla",
-            )
+        # Plain (sync) handler since F3-02: FastAPI runs it in the threadpool.
+        created = upload_knowledge_document_file(
+            tc=tc,
+            file=upload_file,
+            title=None,
+            scope="department_private",
+            department_id=str(support.id),
+            source_url="https://internal.acme.com/sla",
         )
         assert created.title == "enterprise sla policy"
         assert created.storage_path is not None

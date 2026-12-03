@@ -26,6 +26,19 @@ def _validate_iana_timezone(tz: str) -> str:
     return cleaned
 
 
+class DepartmentSettings(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    require_human_review: bool = False
+    mandatory_human_approval: bool = False
+    financial_policy_strict: bool = False
+    auto_triage_enabled: bool = False
+
+    def get(self, key: str, default: Any = None) -> Any:
+        data = self.model_dump()
+        return data.get(key, default)
+
+
 class DepartmentTemplateOut(BaseModel):
     key: str
     name: str
@@ -43,9 +56,18 @@ class DepartmentCreate(BaseModel):
     description: str | None = None
     template_key: str | None = Field(default=None, max_length=50)
     department_type: DepartmentType | None = None
-    settings: dict[str, Any] = Field(default_factory=dict)
+    settings: DepartmentSettings | dict[str, Any] = Field(default_factory=dict)
     monthly_ai_cost_cap_usd: Decimal | None = Field(default=None, ge=Decimal("0"))
     timezone: str = Field(default="Asia/Karachi", max_length=64)
+
+    @field_validator("settings")
+    @classmethod
+    def _validate_settings(cls, v: DepartmentSettings | dict[str, Any]) -> dict[str, Any]:
+        if isinstance(v, DepartmentSettings):
+            return v.model_dump(exclude_unset=True)
+        if not isinstance(v, dict):
+            raise ValueError("settings must be a JSON object")
+        return DepartmentSettings.model_validate(v).model_dump(exclude_unset=True)
 
     @field_validator("timezone")
     @classmethod
@@ -69,10 +91,21 @@ class DepartmentUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = None
     department_type: DepartmentType | None = None
-    settings: dict[str, Any] | None = None
+    settings: DepartmentSettings | dict[str, Any] | None = None
     monthly_ai_cost_cap_usd: Decimal | None = Field(default=None, ge=Decimal("0"))
     clear_cost_cap: bool = False
     timezone: str | None = Field(default=None, max_length=64)
+
+    @field_validator("settings")
+    @classmethod
+    def _validate_settings(cls, v: DepartmentSettings | dict[str, Any] | None) -> dict[str, Any] | None:
+        if v is None:
+            return None
+        if isinstance(v, DepartmentSettings):
+            return v.model_dump(exclude_unset=True)
+        if not isinstance(v, dict):
+            raise ValueError("settings must be a JSON object")
+        return DepartmentSettings.model_validate(v).model_dump(exclude_unset=True)
 
     @field_validator("timezone")
     @classmethod

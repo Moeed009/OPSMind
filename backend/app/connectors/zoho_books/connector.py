@@ -8,6 +8,7 @@ from typing import Any
 
 from ..base import (
     ConnectionStatus,
+    Event,
     EventBatch,
     Health,
     OAuth2Connector,
@@ -106,64 +107,99 @@ class ZohoBooksConnector(OAuth2Connector):
             },
         )
         self._raise_for(resp)
-        return self._token_set(resp.body)
+        body = resp.body if isinstance(resp.body, dict) else {}
+        if body.get("error"):
+            raise ConnectorError(f"Zoho Books token exchange failed: {body.get('error')}")
+        if "access_token" not in body:
+            raise ConnectorError("Zoho Books token exchange returned no access_token")
+        return self._token_set(body)
 
-    async def refresh(self, refresh_token: str) -> TokenSet:
+    async def refresh(self, tokens: TokenSet) -> TokenSet:
+        refresh_tok = tokens if isinstance(tokens, str) else tokens.refresh_token
+        if not refresh_tok:
+            raise ReauthRequired("no refresh token stored")
         resp = await self.http.request(
             "POST",
             self.token_endpoint,
             form={
-                "refresh_token": refresh_token,
+                "refresh_token": refresh_tok,
                 "client_id": self.client_id,
                 "client_secret": self._secret,
                 "grant_type": "refresh_token",
             },
         )
+        body = resp.body if isinstance(resp.body, dict) else {}
+        if resp.status == 400 or body.get("error") in ("invalid_grant", "invalid_code", "access_denied"):
+            raise ReauthRequired("Zoho Books refresh token revoked or expired")
         self._raise_for(resp)
-        return self._token_set(resp.body, old_refresh=refresh_token)
+        if "access_token" not in body:
+            raise ConnectorError("Zoho Books refresh did not return an access_token")
+        old_scope = None if isinstance(tokens, str) else tokens.scope
+        refreshed = self._token_set(body, old_refresh=refresh_tok)
+        if not refreshed.scope and old_scope:
+            refreshed.scope = old_scope
+        return refreshed
 
-    async def revoke(self, token: str) -> None:
-        await self.http.request("POST", self.revoke_endpoint, form={"token": token})
+    async def revoke(self, tokens: TokenSet) -> None:
+        tok = tokens if isinstance(tokens, str) else (tokens.refresh_token or tokens.access_token)
+        if not tok or not self.revoke_endpoint:
+            return
+        try:
+            await self.http.request("POST", self.revoke_endpoint, form={"token": tok})
+        except Exception:
+            pass
 
     async def health(self, tokens: TokenSet) -> Health:
         try:
-            resp = await self._request("GET", "organizations", tokens)
-            orgs = (resp.body or {}).get("organizations") or []
-            org_name = orgs[0].get("name") if orgs else None
-            return Health(status=ConnectionStatus.HEALTHY, account_label=org_name)
-        except TokenExpired as exc:
-            return Health(status=ConnectionStatus.EXPIRED, detail=str(exc))
-        except ReauthRequired as exc:
-            return Health(status=ConnectionStatus.REVOKED, detail=str(exc))
+            await self._request("GET", "organizations", tokens)
+            return Health(status=ConnectionStatus.CONNECTED)
+        except RateLimited as exc:
+            return Health(
+                status=ConnectionStatus.RATE_LIMITED,
+                last_error="rate limited",
+                retry_after=exc.retry_after,
+            )
+        except (TokenExpired, ReauthRequired) as exc:
+            return Health(status=ConnectionStatus.NEEDS_REAUTH, last_error=str(exc))
         except ConnectorError as exc:
-            return Health(status=ConnectionStatus.ERROR, detail=str(exc))
+            return Health(status=ConnectionStatus.ERROR, last_error=str(exc))
+        except Exception as exc:
+            return Health(status=ConnectionStatus.ERROR, last_error=str(exc))
+
+    async def fetch_events(self, tokens: TokenSet, since_cursor: str | None) -> EventBatch:
+        params: dict[str, Any] = {"per_page": 25}
+        if since_cursor:
+            params["last_modified_time"] = since_cursor
+        resp = await self._request("GET", "bills", tokens, params=params)
+        bills = (resp.body if isinstance(resp.body, dict) else {}).get("bills") or []
+        events: list[Event] = []
+        mod_times: list[str] = []
+        for b in bills:
+            if not isinstance(b, dict) or not b.get("bill_id"):
+                continue
+            mod_time = b.get("last_modified_time") or b.get("created_time")
+            if mod_time:
+                mod_times.append(str(mod_time))
+            events.append(
+                Event(
+                    external_id=str(b["bill_id"]),
+                    event_type="zoho_books.bill_updated",
+                    occurred_at=str(mod_time) if mod_time else None,
+                    payload=dict(b),
+                )
+            )
+        next_cur = max(mod_times) if mod_times else since_cursor
+        return EventBatch(events=events, next_cursor=next_cur)
 
     async def poll(self, tokens: TokenSet, cursor: str | None) -> EventBatch:
-        params: dict[str, Any] = {"per_page": 25}
-        if cursor:
-            params["last_modified_time"] = cursor
-        resp = await self._request("GET", "bills", tokens, params=params)
-        bills = (resp.body or {}).get("bills") or []
-        events = [
-            {
-                "event_type": "zoho_books.bill_updated",
-                "external_id": str(b.get("bill_id") or ""),
-                "payload": b,
-            }
-            for b in bills
-            if b.get("bill_id")
-        ]
-        return EventBatch(events=events, next_cursor=cursor)
+        return await self.fetch_events(tokens, cursor)
 
     async def fetch_account_id(self, tokens: TokenSet) -> str:
         resp = await self._request("GET", "organizations", tokens)
-        orgs = (resp.body or {}).get("organizations") or []
+        orgs = (resp.body if isinstance(resp.body, dict) else {}).get("organizations") or []
         if orgs and orgs[0].get("organization_id"):
             return str(orgs[0]["organization_id"])
         return "zoho_books_default"
-
-    async def fetch_events(self, tokens: TokenSet, cursor: str | None) -> EventBatch:
-        return await self.poll(tokens, cursor)
 
     async def list_vendors(
         self,

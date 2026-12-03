@@ -6,6 +6,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import TenantContext, TenantCtx
 from app.api.rbac import require_permission
@@ -17,6 +18,7 @@ from app.connectors.errors import (
     ConnectorError,
     Forbidden,
     InvalidOAuthState,
+    ManagedByComposio,
     NotFound,
     PollInProgress,
     UnknownProvider,
@@ -161,13 +163,6 @@ def _build_service() -> ConnectionService:
                 settings.hubspot_client_id or "placeholder_client_id",
                 settings.hubspot_client_secret or "placeholder_secret",
             )
-        elif provider == "stripe":
-            from app.connectors.stripe.connector import StripeConnector
-            return StripeConnector(
-                http,
-                settings.stripe_client_id or "placeholder_client_id",
-                settings.stripe_client_secret or "placeholder_secret",
-            )
         elif provider == "zoho_books":
             from app.connectors.zoho_books.connector import ZohoBooksConnector
             return ZohoBooksConnector(
@@ -228,7 +223,7 @@ def _require_dept_connection_permission(
             dept_uuid = uuid.UUID(str(department_id))
         except ValueError as exc:
             raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY, "department_id must be a valid UUID"
+                status.HTTP_422_UNPROCESSABLE_CONTENT, "department_id must be a valid UUID"
             ) from exc
         department_service.require_department_permission(
             tc.db,
@@ -287,7 +282,6 @@ def _http_error(exc: ConnectorError) -> HTTPException:
 PROVIDER_ENV_KEYS: dict[str, tuple[str, str]] = {
     "slack": ("SLACK_CLIENT_ID", "SLACK_CLIENT_SECRET"),
     "hubspot": ("HUBSPOT_CLIENT_ID", "HUBSPOT_CLIENT_SECRET"),
-    "stripe": ("STRIPE_CLIENT_ID", "STRIPE_CLIENT_SECRET"),
     "google_sheets": ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"),
     "zoho_books": ("ZOHO_CLIENT_ID", "ZOHO_CLIENT_SECRET"),
 }
@@ -352,7 +346,7 @@ async def start_oauth(
 
     if not department_id or not department_id.strip():
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
             "department_id is required for new connections",
         )
     actor = _require_dept_connection_permission(
@@ -410,7 +404,7 @@ async def direct_connect(
     """Connect service directly with API Key, Personal Access Token, or Bot Token."""
     if not payload.department_id or not payload.department_id.strip():
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
             "department_id is required for new connections",
         )
     actor = _require_dept_connection_permission(
@@ -429,7 +423,7 @@ async def direct_connect(
 
 
 @router.post("/composio/execute")
-async def execute_composio_tool(
+def execute_composio_tool(
     payload: ComposioExecuteRequest,
     tc: TenantCtx,
 ) -> dict[str, Any]:
@@ -545,12 +539,19 @@ async def finish_oauth(
             raise HTTPException(status.HTTP_400_BAD_REQUEST, err_msg) from exc
         try:
             scoped_uid = _composio_scope_user_id(verified_tenant_id, verified_dept_id)
-            tk_state = composio_service.get_toolkit_connection_state(scoped_uid, verified_provider)
-            acct_id = (
-                tk_state.get("connected_account_id")
-                or connectedAccountId
-                or f"composio:{verified_provider}:{(verified_dept_id or verified_tenant_id)[:8]}"
+            tk_state = await run_in_threadpool(
+                composio_service.get_toolkit_connection_state, scoped_uid, verified_provider
             )
+            # F3-17: only an account Composio itself reports as active for this scoped user may be
+            # recorded; the callback query string (connectedAccountId) is attacker-controllable.
+            acct_id = tk_state.get("connected_account_id")
+            if not tk_state.get("is_active") or not acct_id:
+                raise InvalidOAuthState("Composio did not confirm an active connected account.")
+            display_acct_id = str(acct_id)
+            if verified_provider == "gmail":
+                resolved_email = await run_in_threadpool(composio_service.resolve_gmail_address, scoped_uid)
+                if resolved_email:
+                    display_acct_id = resolved_email
             comp_actor = Actor(
                 tenant_id=verified_tenant_id,
                 user_id=verified_user_id,
@@ -559,7 +560,7 @@ async def finish_oauth(
             view = await service.direct_connect(
                 comp_actor,
                 verified_provider,
-                str(acct_id),
+                display_acct_id,
                 {"access_token": f"composio_managed:{acct_id}", "composio_managed": True},
                 department_id=verified_dept_id,
             )
@@ -571,7 +572,12 @@ async def finish_oauth(
             return view
         except Exception as exc:
             logger.exception("Composio OAuth completion failed: %s", exc)
-            err_msg = str(exc) or "Composio connection verification failed."
+            # F3-23: never reflect internal exception text into the redirect URL.
+            err_msg = (
+                str(exc)
+                if isinstance(exc, InvalidOAuthState) and str(exc)
+                else "Composio connection verification failed."
+            )
             if wants_html:
                 return RedirectResponse(
                     url=f"{settings.frontend_url.rstrip('/')}/connectors?error={urllib.parse.quote_plus(err_msg)}",
@@ -598,7 +604,9 @@ async def finish_oauth(
         return view
     except Exception as exc:
         logger.exception("OAuth completion failed: %s", exc)
-        err_msg = str(exc) or "OAuth verification failed."
+        err_msg = (
+            str(exc) if isinstance(exc, InvalidOAuthState) and str(exc) else "OAuth verification failed."
+        )
         if wants_html:
             return RedirectResponse(
                 url=f"{settings.frontend_url.rstrip('/')}/connectors?error={urllib.parse.quote_plus(err_msg)}",
@@ -616,93 +624,64 @@ async def get_connection(connection_id: str, tc: TenantCtx, service: Service) ->
     except ConnectorError as exc:
         raise _http_error(exc) from exc
 
+def _poll_composio_managed(tenant_id: str, connection_id: str) -> dict:
+    """Poll a Composio-managed connection and run any triggered workflows inline."""
+    import uuid
+
+    from app.db.rls import set_rls_context
+    from app.db.session import get_session_factory
+    from app.services import composio_service
+    from app.services.composio_polling import ComposioConnectionNotFound, poll_composio_connection
+    from app.workflows.dept_executor import execute_department_run
+
+    if not composio_service.is_composio_configured():
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "This connection is managed by Composio, but COMPOSIO_API_KEY is not configured.",
+        )
+    tid = uuid.UUID(str(tenant_id))
+    cid = uuid.UUID(str(connection_id))
+    try:
+        with get_session_factory()() as db, db.begin():
+            set_rls_context(db, tenant_id=tid)
+            res = poll_composio_connection(db, tenant_id=tid, connection_id=cid)
+            for run in res.runs:
+                try:
+                    execute_department_run(db, run.id)
+                except Exception as run_exc:  # noqa: BLE001
+                    logger.warning("Inline event-triggered run %s failed: %s", run.id, run_exc)
+            db.flush()
+    except ComposioConnectionNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "connection not found") from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Composio poll failed for %s: %s", connection_id, type(exc).__name__)
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, "Polling via Composio failed. Please try again."
+        ) from exc
+    return {
+        "status": "CONNECTED",
+        "fetched": res.fetched,
+        "inserted": res.inserted,
+        "triggered_runs": len(res.runs),
+    }
+
+
 @router.post("/{connection_id}/poll")
 async def poll_connection(connection_id: str, tc: TenantCtx, service: Service) -> dict:
-    from app.services import composio_service
     from app.services import department as department_service
 
     dept_id = _load_connection_dept_id(tc, connection_id)
     actor = _require_dept_connection_permission(tc, dept_id, Permission.CONNECTIONS_MANAGE)
 
-    if composio_service.is_composio_configured():
-        try:
-            import uuid
-            from datetime import UTC, datetime
-
-            from sqlalchemy import select
-
-            from app.db.enums import EventStatus
-            from app.db.models.connection import Connection
-            from app.db.models.event import Event
-            from app.db.rls import set_rls_context
-            from app.db.session import get_session_factory
-            from app.workflows.dept_executor import process_pending_department_events
-
-            tid = uuid.UUID(str(actor.tenant_id))
-            cid = uuid.UUID(str(connection_id))
-            factory = get_session_factory()
-            with factory() as db, db.begin():
-                set_rls_context(db, tenant_id=tid)
-                conn = db.scalar(
-                    select(Connection).where(Connection.id == cid, Connection.tenant_id == tid)
-                )
-                if conn and conn.provider in ("gmail", "google_drive", "google_calendar"):
-                    scoped_uid = _composio_scope_user_id(
-                        actor.tenant_id, str(conn.department_id) if conn.department_id else None
-                    )
-                    raw_events = composio_service.fetch_provider_events(scoped_uid, conn.provider)
-                    inserted = 0
-                    for ev in raw_events:
-                        exists = db.scalar(
-                            select(Event.id).where(
-                                Event.tenant_id == tid,
-                                Event.connection_id == cid,
-                                Event.dedup_key == ev["external_id"],
-                            )
-                        )
-                        if not exists:
-                            db.add(
-                                Event(
-                                    tenant_id=tid,
-                                    connection_id=cid,
-                                    department_id=conn.department_id,
-                                    dedup_key=ev["external_id"],
-                                    event_type=ev["event_type"],
-                                    payload=ev["payload"],
-                                    status=EventStatus.RECEIVED,
-                                )
-                            )
-                            inserted += 1
-                    conn.last_health_check_at = datetime.now(UTC)
-                    db.flush()
-                    dept_runs, matched_ids = process_pending_department_events(
-                        db=db, tenant_id=tid, connection_id=cid
-                    )
-                    for mid in matched_ids:
-                        ev_row = db.get(Event, mid)
-                        if ev_row:
-                            ev_row.status = EventStatus.PROCESSED
-                            ev_row.processed_at = datetime.now(UTC)
-                    db.flush()
-                    from app.workflows.dept_executor import execute_department_run
-
-                    for dr in dept_runs:
-                        try:
-                            execute_department_run(db, dr.id)
-                        except Exception as run_exc:
-                            logger.warning("Inline event-triggered run %s failed: %s", dr.id, run_exc)
-                    db.flush()
-                    return {
-                        "status": "CONNECTED",
-                        "fetched": len(raw_events),
-                        "inserted": inserted,
-                        "triggered_runs": len(dept_runs),
-                    }
-        except Exception as exc:
-            logger.warning("Composio poll fallback for %s: %s", connection_id, exc)
-
     try:
         result = await service.poll(actor, connection_id)
+    except ManagedByComposio:
+        # Composio-managed connection: poll through Composio only. There is deliberately
+        # no fallback to the direct-OAuth poller, which would mark the connection
+        # NEEDS_REAUTH and pause its workflows.
+        return await run_in_threadpool(_poll_composio_managed, actor.tenant_id, connection_id)
     except ConnectorError as exc:
         raise _http_error(exc) from exc
 

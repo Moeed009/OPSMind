@@ -1,10 +1,11 @@
+from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, Numeric, String, text
+from sqlalchemy import CheckConstraint, DateTime, Numeric, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
-from app.db.enums import Plan, Region
+from app.db.enums import Plan, Region, TenantStatus
 from app.db.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 from app.db.types import enum_column
 
@@ -24,3 +25,13 @@ class Tenant(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     monthly_ai_cost_cap_usd: Mapped[Decimal] = mapped_column(
         Numeric(12, 4), server_default=text("5.0000")
     )
+    status: Mapped[TenantStatus] = mapped_column(
+        enum_column(TenantStatus, "tenant_status"),
+        default=TenantStatus.ACTIVE,
+        server_default=TenantStatus.ACTIVE.value,
+        nullable=False,
+    )
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    suspended_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_reason: Mapped[str | None] = mapped_column(Text, nullable=True)

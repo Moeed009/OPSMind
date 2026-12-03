@@ -21,6 +21,7 @@ REQUIRED_TEST_DB_NAME = "opsmind_test"
 # Throwaway test-only AES-256 key (base64 of b"opsmind-test-only-32-byte-key-01")
 TEST_ENCRYPTION_KEY_ID = "test-v1"
 TEST_ENCRYPTION_KEYS_JSON = '{"test-v1":"b3BzbWluZC10ZXN0LW9ubHktMzItYnl0ZS1rZXktMDE="}'
+TEST_SUPERADMIN_JWT_SECRET = "opsmind-test-only-superadmin-jwt-secret-32bytes!"
 
 # All external provider / OAuth / SMTP / third-party secret env vars that must be
 # force-blanked in tests so `.env` values never leak into `get_settings()` or trigger
@@ -34,13 +35,13 @@ HERMETIC_BLANK_ENV_VARS: tuple[str, ...] = (
     "SUPABASE_ANON_KEY",
     "SUPABASE_SERVICE_ROLE_KEY",
     "SUPABASE_JWT_SECRET",
+    "SUPERADMIN_EMAIL",
+    "SUPERADMIN_PASSWORD",
     "OAUTH_STATE_SECRET",
     "SLACK_CLIENT_ID",
     "SLACK_CLIENT_SECRET",
     "HUBSPOT_CLIENT_ID",
     "HUBSPOT_CLIENT_SECRET",
-    "STRIPE_CLIENT_ID",
-    "STRIPE_CLIENT_SECRET",
     "GOOGLE_CLIENT_ID",
     "GOOGLE_CLIENT_SECRET",
     "ZOHO_CLIENT_ID",
@@ -148,12 +149,14 @@ def pytest_configure(config: pytest.Config) -> None:  # noqa: ARG001
     os.environ["APP_DATABASE_URL"] = test_app_db_url
     os.environ["CONNECTOR_ENCRYPTION_KEYS"] = TEST_ENCRYPTION_KEYS_JSON
     os.environ["CONNECTOR_ENCRYPTION_CURRENT_KEY_ID"] = TEST_ENCRYPTION_KEY_ID
+    os.environ["SUPERADMIN_JWT_SECRET"] = TEST_SUPERADMIN_JWT_SECRET
     for env_key in HERMETIC_BLANK_ENV_VARS:
         os.environ[env_key] = ""
 
     from app.ai.providers.registry import ProviderRegistry
     from app.ai.services.ai_service import ai_service as global_ai_service
     from app.core.config import get_settings
+    from app.db import platform_session as platform_session_mod
     from app.db import session as db_session_mod
 
     get_settings.cache_clear()
@@ -163,6 +166,14 @@ def pytest_configure(config: pytest.Config) -> None:  # noqa: ARG001
         db_session_mod.get_session_factory, "cache_clear"
     ):
         db_session_mod.get_session_factory.cache_clear()
+    if hasattr(platform_session_mod, "get_platform_engine") and hasattr(
+        platform_session_mod.get_platform_engine, "cache_clear"
+    ):
+        platform_session_mod.get_platform_engine.cache_clear()
+    if hasattr(platform_session_mod, "get_platform_session_factory") and hasattr(
+        platform_session_mod.get_platform_session_factory, "cache_clear"
+    ):
+        platform_session_mod.get_platform_session_factory.cache_clear()
 
     # Reset global `ai_service` singleton so it never retains keys loaded before pytest_configure
     global_ai_service.api_key = ""

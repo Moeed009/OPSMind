@@ -15,7 +15,7 @@ from app.db.mixins import TenantScopedMixin, UUIDPrimaryKeyMixin
 class AIRun(UUIDPrimaryKeyMixin, TenantScopedMixin, Base):
     __tablename__ = "ai_runs"
     __table_args__ = (
-        tenant_fk("department_id", "departments"),
+        tenant_fk("department_id", "departments", ondelete="SET NULL"),
         tenant_fk("workflow_run_id", "runs", ondelete="SET NULL"),
         Index("ix_ai_runs_tenant_dept_created", "tenant_id", "department_id", "created_at"),
     )
