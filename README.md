@@ -106,7 +106,7 @@ Configure these in `backend/.env` (or your deployment secret manager):
    npm run dev
    ```
 5. Open `/platform/login` in your browser (not linked from any public or tenant page) and sign in with the credentials configured in `SUPERADMIN_EMAIL` and `SUPERADMIN_PASSWORD`.
-6. **MFA Setup & Recovery:** Visit `/platform/security` (or `/platform/mfa-setup`, automatic when `SUPERADMIN_REQUIRE_MFA=true`) to add the manual key or `otpauth://` URI to any RFC 6238 authenticator app, verify a 6-digit code, and save the 10 single-use recovery codes. If both the authenticator and recovery codes are lost, run the DB-owner break-glass CLI from `backend/`:
+6. **MFA Setup, Sessions & Recovery:** Visit `/platform/security` (or `/platform/mfa-setup`, automatic when `SUPERADMIN_REQUIRE_MFA=true`) to add the manual key or `otpauth://` URI to any RFC 6238 authenticator app, verify a 6-digit code, save the 10 single-use recovery codes, and inspect or revoke active Super Admin sessions (refresh tokens rotate on every use with replay detection). If both the authenticator and recovery codes are lost, run the DB-owner break-glass CLI from `backend/`:
    ```powershell
    uv run python scripts/reset_superadmin_mfa.py --confirm-reset-mfa --reason "Lost authenticator device"
    ```

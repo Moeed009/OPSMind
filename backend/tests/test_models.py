@@ -9,6 +9,7 @@ GLOBAL_TABLES = {
     "platform_security_logs",
     "platform_admin_recovery_codes",
     "platform_admin_mfa_challenges",
+    "platform_admin_sessions",
 }
 
 

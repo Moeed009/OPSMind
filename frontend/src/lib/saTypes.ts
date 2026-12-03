@@ -36,6 +36,29 @@ export interface MfaRecoveryCodesOut {
   recovery_codes_remaining: number;
 }
 
+export interface SuperAdminSessionItem {
+  sid: string;
+  ip_address: string | null;
+  user_agent: string | null;
+  mfa: boolean;
+  is_current: boolean;
+  is_enrollment_only: boolean;
+  is_expired: boolean;
+  created_at: string;
+  last_seen_at: string | null;
+  expires_at: string;
+  revoked_at: string | null;
+  revoked_reason: string | null;
+}
+
+export interface SuperAdminSessionList extends Paginated<SuperAdminSessionItem> {
+  other_active_count: number;
+}
+
+export interface RevokeAllSessionsOut {
+  revoked_count: number;
+}
+
 export interface Paginated<T> {
   items: T[];
   total: number;

@@ -19,6 +19,7 @@ from app.db.models.platform_admin import (
     PlatformAdmin,
     PlatformAdminMfaChallenge,
     PlatformAdminRecoveryCode,
+    PlatformAdminSession,
 )
 from app.db.models.platform_security_log import PlatformSecurityLog
 from app.db.models.review_task import ReviewTask
@@ -56,6 +57,7 @@ __all__ = [
     "PlatformAdmin",
     "PlatformAdminMfaChallenge",
     "PlatformAdminRecoveryCode",
+    "PlatformAdminSession",
     "PlatformSecurityLog",
     "ReviewTask",
     "Run",

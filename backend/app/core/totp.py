@@ -11,6 +11,7 @@ import uuid
 from urllib.parse import quote
 
 from app.connectors import crypto
+from app.core.config import get_settings
 
 TOTP_PERIOD_SECONDS = 30
 TOTP_DIGITS = 6
@@ -91,26 +92,34 @@ def verify_totp(
     return matched_step
 
 
+def _mfa_keyring() -> crypto.KeyRing:
+    settings = get_settings()
+    return crypto.KeyRing.from_env(
+        {
+            "CONNECTOR_ENCRYPTION_KEYS": settings.connector_encryption_keys,
+            "CONNECTOR_ENCRYPTION_CURRENT_KEY_ID": settings.connector_encryption_current_key_id,
+        }
+    )
+
+
 def encrypt_totp_secret(secret_b32: str, *, admin_id: uuid.UUID) -> tuple[str, str]:
     """Encrypt a base32 TOTP secret with the existing AES-256-GCM connector keyring."""
-    keyring = crypto.KeyRing.from_env()
     return crypto.encrypt(
         secret_b32,
         tenant_id=_MFA_AAD_NAMESPACE,
         connection_id=admin_id,
-        keyring=keyring,
+        keyring=_mfa_keyring(),
     )
 
 
 def decrypt_totp_secret(ciphertext_b64: str, key_id: str, *, admin_id: uuid.UUID) -> str:
     """Decrypt a stored TOTP secret using the existing AES-256-GCM connector keyring."""
-    keyring = crypto.KeyRing.from_env()
     return crypto.decrypt_bytes(
         ciphertext_b64,
         key_id,
         tenant_id=_MFA_AAD_NAMESPACE,
         connection_id=admin_id,
-        keyring=keyring,
+        keyring=_mfa_keyring(),
     ).decode("ascii")
 
 

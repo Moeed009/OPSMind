@@ -1,8 +1,8 @@
 # OpsMind — Platform Super Admin SRS Addendum
 
-**Document Status:** Implemented (Phases 1–4 + Enhancements E1 & E1b)  
+**Document Status:** Implemented (Phases 1–4 + Enhancements E1, E1b & E1c)  
 **Target Codebase:** OpsMind (FastAPI + SQLAlchemy 2.x + Alembic + PostgreSQL/Supabase + Celery/Redis + React/Vite/Tailwind)  
-**Migration Head:** `m7b8c9d0e1f3` (`20261203_1200_m7b8c9d0e1f3_add_superadmin_mfa.py`)
+**Migration Head:** `n8c9d0e1f2a4` (`20261203_1300_n8c9d0e1f2a4_add_superadmin_sessions.py`)
 
 ---
 
@@ -82,6 +82,13 @@ This addendum specifies the Platform-Level Single Super Admin capability and sep
 - **Refresh Enforcement:** Refresh tokens carry `"mfa": true`; `/superadmin/auth/refresh` rejects any refresh token lacking `mfa=true` when `platform_admins.mfa_enabled` is `true` (`401` + clears cookies).
 - **Redis Outage Behavior:** Because `POST /superadmin/auth/mfa/verify` uses `enforce_rate_limit(..., fail_closed=True)`, a Redis outage in `ENVIRONMENT=production` fails closed with `503 Service Unavailable` (preserving A7 fail-closed guarantees). Challenge state and attempt counters live in PostgreSQL (`platform_admin_mfa_challenges`).
 - **Audit Logging:** `platform_security_logs` records `superadmin.mfa_setup_initiated`, `superadmin.mfa_enrolled`, `superadmin.mfa_enroll_failed`, `superadmin.mfa_challenge_issued`, `superadmin.mfa_verify_succeeded`, `superadmin.mfa_verify_failed`, `superadmin.mfa_recovery_code_used`, `superadmin.mfa_recovery_codes_regenerated`, `superadmin.mfa_recovery_regenerate_failed`, and `superadmin.mfa_breakglass_reset` without ever logging secrets, URIs, TOTP codes, or recovery codes.
+
+### 3.8 Super Admin Session Tracking & Refresh-Token Rotation (Enhancement E1c)
+- **Table `platform_admin_sessions` (owner-only grants):** Tracks `sid`, `admin_id`, `current_jti_hash`, `previous_jti_hash`, `previous_rotated_at`, `ip_address`, `user_agent` (truncated to 256 chars), `mfa`, `created_at`, `last_seen_at`, `expires_at`, `revoked_at`, `revoked_reason`. Only SHA-256 hashes of `jti` are persisted — never raw tokens or raw `jti` values.
+- **Per-Request Session Validation:** Both access and refresh JWTs embed `sid` and `jti`. Every authenticated `/superadmin/*` request validates the `platform_admin_sessions` row (one indexed PK lookup) in addition to `platform_admins`, `sessions_revoked_at`, MFA claim, and the absolute 12h session cap.
+- **Refresh-Token Rotation & Replay Detection:** `POST /superadmin/auth/refresh` locks the session row with `SELECT ... FOR UPDATE`, rotates `current_jti_hash` → `previous_jti_hash`, and mints a fresh `jti`. Replaying an already-rotated refresh token outside a 5-second parallel-refresh grace window revokes the entire session (`revoked_reason="refresh_reuse_detected"`), clears cookies, returns `401`, and logs `superadmin.refresh_reuse_detected`. Inside the 5-second grace window, a legitimate parallel refresh returns a retryable `409 Conflict` (`Retry-After: 1`) without revoking or issuing a second token pair.
+- **Endpoints & UI:** `GET /superadmin/auth/sessions` (paginated, max `page_size=100`), `POST /superadmin/auth/sessions/{sid}/revoke` (required reason), and `POST /superadmin/auth/sessions/revoke-all` (required reason, `keep_current` option). Logout ends every session (`sessions_revoked_at`), so it marks the current row `logout` and every other active row `logout_other_session`. `last_seen_at` is written at most once a minute in its own short transaction, so no session row lock is held for the length of a request. The grace window starts when a rotation completes; on `409` the UI waits one second and replays the original request with the shared cookies. Enrollment-only sessions receive a DB row and can be listed/revoked by a full session while still blocked (`403`) from non-MFA routes. Surfaced in the **Sessions** section on `/platform/security`.
+- **Audit Actions:** `superadmin.session_created`, `superadmin.session_revoked`, `superadmin.sessions_revoked_all`, `superadmin.refresh_reuse_detected`.
 
 ---
 

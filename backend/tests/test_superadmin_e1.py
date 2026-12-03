@@ -50,6 +50,7 @@ def e1_env():
     sa_id = uuid.uuid4()
     sa_uid = uuid.uuid4()
     sa_email = f"sa-e1-{uuid.uuid4().hex[:8]}@opsmind-platform.io"
+    sa_sid = uuid.uuid4()
     with eng.begin() as conn:
         conn.execute(text("ALTER TABLE platform_admins DISABLE TRIGGER trg_protect_platform_admin"))
         conn.execute(text("DELETE FROM platform_admins"))
@@ -60,9 +61,16 @@ def e1_env():
             ),
             {"id": sa_id, "uid": sa_uid, "email": sa_email},
         )
+        conn.execute(
+            text(
+                "INSERT INTO platform_admin_sessions (sid, admin_id, current_jti_hash, mfa, expires_at) "
+                "VALUES (:sid, :aid, :jh, false, now() + interval '12 hours')"
+            ),
+            {"sid": sa_sid, "aid": sa_id, "jh": "0" * 64},
+        )
         conn.execute(text("ALTER TABLE platform_admins ENABLE TRIGGER trg_protect_platform_admin"))
     sa_tok, _ = encode_superadmin_access_token(
-        admin_id=sa_id, supabase_user_id=sa_uid, email=sa_email, settings=get_settings()
+        admin_id=sa_id, supabase_user_id=sa_uid, email=sa_email, sid=sa_sid, settings=get_settings()
     )
     created_tenants: list[uuid.UUID] = []
     created_users: list[uuid.UUID] = []
@@ -124,10 +132,24 @@ def test_a2_refresh_rejections_and_503_write_platform_security_logs(e1_env) -> N
     assert r_bad.status_code == 401
 
     # 3. Valid refresh cookie but Supabase 503 outage -> 503 + logged
+    from app.core.superadmin_security import hash_jti
+
+    rt_sid = uuid.uuid4()
+    rt_jti = uuid.uuid4().hex
+    with e1_env["engine"].begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO platform_admin_sessions (sid, admin_id, current_jti_hash, mfa, expires_at) "
+                "VALUES (:sid, :aid, :jh, false, now() + interval '12 hours')"
+            ),
+            {"sid": rt_sid, "aid": e1_env["sa_id"], "jh": hash_jti(rt_jti)},
+        )
     rt, _ = encode_superadmin_refresh_token(
         admin_id=e1_env["sa_id"],
         supabase_user_id=e1_env["sa_uid"],
         email=e1_env["sa_email"],
+        sid=rt_sid,
+        jti=rt_jti,
         settings=settings,
     )
     client.cookies.set(settings.superadmin_refresh_cookie_name, rt)

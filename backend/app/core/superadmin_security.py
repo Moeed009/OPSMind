@@ -1,6 +1,7 @@
 """Cryptographic token helpers for the isolated platform Super Admin session."""
 from __future__ import annotations
 
+import hashlib
 import time
 import uuid
 from typing import Any, Literal
@@ -23,6 +24,11 @@ class SuperAdminAuthError(AuthError):
     """Raised when a platform Super Admin token is missing, invalid, expired, or wrong-scope."""
 
 
+def hash_jti(jti: str) -> str:
+    """Return a SHA-256 hex digest of a JWT ID (only hashes are persisted in DB)."""
+    return hashlib.sha256(jti.encode("utf-8")).hexdigest()
+
+
 def _require_signing_secret(settings: Settings) -> str:
     validate_superadmin_startup_settings(settings)
     return settings.superadmin_jwt_secret.strip()
@@ -41,6 +47,8 @@ def encode_superadmin_access_token(
     admin_id: uuid.UUID,
     supabase_user_id: uuid.UUID,
     email: str,
+    sid: uuid.UUID | None = None,
+    jti: str | None = None,
     session_start: int | None = None,
     scope: str = SUPERADMIN_SCOPE,
     mfa: bool = False,
@@ -56,11 +64,14 @@ def encode_superadmin_access_token(
         int(cfg.superadmin_access_token_ttl_minutes) * 60,
         superadmin_session_seconds_left(started, settings=cfg, now=now),
     )
+    session_id = sid or uuid.uuid4()
+    token_jti = jti or uuid.uuid4().hex
     payload = {
         "iss": SUPERADMIN_ISSUER,
         "aud": SUPERADMIN_ACCESS_AUDIENCE,
         "sub": str(supabase_user_id),
         "admin_id": str(admin_id),
+        "sid": str(session_id),
         "email": email.strip().lower(),
         "scope": scope,
         "mfa": bool(mfa),
@@ -68,7 +79,7 @@ def encode_superadmin_access_token(
         "iat": now,
         "session_start": started,
         "exp": now + ttl_seconds,
-        "jti": uuid.uuid4().hex,
+        "jti": token_jti,
     }
     token = jwt.encode(payload, secret, algorithm="HS256")
     return token, ttl_seconds
@@ -79,6 +90,8 @@ def encode_superadmin_refresh_token(
     admin_id: uuid.UUID,
     supabase_user_id: uuid.UUID,
     email: str,
+    sid: uuid.UUID | None = None,
+    jti: str | None = None,
     session_start: int | None = None,
     mfa: bool = False,
     settings: Settings | None = None,
@@ -89,11 +102,14 @@ def encode_superadmin_refresh_token(
     now = int(time.time())
     started = now if session_start is None else session_start
     ttl_seconds = superadmin_session_seconds_left(started, settings=cfg, now=now)
+    session_id = sid or uuid.uuid4()
+    token_jti = jti or uuid.uuid4().hex
     payload = {
         "iss": SUPERADMIN_ISSUER,
         "aud": SUPERADMIN_REFRESH_AUDIENCE,
         "sub": str(supabase_user_id),
         "admin_id": str(admin_id),
+        "sid": str(session_id),
         "email": email.strip().lower(),
         "scope": SUPERADMIN_SCOPE,
         "mfa": bool(mfa),
@@ -101,7 +117,7 @@ def encode_superadmin_refresh_token(
         "iat": now,
         "session_start": started,
         "exp": now + ttl_seconds,
-        "jti": uuid.uuid4().hex,
+        "jti": token_jti,
     }
     token = jwt.encode(payload, secret, algorithm="HS256")
     return token, ttl_seconds
@@ -157,6 +173,10 @@ def decode_superadmin_token(
         expected_aud = SUPERADMIN_MFA_CHALLENGE_AUDIENCE
         scopes = allowed_scopes or (SUPERADMIN_MFA_CHALLENGE_SCOPE,)
 
+    required_claims = ["exp", "iat", "sub", "aud", "iss", "admin_id", "scope", "token_type", "jti"]
+    if expected_type in ("access", "refresh"):
+        required_claims.append("sid")
+
     try:
         alg = jwt.get_unverified_header(token).get("alg")
         if alg != "HS256":
@@ -168,7 +188,7 @@ def decode_superadmin_token(
             algorithms=["HS256"],
             audience=expected_aud,
             issuer=SUPERADMIN_ISSUER,
-            options={"require": ["exp", "iat", "sub", "aud", "iss", "admin_id", "scope", "token_type"]},
+            options={"require": required_claims},
             leeway=5,
         )
         if claims.get("scope") not in scopes:
@@ -177,9 +197,12 @@ def decode_superadmin_token(
             raise SuperAdminAuthError("Invalid Super Admin token type")
         uuid.UUID(str(claims["sub"]))
         uuid.UUID(str(claims["admin_id"]))
+        if not str(claims.get("jti") or "").strip():
+            raise SuperAdminAuthError("Missing Super Admin token jti")
         if expected_type == "mfa_challenge":
             uuid.UUID(str(claims.get("challenge_id")))
         else:
+            uuid.UUID(str(claims["sid"]))
             # Tokens issued before this claim existed count their own issue time as the session start.
             claims["session_start"] = int(claims.get("session_start", claims["iat"]))
             claims["mfa"] = bool(claims.get("mfa", False))

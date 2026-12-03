@@ -18,9 +18,12 @@ import type {
   PlatformUser,
   PurgeInput,
   PurgeResult,
+  RevokeAllSessionsOut,
   SaAdmin,
   SaSession,
   SecurityLog,
+  SuperAdminSessionItem,
+  SuperAdminSessionList,
   SystemHealth,
   UserAction,
   WorkflowsMonitoring,
@@ -30,6 +33,7 @@ import type {
 export const saKeys = {
   all: ['sa'] as const,
   me: ['sa', 'me'] as const,
+  sessions: ['sa', 'sessions'] as const,
   companies: ['sa', 'companies'] as const,
   company: (id: string) => ['sa', 'company', id] as const,
   users: ['sa', 'users'] as const,
@@ -106,6 +110,43 @@ export function useSaRegenerateRecoveryCodes() {
       qc.setQueryData<SaAdmin | undefined>(saKeys.me, (prev) =>
         prev ? { ...prev, recovery_codes_remaining: data.recovery_codes_remaining } : prev,
       );
+    },
+  });
+}
+
+export function useSaSessions(page: number) {
+  return useQuery({
+    queryKey: [...saKeys.sessions, page],
+    queryFn: () =>
+      saApi<SuperAdminSessionList>(`/auth/sessions${toQuery({ page, page_size: 25 })}`),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useSaRevokeSession() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ sid, reason }: { sid: string; reason: string }) =>
+      saApi<SuperAdminSessionItem>(`/auth/sessions/${sid}/revoke`, {
+        method: 'POST',
+        body: { reason },
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: saKeys.sessions });
+    },
+  });
+}
+
+export function useSaRevokeAllSessions() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ reason, keep_current = true }: { reason: string; keep_current?: boolean }) =>
+      saApi<RevokeAllSessionsOut>('/auth/sessions/revoke-all', {
+        method: 'POST',
+        body: { reason, keep_current },
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: saKeys.sessions });
     },
   });
 }

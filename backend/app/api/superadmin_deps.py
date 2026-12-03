@@ -5,12 +5,14 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core.config import get_settings
 from app.core.security import AuthError, decode_token
@@ -20,16 +22,18 @@ from app.core.superadmin_security import (
     SuperAdminAuthError,
     decode_superadmin_token,
 )
-from app.db.models.platform_admin import PlatformAdmin
+from app.db.models.platform_admin import PlatformAdmin, PlatformAdminSession
 from app.db.platform_session import get_platform_session_factory
 
 _bearer_scheme = HTTPBearer(auto_error=False)
+_LAST_SEEN_WRITE_INTERVAL = timedelta(seconds=60)
 
 
 @dataclass(frozen=True)
 class SuperAdminContext:
     admin: PlatformAdmin
     db: Session
+    session: PlatformAdminSession
     scope: str = SUPERADMIN_SCOPE
     mfa: bool = False
 
@@ -109,17 +113,45 @@ def _access_claims(
         ) from None
 
 
+def _touch_last_seen(db: Session, session: PlatformAdminSession, now_dt: datetime) -> None:
+    """Record activity at most once a minute, committing at once so no row lock outlives the write.
+
+    Skipped when a concurrent refresh or revoke holds the row, rather than waiting for it.
+    """
+    if (
+        session.last_seen_at is not None
+        and now_dt - session.last_seen_at < _LAST_SEEN_WRITE_INTERVAL
+    ):
+        return
+    unlocked = (
+        select(PlatformAdminSession.sid)
+        .where(PlatformAdminSession.sid == session.sid)
+        .with_for_update(skip_locked=True)
+    ).scalar_subquery()
+    db.execute(
+        update(PlatformAdminSession)
+        .where(PlatformAdminSession.sid == unlocked)
+        .values(last_seen_at=now_dt)
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+    set_committed_value(session, "last_seen_at", now_dt)
+
+
 @contextmanager
 def _open_context(
     claims: dict[str, Any], *, require_mfa_when_enabled: bool = True
 ) -> Iterator[SuperAdminContext]:
     admin_id = uuid.UUID(str(claims["admin_id"]))
     supa_uid = uuid.UUID(str(claims["sub"]))
+    sid = uuid.UUID(str(claims["sid"]))
     iat = float(claims["iat"])
     scope = str(claims.get("scope", SUPERADMIN_SCOPE))
     mfa = bool(claims.get("mfa", False))
+    now_dt = datetime.now(UTC)
 
-    with get_platform_session_factory()() as db, db.begin():
+    # Closing the session without reaching commit() below rolls the request back.
+    with get_platform_session_factory()() as db:
         admin = db.scalar(
             select(PlatformAdmin).where(
                 PlatformAdmin.id == admin_id,
@@ -144,7 +176,21 @@ def _open_context(
                 "MFA verification required for this Super Admin session",
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        yield SuperAdminContext(admin=admin, db=db, scope=scope, mfa=mfa)
+        session = db.scalar(
+            select(PlatformAdminSession).where(
+                PlatformAdminSession.sid == sid,
+                PlatformAdminSession.admin_id == admin.id,
+            )
+        )
+        if session is None or session.revoked_at is not None or session.expires_at <= now_dt:
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED,
+                "Super Admin session has been revoked or expired",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        _touch_last_seen(db, session, now_dt)
+        yield SuperAdminContext(admin=admin, db=db, session=session, scope=scope, mfa=mfa)
+        db.commit()
 
 
 def require_super_admin(

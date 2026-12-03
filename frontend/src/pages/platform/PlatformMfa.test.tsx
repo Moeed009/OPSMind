@@ -134,6 +134,7 @@ describe('Platform MFA flows', () => {
   it('displays remaining recovery codes and regenerates them after TOTP verification on /platform/security', async () => {
     const { calls } = serve({
       'GET /auth/me': () => json(ADMIN),
+      'GET /auth/sessions': () => json({ items: [], total: 0, page: 1, page_size: 25, other_active_count: 0 }),
       'POST /auth/mfa/recovery-codes/regenerate': () =>
         json({ recovery_codes: RECOVERY_CODES, recovery_codes_remaining: 10 }),
     });
@@ -153,5 +154,109 @@ describe('Platform MFA flows', () => {
         ),
       ).toBe(true),
     );
+  });
+
+  it('lists Super Admin sessions, revokes one session with reason, and revokes all other sessions', async () => {
+    const sessions = [
+      {
+        sid: '11111111-1111-1111-1111-111111111111',
+        ip_address: '198.51.100.1',
+        user_agent: 'Chrome/130 Current',
+        mfa: true,
+        is_current: true,
+        is_enrollment_only: false,
+        is_expired: false,
+        created_at: '2026-12-03T10:00:00Z',
+        last_seen_at: '2026-12-03T10:05:00Z',
+        expires_at: '2026-12-03T22:00:00Z',
+        revoked_at: null,
+        revoked_reason: null,
+      },
+      {
+        sid: '22222222-2222-2222-2222-222222222222',
+        ip_address: '203.0.113.42',
+        user_agent: 'Firefox/131 Laptop',
+        mfa: true,
+        is_current: false,
+        is_enrollment_only: false,
+        is_expired: false,
+        created_at: '2026-12-03T09:00:00Z',
+        last_seen_at: '2026-12-03T09:30:00Z',
+        expires_at: '2026-12-03T21:00:00Z',
+        revoked_at: null,
+        revoked_reason: null,
+      },
+    ];
+    const { calls } = serve({
+      'GET /auth/me': () => json(ADMIN),
+      'GET /auth/sessions': () => json({ items: sessions, total: 2, page: 1, page_size: 25, other_active_count: 1 }),
+      'POST /auth/sessions/22222222-2222-2222-2222-222222222222/revoke': () =>
+        json({ ...sessions[1], revoked_at: '2026-12-03T10:10:00Z', revoked_reason: 'Lost laptop' }),
+      'POST /auth/sessions/revoke-all': () => json({ revoked_count: 1 }),
+    });
+    const u = userEvent.setup();
+    renderAt('/platform/security', <Route path="/platform/security" element={<PlatformSecurityPage />} />);
+
+    await screen.findByText(/Firefox\/131 Laptop/i);
+    expect(screen.getByText(/Current session/i)).toBeTruthy();
+
+    // Per-session revoke with required reason
+    await u.click(screen.getByRole('button', { name: /^Revoke$/i }));
+    await u.type(screen.getByLabelText(/Reason/i), 'Lost laptop');
+    await u.click(screen.getByRole('button', { name: /Revoke session/i }));
+
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.path === '/auth/sessions/22222222-2222-2222-2222-222222222222/revoke' &&
+            (c.body as { reason?: string })?.reason === 'Lost laptop',
+        ),
+      ).toBe(true),
+    );
+
+    // Revoke all other sessions with required reason
+    await u.click(screen.getByRole('button', { name: /Revoke all other sessions/i }));
+    await u.type(screen.getByLabelText(/Reason/i), 'Routine cleanup');
+    await u.click(screen.getByRole('button', { name: /Confirm revoke all/i }));
+
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) =>
+            c.path === '/auth/sessions/revoke-all' &&
+            (c.body as { reason?: string; keep_current?: boolean })?.reason === 'Routine cleanup' &&
+            (c.body as { keep_current?: boolean })?.keep_current === true,
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it('marks expired sessions without a Revoke button and counts other active sessions on every page', async () => {
+    const expired = {
+      sid: '33333333-3333-3333-3333-333333333333',
+      ip_address: '203.0.113.9',
+      user_agent: 'Old Laptop',
+      mfa: true,
+      is_current: false,
+      is_enrollment_only: false,
+      is_expired: true,
+      created_at: '2026-12-01T09:00:00Z',
+      last_seen_at: null,
+      expires_at: '2026-12-01T21:00:00Z',
+      revoked_at: null,
+      revoked_reason: null,
+    };
+    serve({
+      'GET /auth/me': () => json(ADMIN),
+      'GET /auth/sessions': () =>
+        json({ items: [expired], total: 30, page: 1, page_size: 25, other_active_count: 1 }),
+    });
+    renderAt('/platform/security', <Route path="/platform/security" element={<PlatformSecurityPage />} />);
+
+    await screen.findByText('Old Laptop');
+    expect(screen.getByText('Expired')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Revoke$/i })).toBeNull();
+    expect(screen.getByRole('button', { name: /Revoke all other sessions/i })).toBeTruthy();
   });
 });

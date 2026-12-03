@@ -150,6 +150,7 @@ def pytest_configure(config: pytest.Config) -> None:  # noqa: ARG001
     os.environ["CONNECTOR_ENCRYPTION_KEYS"] = TEST_ENCRYPTION_KEYS_JSON
     os.environ["CONNECTOR_ENCRYPTION_CURRENT_KEY_ID"] = TEST_ENCRYPTION_KEY_ID
     os.environ["SUPERADMIN_JWT_SECRET"] = TEST_SUPERADMIN_JWT_SECRET
+    os.environ["SUPERADMIN_REQUIRE_MFA"] = "false"
     for env_key in HERMETIC_BLANK_ENV_VARS:
         os.environ[env_key] = ""
 

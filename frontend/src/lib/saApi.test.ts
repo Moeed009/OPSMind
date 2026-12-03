@@ -86,6 +86,32 @@ describe('saApi silent refresh', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('waits and replays the request when another tab already rotated the session (409)', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(json({ detail: 'expired' }, 401))
+        .mockResolvedValueOnce(json({ detail: 'already completed' }, 409))
+        .mockResolvedValueOnce(json({ items: [] }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const result = saApi('/companies');
+      const settled = expect(result).resolves.toEqual({ items: [] });
+      await vi.advanceTimersByTimeAsync(900);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(200);
+      await settled;
+      expect(callsOf(fetchMock).map(([url]) => url)).toEqual([
+        '/superadmin/companies',
+        '/superadmin/auth/refresh',
+        '/superadmin/companies',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('treats a network error during refresh as a failed refresh', async () => {
     const fetchMock = vi
       .fn()

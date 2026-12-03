@@ -1,19 +1,36 @@
-import { Check, Copy, KeyRound, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Check, Copy, KeyRound, Monitor, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { Pagination, QueryState, ReasonDialog } from '../../components/platform/shared';
 import { Alert, Badge, Button, Card, Input } from '../../components/ui';
-import { useSaMe, useSaRegenerateRecoveryCodes } from '../../lib/saHooks';
+import { getErrorMessage } from '../../lib/api';
+import { formatDateTime } from '../../lib/saFormat';
+import {
+  useSaMe,
+  useSaRegenerateRecoveryCodes,
+  useSaRevokeAllSessions,
+  useSaRevokeSession,
+  useSaSessions,
+} from '../../lib/saHooks';
+import type { SuperAdminSessionItem } from '../../lib/saTypes';
 
 export default function PlatformSecurityPage() {
   const navigate = useNavigate();
   const me = useSaMe();
   const regen = useSaRegenerateRecoveryCodes();
+  const [sessionsPage, setSessionsPage] = useState(1);
+  const sessionsQuery = useSaSessions(sessionsPage);
+  const revokeOne = useSaRevokeSession();
+  const revokeAll = useSaRevokeAllSessions();
 
   const [showRegenForm, setShowRegenForm] = useState(false);
   const [totpCode, setTotpCode] = useState('');
   const [codeError, setCodeError] = useState<string | undefined>();
   const [copied, setCopied] = useState(false);
   const [savedConfirmed, setSavedConfirmed] = useState(false);
+
+  const [revokeTarget, setRevokeTarget] = useState<SuperAdminSessionItem | null>(null);
+  const [revokeAllOpen, setRevokeAllOpen] = useState(false);
 
   const admin = me.data;
   const mfaEnabled = Boolean(admin?.mfa_enabled);
@@ -45,12 +62,14 @@ export default function PlatformSecurityPage() {
     }
   }
 
+  const otherActiveCount = sessionsQuery.data?.other_active_count ?? 0;
+
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-bold tracking-tight">Account security</h1>
         <p className="mt-1 text-sm text-[var(--text-muted)]">
-          Manage TOTP multi-factor authentication and single-use recovery codes for the platform Super Admin account.
+          Manage TOTP multi-factor authentication, recovery codes, and active Super Admin sessions.
         </p>
       </div>
 
@@ -184,6 +203,132 @@ export default function PlatformSecurityPage() {
           </div>
         )}
       </Card>
+
+      <Card className="space-y-4 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-[var(--radius-lg)] bg-[var(--surface-muted)] text-[var(--text-muted)]">
+              <Monitor className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold">Sessions</h2>
+              <p className="text-xs text-[var(--text-muted)]">
+                Active and recent Super Admin sessions. Refresh tokens rotate on every use.
+              </p>
+            </div>
+          </div>
+          {otherActiveCount > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                revokeAll.reset();
+                setRevokeAllOpen(true);
+              }}
+            >
+              Revoke all other sessions
+            </Button>
+          )}
+        </div>
+
+        <QueryState query={sessionsQuery} rows={3}>
+          {(data) =>
+            data.items.length === 0 ? (
+              <p className="text-sm text-[var(--text-muted)]">No recorded sessions found.</p>
+            ) : (
+              <div className="space-y-2">
+                {data.items.map((sess) => {
+                  const isRevoked = Boolean(sess.revoked_at);
+                  return (
+                    <div
+                      key={sess.sid}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--bg)] p-3.5"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-sm font-medium">
+                            {sess.user_agent || 'Unknown client'}
+                          </span>
+                          {sess.is_current && <Badge variant="success">Current session</Badge>}
+                          {sess.mfa && <Badge variant="neutral">MFA</Badge>}
+                          {sess.is_enrollment_only && <Badge variant="warning">Enrollment only</Badge>}
+                          {isRevoked && <Badge variant="danger">Revoked</Badge>}
+                          {!isRevoked && sess.is_expired && <Badge variant="neutral">Expired</Badge>}
+                        </div>
+                        <p className="text-xs text-[var(--text-muted)]">
+                          IP: {sess.ip_address || 'Unknown'} · Created {formatDateTime(sess.created_at)}
+                          {sess.last_seen_at ? ` · Last seen ${formatDateTime(sess.last_seen_at)}` : ''}
+                          {isRevoked && sess.revoked_reason ? ` · Reason: ${sess.revoked_reason}` : ''}
+                        </p>
+                      </div>
+                      {!isRevoked && !sess.is_expired && !sess.is_current && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            revokeOne.reset();
+                            setRevokeTarget(sess);
+                          }}
+                        >
+                          Revoke
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })}
+                {data.total > data.page_size && (
+                  <Pagination
+                    page={data.page}
+                    pageSize={data.page_size}
+                    total={data.total}
+                    onPage={setSessionsPage}
+                  />
+                )}
+              </div>
+            )
+          }
+        </QueryState>
+      </Card>
+
+      <ReasonDialog
+        open={revokeTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRevokeTarget(null);
+        }}
+        title="Revoke session"
+        description={`Immediately revoke session from ${revokeTarget?.ip_address || 'unknown IP'}?`}
+        confirmLabel="Revoke session"
+        reasonRequired
+        loading={revokeOne.isPending}
+        error={revokeOne.isError ? getErrorMessage(revokeOne.error) : null}
+        onSubmit={(reason) => {
+          if (!revokeTarget || !reason) return;
+          revokeOne.mutate(
+            { sid: revokeTarget.sid, reason },
+            { onSuccess: () => setRevokeTarget(null) },
+          );
+        }}
+      />
+
+      <ReasonDialog
+        open={revokeAllOpen}
+        onOpenChange={setRevokeAllOpen}
+        title="Revoke all other sessions"
+        description="Immediately sign out every other Super Admin session while keeping your current session active."
+        confirmLabel="Confirm revoke all"
+        reasonRequired
+        loading={revokeAll.isPending}
+        error={revokeAll.isError ? getErrorMessage(revokeAll.error) : null}
+        onSubmit={(reason) => {
+          if (!reason) return;
+          revokeAll.mutate(
+            { reason, keep_current: true },
+            { onSuccess: () => setRevokeAllOpen(false) },
+          );
+        }}
+      />
     </div>
   );
 }

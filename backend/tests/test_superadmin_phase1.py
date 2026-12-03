@@ -499,12 +499,25 @@ def test_superadmin_auth_lifecycle_rate_limit_and_refresh_ban(
         assert "suspended" in r_ref_banned.json()["detail"].lower()
 
         # Re-issue token & verify logout revokes immediately
-        with get_platform_session_factory()() as db:
+        with get_platform_session_factory()() as db, db.begin():
+            from app.db.models.platform_admin import PlatformAdminSession
+
             admin = db.scalar(select(PlatformAdmin).where(PlatformAdmin.email == sa_email))
+            sid = uuid.uuid4()
+            db.add(
+                PlatformAdminSession(
+                    sid=sid,
+                    admin_id=admin.id,
+                    current_jti_hash="0" * 64,
+                    mfa=False,
+                    expires_at=datetime.now(UTC) + timedelta(hours=1),
+                )
+            )
             sa_tok, _ = encode_superadmin_access_token(
                 admin_id=admin.id,
                 supabase_user_id=admin.supabase_user_id,
                 email=admin.email,
+                sid=sid,
                 settings=get_settings(),
             )
         r_out = client.post(
@@ -705,7 +718,19 @@ def sa_session(clean_platform_tables):
     client = TestClient(create_app(), headers={"X-Requested-With": "XMLHttpRequest"})
 
     def use_refresh_cookie(**kwargs) -> None:
-        token, _ = encode_superadmin_refresh_token(**identity, **kwargs)
+        from app.core.superadmin_security import hash_jti
+
+        sid = uuid.uuid4()
+        jti = uuid.uuid4().hex
+        with clean_platform_tables.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO platform_admin_sessions (sid, admin_id, current_jti_hash, mfa, expires_at) "
+                    "VALUES (:sid, :aid, :jh, false, now() + interval '12 hours')"
+                ),
+                {"sid": sid, "aid": admin_id, "jh": hash_jti(jti)},
+            )
+        token, _ = encode_superadmin_refresh_token(**identity, sid=sid, jti=jti, **kwargs)
         client.cookies.set(
             get_settings().superadmin_refresh_cookie_name,
             token,

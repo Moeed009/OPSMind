@@ -1,15 +1,16 @@
-"""Platform Super Admin authentication and TOTP MFA endpoints (/superadmin/auth/*)."""
+"""Platform Super Admin authentication, TOTP MFA, and session management (/superadmin/auth/*)."""
 from __future__ import annotations
 
+import hmac
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.orm import Session
 
 from app.api.superadmin_deps import (
@@ -29,6 +30,7 @@ from app.core.superadmin_security import (
     encode_superadmin_access_token,
     encode_superadmin_mfa_challenge_token,
     encode_superadmin_refresh_token,
+    hash_jti,
     superadmin_session_seconds_left,
 )
 from app.core.totp import (
@@ -46,6 +48,7 @@ from app.db.models.platform_admin import (
     PlatformAdmin,
     PlatformAdminMfaChallenge,
     PlatformAdminRecoveryCode,
+    PlatformAdminSession,
 )
 from app.db.platform_session import get_platform_session_factory
 from app.schemas.auth import LoginRequest
@@ -58,9 +61,15 @@ router = APIRouter(prefix="/auth", tags=["superadmin-auth"], include_in_schema=F
 
 _INVALID_CREDENTIALS_MSG = "Invalid Super Admin credentials"
 _PROVIDER_UNAVAILABLE = "Authentication provider is temporarily unavailable"
+_REFRESH_GRACE_WINDOW_SECONDS = 5
+_MAX_UA_LENGTH = 256
 
 
-class SuperAdminOut(BaseModel):
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SuperAdminOut(_StrictModel):
     id: uuid.UUID
     email: str
     full_name: str | None = None
@@ -71,33 +80,82 @@ class SuperAdminOut(BaseModel):
     recovery_codes_remaining: int = 0
 
 
-class SuperAdminSessionOut(BaseModel):
+class SuperAdminSessionOut(_StrictModel):
     admin: SuperAdminOut | None = None
     expires_in: int
     mfa_required: bool = False
     mfa_enrollment_required: bool = False
 
 
-class MfaCodeRequest(BaseModel):
+class MfaCodeRequest(_StrictModel):
     code: str = Field(min_length=4, max_length=64)
 
 
-class MfaSetupOut(BaseModel):
+class MfaSetupOut(_StrictModel):
     otpauth_uri: str
     manual_key: str
     issuer: str
     account: str
 
 
-class MfaConfirmOut(BaseModel):
+class MfaConfirmOut(_StrictModel):
     admin: SuperAdminOut
     expires_in: int
     recovery_codes: list[str]
 
 
-class MfaRecoveryCodesOut(BaseModel):
+class MfaRecoveryCodesOut(_StrictModel):
     recovery_codes: list[str]
     recovery_codes_remaining: int
+
+
+class SuperAdminSessionItemOut(_StrictModel):
+    sid: uuid.UUID
+    ip_address: str | None = None
+    user_agent: str | None = None
+    mfa: bool
+    is_current: bool
+    is_enrollment_only: bool
+    is_expired: bool
+    created_at: datetime
+    last_seen_at: datetime | None = None
+    expires_at: datetime
+    revoked_at: datetime | None = None
+    revoked_reason: str | None = None
+
+
+class PaginatedSuperAdminSessionsOut(_StrictModel):
+    items: list[SuperAdminSessionItemOut]
+    total: int
+    page: int
+    page_size: int
+    other_active_count: int
+
+
+class RevokeSessionRequest(_StrictModel):
+    reason: str = Field(min_length=3, max_length=200)
+
+    @field_validator("reason")
+    @classmethod
+    def _strip_reason(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) < 3:
+            raise ValueError("Reason must be at least 3 non-whitespace characters")
+        return cleaned
+
+
+class RevokeAllSessionsRequest(RevokeSessionRequest):
+    keep_current: bool = True
+
+
+class RevokeAllSessionsOut(_StrictModel):
+    revoked_count: int
+
+
+def _truncate_ua(ua: str | None) -> str | None:
+    if not ua:
+        return None
+    return ua[:_MAX_UA_LENGTH]
 
 
 def _sa_cookie_attributes() -> dict[str, Any]:
@@ -189,6 +247,64 @@ def _to_out(
         mfa_enrollment_required=bool(enrollment_only or (mfa_req and not admin.mfa_enabled)),
         recovery_codes_remaining=_remaining_recovery_codes(db, admin.id) if admin.mfa_enabled else 0,
     )
+
+
+def _to_session_item(
+    row: PlatformAdminSession, *, current_sid: uuid.UUID
+) -> SuperAdminSessionItemOut:
+    return SuperAdminSessionItemOut(
+        sid=row.sid,
+        ip_address=row.ip_address,
+        user_agent=row.user_agent,
+        mfa=bool(row.mfa),
+        is_current=(row.sid == current_sid),
+        is_enrollment_only=(row.current_jti_hash is None),
+        is_expired=(row.expires_at <= datetime.now(UTC)),
+        created_at=row.created_at,
+        last_seen_at=row.last_seen_at,
+        expires_at=row.expires_at,
+        revoked_at=row.revoked_at,
+        revoked_reason=row.revoked_reason,
+    )
+
+
+def _create_session_row(
+    db: Session,
+    *,
+    admin: PlatformAdmin,
+    ip: str | None,
+    ua: str | None,
+    mfa: bool,
+    refresh_jti: str | None,
+    ttl_seconds: int,
+) -> PlatformAdminSession:
+    now_dt = datetime.now(UTC)
+    sid = uuid.uuid4()
+    sess = PlatformAdminSession(
+        sid=sid,
+        admin_id=admin.id,
+        current_jti_hash=hash_jti(refresh_jti) if refresh_jti else None,
+        ip_address=ip,
+        user_agent=_truncate_ua(ua),
+        mfa=bool(mfa),
+        last_seen_at=now_dt,
+        expires_at=now_dt + timedelta(seconds=max(60, ttl_seconds)),
+    )
+    db.add(sess)
+    db.flush()
+    record_platform_security_event(
+        db,
+        action="superadmin.session_created",
+        outcome="succeeded",
+        actor_admin_id=admin.id,
+        actor_email=admin.email,
+        target_type="platform_admin_session",
+        target_id=str(sid),
+        ip_address=ip,
+        user_agent=ua,
+        details={"mfa": bool(mfa), "enrollment_only": refresh_jti is None},
+    )
+    return sess
 
 
 def _is_provider_outage(exc: SupabaseAuthError) -> bool:
@@ -397,10 +513,21 @@ def superadmin_login(
 
         # Branch 2: MFA is required (e.g. production) but not yet enrolled -> limited-scope session.
         if settings.superadmin_mfa_required:
+            access_ttl_est = int(settings.superadmin_access_token_ttl_minutes) * 60
+            sess = _create_session_row(
+                db,
+                admin=admin,
+                ip=ip,
+                ua=ua,
+                mfa=False,
+                refresh_jti=None,
+                ttl_seconds=access_ttl_est,
+            )
             access_tok, access_ttl = encode_superadmin_access_token(
                 admin_id=admin.id,
                 supabase_user_id=admin.supabase_user_id,
                 email=admin.email,
+                sid=sess.sid,
                 scope=SUPERADMIN_MFA_ENROLL_SCOPE,
                 mfa=False,
                 settings=settings,
@@ -432,10 +559,22 @@ def superadmin_login(
 
         # Branch 3: MFA not enabled and not required (local dev/test default).
         admin.last_login_at = datetime.now(UTC)
+        refresh_jti = uuid.uuid4().hex
+        refresh_ttl_est = int(settings.superadmin_refresh_token_ttl_hours) * 3600
+        sess = _create_session_row(
+            db,
+            admin=admin,
+            ip=ip,
+            ua=ua,
+            mfa=False,
+            refresh_jti=refresh_jti,
+            ttl_seconds=refresh_ttl_est,
+        )
         access_tok, access_ttl = encode_superadmin_access_token(
             admin_id=admin.id,
             supabase_user_id=admin.supabase_user_id,
             email=admin.email,
+            sid=sess.sid,
             scope=SUPERADMIN_SCOPE,
             mfa=False,
             settings=settings,
@@ -444,6 +583,8 @@ def superadmin_login(
             admin_id=admin.id,
             supabase_user_id=admin.supabase_user_id,
             email=admin.email,
+            sid=sess.sid,
+            jti=refresh_jti,
             mfa=False,
             settings=settings,
         )
@@ -653,10 +794,22 @@ def superadmin_mfa_verify(
             )
 
         admin.last_login_at = now_dt
+        refresh_jti = uuid.uuid4().hex
+        refresh_ttl_est = int(settings.superadmin_refresh_token_ttl_hours) * 3600
+        sess = _create_session_row(
+            db,
+            admin=admin,
+            ip=ip,
+            ua=ua,
+            mfa=True,
+            refresh_jti=refresh_jti,
+            ttl_seconds=refresh_ttl_est,
+        )
         access_tok, access_ttl = encode_superadmin_access_token(
             admin_id=admin.id,
             supabase_user_id=admin.supabase_user_id,
             email=admin.email,
+            sid=sess.sid,
             scope=SUPERADMIN_SCOPE,
             mfa=True,
             settings=settings,
@@ -665,6 +818,8 @@ def superadmin_mfa_verify(
             admin_id=admin.id,
             supabase_user_id=admin.supabase_user_id,
             email=admin.email,
+            sid=sess.sid,
+            jti=refresh_jti,
             mfa=True,
             settings=settings,
         )
@@ -790,10 +945,20 @@ def superadmin_mfa_confirm(
     admin.last_login_at = now_dt
 
     plaintext_codes = _store_new_recovery_codes(ctx.db, admin.id)
+    refresh_jti = uuid.uuid4().hex
+    refresh_ttl_est = int(settings.superadmin_refresh_token_ttl_hours) * 3600
+    ctx.session.mfa = True
+    ctx.session.current_jti_hash = hash_jti(refresh_jti)
+    ctx.session.previous_jti_hash = None
+    ctx.session.previous_rotated_at = None
+    ctx.session.expires_at = now_dt + timedelta(seconds=refresh_ttl_est)
+    ctx.session.last_seen_at = now_dt
+
     access_tok, access_ttl = encode_superadmin_access_token(
         admin_id=admin.id,
         supabase_user_id=admin.supabase_user_id,
         email=admin.email,
+        sid=ctx.session.sid,
         scope=SUPERADMIN_SCOPE,
         mfa=True,
         settings=settings,
@@ -802,6 +967,8 @@ def superadmin_mfa_confirm(
         admin_id=admin.id,
         supabase_user_id=admin.supabase_user_id,
         email=admin.email,
+        sid=ctx.session.sid,
+        jti=refresh_jti,
         mfa=True,
         settings=settings,
     )
@@ -940,9 +1107,13 @@ def superadmin_refresh(request: Request, response: Response) -> SuperAdminSessio
 
     admin_id = uuid.UUID(str(claims["admin_id"]))
     supa_uid = uuid.UUID(str(claims["sub"]))
+    sid = uuid.UUID(str(claims["sid"]))
+    presented_jti = str(claims["jti"])
+    presented_hash = hash_jti(presented_jti)
     iat = float(claims["iat"])
     session_start = int(claims["session_start"])
     token_mfa = bool(claims.get("mfa", False))
+    now_dt = datetime.now(UTC)
 
     if superadmin_session_seconds_left(session_start, settings=settings) <= 0:
         record_platform_security_event(
@@ -1006,6 +1177,82 @@ def superadmin_refresh(request: Request, response: Response) -> SuperAdminSessio
                 status.HTTP_401_UNAUTHORIZED, "Super Admin MFA verification is required"
             )
 
+        session = db.scalar(
+            select(PlatformAdminSession)
+            .where(
+                PlatformAdminSession.sid == sid,
+                PlatformAdminSession.admin_id == admin.id,
+            )
+            .with_for_update()
+        )
+        if (
+            session is None
+            or session.revoked_at is not None
+            or session.expires_at <= now_dt
+            or not session.current_jti_hash
+        ):
+            record_platform_security_event(
+                db,
+                action="superadmin.refresh_rejected",
+                outcome="failed",
+                actor_admin_id=admin.id,
+                actor_email=admin.email,
+                target_type="platform_admin_session",
+                target_id=str(sid),
+                ip_address=ip,
+                user_agent=ua,
+                details={"reason": "session_not_active"},
+            )
+            return _sa_error_clearing_cookies(
+                status.HTTP_401_UNAUTHORIZED, "Super Admin session was revoked or expired"
+            )
+
+        if not hmac.compare_digest(presented_hash, session.current_jti_hash):
+            # Check bounded <=5s grace window for a legitimate parallel refresh.
+            if (
+                session.previous_jti_hash
+                and session.previous_rotated_at is not None
+                and hmac.compare_digest(presented_hash, session.previous_jti_hash)
+                and (now_dt - session.previous_rotated_at)
+                <= timedelta(seconds=_REFRESH_GRACE_WINDOW_SECONDS)
+            ):
+                record_platform_security_event(
+                    db,
+                    action="superadmin.refresh_rejected",
+                    outcome="failed",
+                    actor_admin_id=admin.id,
+                    actor_email=admin.email,
+                    target_type="platform_admin_session",
+                    target_id=str(sid),
+                    ip_address=ip,
+                    user_agent=ua,
+                    details={"reason": "parallel_refresh_grace_window"},
+                )
+                return JSONResponse(
+                    status_code=status.HTTP_409_CONFLICT,
+                    content={"detail": "Session refresh already completed; retry with latest cookies"},
+                    headers={"Retry-After": "1"},
+                )
+
+            # Replay of an already-rotated token outside the grace window -> revoke whole session.
+            session.revoked_at = now_dt
+            session.revoked_reason = "refresh_reuse_detected"
+            record_platform_security_event(
+                db,
+                action="superadmin.refresh_reuse_detected",
+                outcome="failed",
+                actor_admin_id=admin.id,
+                actor_email=admin.email,
+                target_type="platform_admin_session",
+                target_id=str(sid),
+                ip_address=ip,
+                user_agent=ua,
+                details={"reason": "rotated_token_replayed"},
+            )
+            return _sa_error_clearing_cookies(
+                status.HTTP_401_UNAUTHORIZED, "Super Admin refresh token reuse detected"
+            )
+
         try:
             supa_user = SupabaseAuthService().get_admin_user(admin.supabase_user_id)
         except RuntimeError as exc:
@@ -1065,10 +1312,18 @@ def superadmin_refresh(request: Request, response: Response) -> SuperAdminSessio
                 status.HTTP_403_FORBIDDEN, "Super Admin account is suspended"
             )
 
+        new_refresh_jti = uuid.uuid4().hex
+        session.previous_jti_hash = session.current_jti_hash
+        # Not now_dt: the provider call above can outlast the whole grace window.
+        session.previous_rotated_at = datetime.now(UTC)
+        session.current_jti_hash = hash_jti(new_refresh_jti)
+        session.last_seen_at = now_dt
+
         access_tok, access_ttl = encode_superadmin_access_token(
             admin_id=admin.id,
             supabase_user_id=admin.supabase_user_id,
             email=admin.email,
+            sid=session.sid,
             session_start=session_start,
             scope=SUPERADMIN_SCOPE,
             mfa=token_mfa,
@@ -1078,6 +1333,8 @@ def superadmin_refresh(request: Request, response: Response) -> SuperAdminSessio
             admin_id=admin.id,
             supabase_user_id=admin.supabase_user_id,
             email=admin.email,
+            sid=session.sid,
+            jti=new_refresh_jti,
             session_start=session_start,
             mfa=token_mfa,
             settings=settings,
@@ -1088,6 +1345,8 @@ def superadmin_refresh(request: Request, response: Response) -> SuperAdminSessio
             outcome="succeeded",
             actor_admin_id=admin.id,
             actor_email=admin.email,
+            target_type="platform_admin_session",
+            target_id=str(session.sid),
             ip_address=ip,
             user_agent=ua,
         )
@@ -1106,18 +1365,172 @@ def superadmin_refresh(request: Request, response: Response) -> SuperAdminSessio
         )
 
 
+@router.get("/sessions", response_model=PaginatedSuperAdminSessionsOut)
+def superadmin_list_sessions(
+    ctx: SuperAdminCtx,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+) -> PaginatedSuperAdminSessionsOut:
+    total = int(
+        ctx.db.scalar(
+            select(func.count(PlatformAdminSession.sid)).where(
+                PlatformAdminSession.admin_id == ctx.admin.id
+            )
+        )
+        or 0
+    )
+    is_active = and_(
+        PlatformAdminSession.revoked_at.is_(None),
+        PlatformAdminSession.expires_at > datetime.now(UTC),
+    )
+    other_active_count = int(
+        ctx.db.scalar(
+            select(func.count(PlatformAdminSession.sid)).where(
+                PlatformAdminSession.admin_id == ctx.admin.id,
+                PlatformAdminSession.sid != ctx.session.sid,
+                is_active,
+            )
+        )
+        or 0
+    )
+    rows = ctx.db.scalars(
+        select(PlatformAdminSession)
+        .where(PlatformAdminSession.admin_id == ctx.admin.id)
+        .order_by(
+            is_active.desc(),
+            PlatformAdminSession.created_at.desc(),
+        )
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+    return PaginatedSuperAdminSessionsOut(
+        items=[_to_session_item(r, current_sid=ctx.session.sid) for r in rows],
+        total=total,
+        page=page,
+        page_size=page_size,
+        other_active_count=other_active_count,
+    )
+
+
+@router.post("/sessions/revoke-all", response_model=RevokeAllSessionsOut)
+def superadmin_revoke_all_sessions(
+    payload: RevokeAllSessionsRequest,
+    ctx: SuperAdminCtx,
+    request: Request,
+    response: Response,
+) -> RevokeAllSessionsOut:
+    ip, ua = extract_request_meta(request)
+    now_dt = datetime.now(UTC)
+    stmt = select(PlatformAdminSession).where(
+        PlatformAdminSession.admin_id == ctx.admin.id,
+        PlatformAdminSession.revoked_at.is_(None),
+        PlatformAdminSession.expires_at > now_dt,
+    )
+    if payload.keep_current:
+        stmt = stmt.where(PlatformAdminSession.sid != ctx.session.sid)
+    targets = ctx.db.scalars(stmt).all()
+    reason_short = payload.reason[:120]
+    for sess in targets:
+        sess.revoked_at = now_dt
+        sess.revoked_reason = reason_short
+    if not payload.keep_current:
+        _clear_sa_cookies(response)
+    record_platform_security_event(
+        ctx.db,
+        action="superadmin.sessions_revoked_all",
+        outcome="succeeded",
+        actor_admin_id=ctx.admin.id,
+        actor_email=ctx.admin.email,
+        target_type="platform_admin",
+        target_id=str(ctx.admin.id),
+        ip_address=ip,
+        user_agent=ua,
+        details={
+            "reason": payload.reason,
+            "keep_current": payload.keep_current,
+            "revoked_count": len(targets),
+        },
+    )
+    return RevokeAllSessionsOut(revoked_count=len(targets))
+
+
+@router.post("/sessions/{sid}/revoke", response_model=SuperAdminSessionItemOut)
+def superadmin_revoke_session(
+    sid: uuid.UUID,
+    payload: RevokeSessionRequest,
+    ctx: SuperAdminCtx,
+    request: Request,
+    response: Response,
+) -> SuperAdminSessionItemOut:
+    ip, ua = extract_request_meta(request)
+    target = ctx.db.scalar(
+        select(PlatformAdminSession).where(
+            PlatformAdminSession.sid == sid,
+            PlatformAdminSession.admin_id == ctx.admin.id,
+        )
+    )
+    if target is None:
+        # Own transaction: the 404 below rolls back ctx.db.
+        record_platform_security_event(
+            action="superadmin.session_revoked",
+            outcome="failed",
+            actor_admin_id=ctx.admin.id,
+            actor_email=ctx.admin.email,
+            target_type="platform_admin_session",
+            target_id=str(sid),
+            ip_address=ip,
+            user_agent=ua,
+            details={"reason": "not_found"},
+        )
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Super Admin session not found")
+
+    if target.revoked_at is None:
+        target.revoked_at = datetime.now(UTC)
+        target.revoked_reason = payload.reason[:120]
+    if target.sid == ctx.session.sid:
+        _clear_sa_cookies(response)
+
+    record_platform_security_event(
+        ctx.db,
+        action="superadmin.session_revoked",
+        outcome="succeeded",
+        actor_admin_id=ctx.admin.id,
+        actor_email=ctx.admin.email,
+        target_type="platform_admin_session",
+        target_id=str(target.sid),
+        ip_address=ip,
+        user_agent=ua,
+        details={"reason": payload.reason, "revoked_current": target.sid == ctx.session.sid},
+    )
+    return _to_session_item(target, current_sid=ctx.session.sid)
+
+
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 def superadmin_logout(ctx: SuperAdminLogoutCtx, request: Request, response: Response) -> Response:
     ip, ua = extract_request_meta(request)
-    ctx.admin.sessions_revoked_at = datetime.now(UTC)
+    now_dt = datetime.now(UTC)
+    ctx.admin.sessions_revoked_at = now_dt
+    ctx.session.revoked_at = now_dt
+    ctx.session.revoked_reason = "logout"
+    # sessions_revoked_at ends every session, so the other rows must not keep showing as active.
+    ctx.db.execute(
+        update(PlatformAdminSession)
+        .where(
+            PlatformAdminSession.admin_id == ctx.admin.id,
+            PlatformAdminSession.sid != ctx.session.sid,
+            PlatformAdminSession.revoked_at.is_(None),
+            PlatformAdminSession.expires_at > now_dt,
+        )
+        .values(revoked_at=now_dt, revoked_reason="logout_other_session")
+    )
     record_platform_security_event(
         ctx.db,
         action="superadmin.logout",
         outcome="succeeded",
         actor_admin_id=ctx.admin.id,
         actor_email=ctx.admin.email,
-        target_type="platform_admin",
-        target_id=str(ctx.admin.id),
+        target_type="platform_admin_session",
+        target_id=str(ctx.session.sid),
         ip_address=ip,
         user_agent=ua,
     )

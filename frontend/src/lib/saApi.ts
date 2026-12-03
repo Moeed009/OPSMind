@@ -36,6 +36,9 @@ function send(path: string, { method = 'GET', body }: SaApiOptions): Promise<Res
   });
 }
 
+/** Matches the server's Retry-After on a 409 from /auth/refresh. */
+const PARALLEL_REFRESH_WAIT_MS = 1000;
+
 let refreshInFlight: Promise<boolean> | null = null;
 
 /** True when refreshed, false when the session is over. Throws when the server cannot say (5xx). */
@@ -43,6 +46,11 @@ function refreshSession(): Promise<boolean> {
   refreshInFlight ??= send('/auth/refresh', { method: 'POST' })
     .then(
       async (res) => {
+        if (res.status === 409) {
+          // Another tab just rotated the session; its new cookies are shared with this one.
+          await new Promise((resolve) => setTimeout(resolve, PARALLEL_REFRESH_WAIT_MS));
+          return true;
+        }
         if (res.status >= 500) throw new ApiError(res.status, await readError(res));
         return res.ok;
       },

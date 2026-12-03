@@ -23,6 +23,7 @@ from app.db.models.platform_admin import (  # noqa: E402
     PlatformAdmin,
     PlatformAdminMfaChallenge,
     PlatformAdminRecoveryCode,
+    PlatformAdminSession,
 )
 from app.db.platform_session import get_platform_session_factory  # noqa: E402
 from app.services.platform_security_log import record_platform_security_event  # noqa: E402
@@ -77,6 +78,16 @@ def reset_superadmin_mfa(
         admin.mfa_last_totp_step = None
         admin.mfa_enrolled_at = None
         admin.sessions_revoked_at = now_dt
+
+        active_sessions = db.scalars(
+            select(PlatformAdminSession).where(
+                PlatformAdminSession.admin_id == admin.id,
+                PlatformAdminSession.revoked_at.is_(None),
+            )
+        ).all()
+        for sess in active_sessions:
+            sess.revoked_at = now_dt
+            sess.revoked_reason = "mfa_breakglass_reset"
 
         record_platform_security_event(
             db,

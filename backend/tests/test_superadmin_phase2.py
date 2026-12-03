@@ -147,6 +147,7 @@ def sa_env():
     sa_id = uuid.uuid4()
     sa_uid = uuid.uuid4()
     sa_email = f"sa-{uuid.uuid4().hex[:8]}@opsmind-platform.io"
+    sa_sid = uuid.uuid4()
     with eng.begin() as conn:
         conn.execute(text("ALTER TABLE platform_admins DISABLE TRIGGER trg_protect_platform_admin"))
         conn.execute(text("DELETE FROM platform_admins"))
@@ -157,12 +158,20 @@ def sa_env():
             ),
             {"id": sa_id, "uid": sa_uid, "email": sa_email},
         )
+        conn.execute(
+            text(
+                "INSERT INTO platform_admin_sessions (sid, admin_id, current_jti_hash, mfa, expires_at) "
+                "VALUES (:sid, :aid, :jh, false, now() + interval '12 hours')"
+            ),
+            {"sid": sa_sid, "aid": sa_id, "jh": "0" * 64},
+        )
         conn.execute(text("ALTER TABLE platform_admins ENABLE TRIGGER trg_protect_platform_admin"))
 
     sa_tok, _ = encode_superadmin_access_token(
         admin_id=sa_id,
         supabase_user_id=sa_uid,
         email=sa_email,
+        sid=sa_sid,
         settings=get_settings(),
     )
     created_tenants: list[uuid.UUID] = []
@@ -1719,9 +1728,46 @@ def _run_auth_mfa_flow(s: _Sweep):
     ]
 
 
+def _run_auth_sessions_flow(s: _Sweep):
+    extra_sid = uuid.uuid4()
+    with s.sa_env["engine"].begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO platform_admin_sessions (sid, admin_id, current_jti_hash, mfa, expires_at) "
+                "VALUES (:sid, :aid, :jh, false, now() + interval '12 hours')"
+            ),
+            {"sid": extra_sid, "aid": s.sa_env["sa_id"], "jh": "a" * 64},
+        )
+    listed = s.client.get("/superadmin/auth/sessions", headers=s.sa_env["headers"])
+    revoked = s.client.post(
+        f"/superadmin/auth/sessions/{extra_sid}/revoke",
+        json={"reason": "Leak sweep revoke"},
+        headers=s.sa_env["headers"],
+    )
+    revoked_all = s.client.post(
+        "/superadmin/auth/sessions/revoke-all",
+        json={"reason": "Leak sweep revoke all", "keep_current": True},
+        headers=s.sa_env["headers"],
+    )
+    return [
+        ("sessions-list", listed, 200),
+        ("session-revoke", revoked, 200),
+        ("sessions-revoke-all", revoked_all, 200),
+    ]
+
+
 _LEAK_SCENARIOS = [
     _LeakScenario("auth-login-refresh", (("POST", "/superadmin/auth/login"), ("POST", "/superadmin/auth/refresh")),
                   _run_auth_login_and_refresh),
+    _LeakScenario(
+        "auth-sessions",
+        (
+            ("GET", "/superadmin/auth/sessions"),
+            ("POST", "/superadmin/auth/sessions/{sid}/revoke"),
+            ("POST", "/superadmin/auth/sessions/revoke-all"),
+        ),
+        _run_auth_sessions_flow,
+    ),
     _LeakScenario(
         "auth-mfa-flow",
         (

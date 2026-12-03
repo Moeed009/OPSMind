@@ -18,6 +18,8 @@ from app.core.superadmin_security import (
 from app.core.totp import (
     build_otpauth_uri,
     compute_totp,
+    decrypt_totp_secret,
+    encrypt_totp_secret,
     generate_totp_secret,
     verify_totp,
 )
@@ -34,6 +36,7 @@ def mfa_env():
     sa_id = uuid.uuid4()
     sa_uid = uuid.uuid4()
     sa_email = f"sa-mfa-{uuid.uuid4().hex[:8]}@opsmind-platform.io"
+    sa_sid = uuid.uuid4()
     with eng.begin() as conn:
         conn.execute(text("ALTER TABLE platform_admins DISABLE TRIGGER trg_protect_platform_admin"))
         conn.execute(text("DELETE FROM platform_admins"))
@@ -44,9 +47,16 @@ def mfa_env():
             ),
             {"id": sa_id, "uid": sa_uid, "email": sa_email},
         )
+        conn.execute(
+            text(
+                "INSERT INTO platform_admin_sessions (sid, admin_id, current_jti_hash, mfa, expires_at) "
+                "VALUES (:sid, :aid, :jh, false, now() + interval '12 hours')"
+            ),
+            {"sid": sa_sid, "aid": sa_id, "jh": "0" * 64},
+        )
         conn.execute(text("ALTER TABLE platform_admins ENABLE TRIGGER trg_protect_platform_admin"))
     sa_tok, _ = encode_superadmin_access_token(
-        admin_id=sa_id, supabase_user_id=sa_uid, email=sa_email, settings=get_settings()
+        admin_id=sa_id, supabase_user_id=sa_uid, email=sa_email, sid=sa_sid, settings=get_settings()
     )
     yield {
         "engine": eng,
@@ -118,6 +128,28 @@ def test_totp_rfc6238_window_and_replay_protection() -> None:
     assert verify_totp(secret, code_curr, last_used_step=step, now=base_ts) is None
     assert verify_totp(secret, code_prev, last_used_step=step, now=base_ts) is None
     assert verify_totp(secret, code_next, last_used_step=step, now=base_ts) == step + 1
+
+
+def test_totp_secret_crypto_reads_keyring_from_settings_not_os_environ(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: .env-loaded Settings must work even when os.environ lacks CONNECTOR_ENCRYPTION_KEYS."""
+    from types import SimpleNamespace
+
+    from app.connectors import crypto
+
+    fake_settings = SimpleNamespace(
+        connector_encryption_keys=f'{{"env-k1": "{crypto.generate_key()}"}}',
+        connector_encryption_current_key_id="env-k1",
+    )
+    monkeypatch.delenv("CONNECTOR_ENCRYPTION_KEYS", raising=False)
+    monkeypatch.delenv("CONNECTOR_ENCRYPTION_CURRENT_KEY_ID", raising=False)
+    with patch("app.core.totp.get_settings", return_value=fake_settings):
+        aid = uuid.uuid4()
+        secret = generate_totp_secret()
+        ct, kid = encrypt_totp_secret(secret, admin_id=aid)
+        assert kid == "env-k1"
+        assert decrypt_totp_secret(ct, kid, admin_id=aid) == secret
 
 
 # ---------------------------------------------------------------------------
@@ -408,10 +440,24 @@ def test_refresh_requires_mfa_claim_when_admin_has_mfa_enabled(mfa_env) -> None:
     assert "set-cookie" in r_reject.headers
 
     # Refresh token WITH mfa=True succeeds and preserves mfa=True
+    from app.core.superadmin_security import hash_jti
+
+    mfa_sid = uuid.uuid4()
+    mfa_jti = uuid.uuid4().hex
+    with mfa_env["engine"].begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO platform_admin_sessions (sid, admin_id, current_jti_hash, mfa, expires_at) "
+                "VALUES (:sid, :aid, :jh, true, now() + interval '12 hours')"
+            ),
+            {"sid": mfa_sid, "aid": mfa_env["sa_id"], "jh": hash_jti(mfa_jti)},
+        )
     rt_mfa, _ = encode_superadmin_refresh_token(
         admin_id=mfa_env["sa_id"],
         supabase_user_id=mfa_env["sa_uid"],
         email=mfa_env["sa_email"],
+        sid=mfa_sid,
+        jti=mfa_jti,
         mfa=True,
         settings=get_settings(),
     )
