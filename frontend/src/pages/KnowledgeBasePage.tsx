@@ -66,6 +66,15 @@ export default function KnowledgeBasePage() {
     enabled: Boolean(active?.id),
   });
 
+  const openForm = () => {
+    setFormError(null);
+    setScope(isCompanyAdmin ? 'company_shared' : 'department_private');
+    if (!isCompanyAdmin && writableDepartments[0]) {
+      setDepartmentId(writableDepartments[0].id);
+    }
+    setFormOpen(true);
+  };
+
   const resetForm = () => {
     setTitle('');
     setContent('');
@@ -187,16 +196,7 @@ export default function KnowledgeBasePage() {
               </Select>
             )}
             {canEdit && (
-              <Button
-                onClick={() => {
-                  setFormError(null);
-                  setScope(isCompanyAdmin ? 'company_shared' : 'department_private');
-                  if (!isCompanyAdmin && writableDepartments[0]) {
-                    setDepartmentId(writableDepartments[0].id);
-                  }
-                  setFormOpen(true);
-                }}
-              >
+              <Button onClick={openForm}>
                 <Plus className="h-4 w-4" />
                 Add document
               </Button>
@@ -224,7 +224,7 @@ export default function KnowledgeBasePage() {
           description="Add company SOPs and policies so AI steps answer from your own material."
           action={
             canEdit ? (
-              <Button size="sm" onClick={() => setFormOpen(true)}>
+              <Button size="sm" onClick={openForm}>
                 <Plus className="h-4 w-4" />
                 Add document
               </Button>
@@ -406,7 +406,7 @@ export default function KnowledgeBasePage() {
               onChange={(e) => setDepartmentId(e.target.value)}
             >
               <option value="">Select department</option>
-              {departments.map((d) => (
+              {writableDepartments.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name}
                 </option>

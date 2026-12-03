@@ -1,4 +1,3 @@
-import { useQueryClient } from '@tanstack/react-query';
 import { Building2, Check, ChevronsUpDown } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useActiveTenant } from '../lib/hooks';
@@ -18,7 +17,6 @@ function WorkspaceGlyph({ name }: { name: string }) {
 
 export default function TenantSwitcher() {
   const { tenants, active } = useActiveTenant();
-  const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
@@ -99,14 +97,8 @@ export default function TenantSwitcher() {
                   role="option"
                   aria-selected={isSelected}
                   onClick={() => {
-                    if (t.id !== active.id) {
-                      const isTenantQuery = (q: { queryKey: readonly unknown[] }) =>
-                        q.queryKey[0] !== 'me';
-                      setTenantId(t.id);
-                      void queryClient.cancelQueries({ predicate: isTenantQuery });
-                      queryClient.removeQueries({ type: 'inactive', predicate: isTenantQuery });
-                      void queryClient.resetQueries({ predicate: isTenantQuery });
-                    }
+                    // main.tsx resets cached tenant data on every tenant change.
+                    if (t.id !== active.id) setTenantId(t.id);
                     setOpen(false);
                   }}
                   className={`flex h-8 w-full cursor-pointer items-center justify-between rounded-[var(--radius-md)] px-2.5 text-[13px] transition-colors ${

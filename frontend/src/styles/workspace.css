@@ -156,16 +156,16 @@ html[data-surface='workspace'] input:is([type='checkbox'], [type='radio']) {
     transform: translateX(100%);
   }
 }
-.ws-fade {
+html[data-surface='workspace'] .ws-fade {
   animation: ws-fade 140ms ease-out;
 }
-.ws-pop {
+html[data-surface='workspace'] .ws-pop {
   animation: ws-pop 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.ws-slide-left {
+html[data-surface='workspace'] .ws-slide-left {
   animation: ws-slide-left 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.ws-slide-right {
+html[data-surface='workspace'] .ws-slide-right {
   animation: ws-slide-right 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 

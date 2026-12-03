@@ -22,6 +22,7 @@ import {
   type AppNotification,
 } from '../lib/notificationsApi';
 import { timeAgo } from '../lib/runStatus';
+import { isSafeInternalPath } from '../lib/safePath';
 import { Alert, Skeleton } from './kit';
 
 function SeverityIcon({ severity }: { severity: AppNotification['severity'] }) {
@@ -100,7 +101,7 @@ export default function NotificationBell() {
     if (!item.is_read) {
       markReadMut.mutate(item.id);
     }
-    if (item.link_url) {
+    if (isSafeInternalPath(item.link_url)) {
       navigate(item.link_url);
     }
   };

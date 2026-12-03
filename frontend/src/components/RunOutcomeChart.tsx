@@ -66,7 +66,7 @@ export function RunOutcomeChart({ runs, truncated }: { runs: WorkflowRun[]; trun
                       key={series.key}
                       className="w-[60%] max-w-6 shrink-0"
                       style={{
-                        height: `calc(${(bucket[series.key] / ceiling) * 100}% - ${i > 0 ? 2 : 0}px)`,
+                        height: `max(3px, calc(${(bucket[series.key] / ceiling) * 100}% - ${i > 0 ? 2 : 0}px))`,
                         marginBottom: i > 0 ? 2 : 0,
                         background: series.color,
                         borderRadius: i === segments.length - 1 ? '4px 4px 0 0' : 0,

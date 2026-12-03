@@ -81,9 +81,10 @@ export function Field(props: FieldProps) {
 export interface TextareaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
   label?: string;
   hint?: string;
+  error?: string;
 }
 
-export function Textarea({ label, hint, className = '', id: providedId, ...rest }: TextareaProps) {
+export function Textarea({ label, hint, error, className = '', id: providedId, ...rest }: TextareaProps) {
   const generatedId = useId();
   const id = providedId ?? generatedId;
   return (
@@ -95,15 +96,20 @@ export function Textarea({ label, hint, className = '', id: providedId, ...rest 
       )}
       <textarea
         id={id}
-        aria-describedby={hint ? `${id}-hint` : undefined}
-        className={`${BASE_INPUT_CLASSES.replace('h-9 ', 'min-h-20 py-2 leading-relaxed ')} ${className}`}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `${id}-error` : hint ? `${id}-hint` : undefined}
+        className={`${BASE_INPUT_CLASSES.replace('h-9 ', 'min-h-20 py-2 leading-relaxed ')} ${error ? 'border-[var(--danger)]' : ''} ${className}`}
         {...rest}
       />
-      {hint && (
+      {error ? (
+        <p id={`${id}-error`} role="alert" className="text-xs font-medium text-[var(--danger)]">
+          {error}
+        </p>
+      ) : hint ? (
         <p id={`${id}-hint`} className="text-xs text-[var(--text-subtle)]">
           {hint}
         </p>
-      )}
+      ) : null}
     </div>
   );
 }

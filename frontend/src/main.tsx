@@ -25,7 +25,9 @@ const queryClient = new QueryClient({
 
 // F4-01: a tenant switch (in this tab or another) must never show the previous tenant's cached data.
 subscribeTenant(() => {
-  void queryClient.resetQueries();
+  void queryClient.resetQueries({ predicate: (query) => query.queryKey[0] !== 'me' });
+  // The account itself is not tenant data: refresh it without blanking the whole app.
+  void queryClient.invalidateQueries({ queryKey: ['me'] });
 });
 
 createRoot(document.getElementById('root')!).render(

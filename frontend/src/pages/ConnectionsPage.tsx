@@ -133,16 +133,14 @@ export function ConnectionsPage() {
       setIsReassign(true);
       setProvider(prefill.provider);
       setExternalAccountId(prefill.external_account_id ?? '');
-      setDepartmentId(adminDepts[0]?.id ?? departments[0]?.id ?? '');
+      setDepartmentId(adminDepts[0]?.id ?? '');
       setConnectMode('direct');
     } else {
       setIsReassign(false);
       setProvider('gmail');
       setExternalAccountId('');
       setDepartmentId(
-        deptFilter !== 'all' && deptFilter !== 'unassigned'
-          ? deptFilter
-          : (adminDepts[0]?.id ?? departments[0]?.id ?? ''),
+        adminDepts.some((d) => d.id === deptFilter) ? deptFilter : (adminDepts[0]?.id ?? ''),
       );
       setConnectMode('direct');
     }

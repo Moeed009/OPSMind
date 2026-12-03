@@ -38,8 +38,11 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { ActionParamFields } from '../components/ActionParamFields';
 import { CustomWorkflowNode } from '../components/CustomWorkflowNode';
+import { LabelsField } from '../components/LabelsField';
 import { ScheduleEditor } from '../components/ScheduleEditor';
+import { SchemaField } from '../components/SchemaField';
 import {
   Alert,
   Badge,
@@ -54,6 +57,7 @@ import {
   Textarea,
   useToast,
 } from '../components/kit';
+import { paramsForAction } from '../lib/actionParams';
 import { getErrorMessage } from '../lib/api';
 import { useConnections } from '../lib/connectionsApi';
 import { useDepartmentDashboard } from '../lib/departmentsApi';
@@ -473,7 +477,7 @@ export default function DeptWorkflowBuilderPage() {
   const selectedNode = definitionNodes.find((n) => n.id === selectedNodeId) ?? null;
 
   function patchSelectedNode(patch: Partial<DeptWorkflowNode>) {
-    if (!selectedNodeId) return;
+    if (!selectedNodeId || !isCanvasEditable) return;
     setNodes((nds) =>
       nds.map((n) => (n.id === selectedNodeId ? { ...n, data: { ...n.data, ...patch } } : n)),
     );
@@ -505,7 +509,7 @@ export default function DeptWorkflowBuilderPage() {
                   ? { role: 'reviewer', timeout_hours: 24 }
                   : type === 'wait'
                     ? { wait_seconds: 60 }
-                    : { action: availableActions[0]?.value ?? 'gmail.send_reply', params: { body: '' } };
+                    : { action: availableActions[0]?.value ?? 'gmail.send_reply', params: {} };
 
     const newNode: Node = {
       id: nid,
@@ -558,7 +562,7 @@ export default function DeptWorkflowBuilderPage() {
   ) {
     try {
       // F4-02: submit/activate/resume act on the saved definition, so persist unsaved edits first.
-      if (saveFirst && isDirty && canEdit) {
+      if (saveFirst && isDirty && isCanvasEditable) {
         await updateWf.mutateAsync({ definition: buildPayload(), expected_updated_at: wf?.updated_at });
         setBaselineJson(payloadJson);
       }
@@ -585,6 +589,7 @@ export default function DeptWorkflowBuilderPage() {
         input: aiSampleInput,
         prompt: selectedNode.prompt,
         labels: selectedNode.labels,
+        ...(selectedNode.type === 'extract' && { output_schema: selectedNode.output_schema }),
         confidence_threshold: selectedNode.confidence_threshold ?? 0,
         provider: selectedNode.provider ?? 'auto',
         model: selectedNode.model,
@@ -673,7 +678,7 @@ export default function DeptWorkflowBuilderPage() {
           {trigger.type === 'event' && (
             <Select
               label="Event source"
-              disabled={!canEdit}
+              disabled={!isCanvasEditable}
               value={trigger.source}
               onChange={(e) => setTrigger({ type: 'event', source: e.target.value })}
             >
@@ -720,7 +725,7 @@ export default function DeptWorkflowBuilderPage() {
               </p>
             </div>
             <div className="flex items-center gap-1">
-              {canEdit && (
+              {isCanvasEditable && (
                 <Button
                   type="button"
                   variant="ghost"
@@ -760,7 +765,7 @@ export default function DeptWorkflowBuilderPage() {
 
           <Input
             label="Label"
-            disabled={!canEdit}
+            disabled={!isCanvasEditable}
             value={selectedNode.label ?? ''}
             onChange={(e) => patchSelectedNode({ label: e.target.value })}
           />
@@ -772,30 +777,41 @@ export default function DeptWorkflowBuilderPage() {
               <Textarea
                 label="Prompt"
                 rows={4}
-                disabled={!canEdit}
+                disabled={!isCanvasEditable}
                 value={selectedNode.prompt ?? ''}
                 onChange={(e) => patchSelectedNode({ prompt: e.target.value })}
               />
               {selectedNode.type === 'classify' && (
-                <Input
-                  label="Labels (comma-separated)"
-                  disabled={!canEdit}
-                  value={(selectedNode.labels ?? []).join(', ')}
-                  onChange={(e) =>
-                    patchSelectedNode({
-                      labels: e.target.value
-                        .split(',')
-                        .map((s) => s.trim())
-                        .filter(Boolean),
-                    })
-                  }
+                <LabelsField
+                  key={`${selectedNode.id}:${hydrateTick}`}
+                  value={selectedNode.labels}
+                  disabled={!isCanvasEditable}
+                  onChange={(labels) => patchSelectedNode({ labels })}
+                />
+              )}
+              {selectedNode.type === 'extract' && (
+                <SchemaField
+                  key={`${selectedNode.id}:${hydrateTick}`}
+                  value={selectedNode.output_schema}
+                  disabled={!isCanvasEditable}
+                  onChange={(output_schema) => patchSelectedNode({ output_schema })}
+                />
+              )}
+              {selectedNode.type === 'agent' && (
+                <Textarea
+                  label="System prompt (optional)"
+                  rows={3}
+                  hint="Used only when Prompt is empty."
+                  disabled={!isCanvasEditable}
+                  value={selectedNode.system_prompt ?? ''}
+                  onChange={(e) => patchSelectedNode({ system_prompt: e.target.value || null })}
                 />
               )}
               {selectedNode.type === 'agent' && (
                 <label className="flex items-center gap-2 text-[13px] text-[var(--text)] cursor-pointer">
                   <input
                     type="checkbox"
-                    disabled={!canEdit}
+                    disabled={!isCanvasEditable}
                     checked={Boolean(selectedNode.require_sources)}
                     onChange={(e) => patchSelectedNode({ require_sources: e.target.checked })}
                   />
@@ -808,7 +824,7 @@ export default function DeptWorkflowBuilderPage() {
                 step="0.05"
                 min={0}
                 max={1}
-                disabled={!canEdit}
+                disabled={!isCanvasEditable}
                 value={selectedNode.confidence_threshold ?? 0}
                 onChange={(e) =>
                   patchSelectedNode({ confidence_threshold: Number(e.target.value) })
@@ -816,7 +832,7 @@ export default function DeptWorkflowBuilderPage() {
               />
               <Select
                 label="Provider"
-                disabled={!canEdit}
+                disabled={!isCanvasEditable}
                 value={selectedNode.provider ?? 'auto'}
                 onChange={(e) =>
                   patchSelectedNode({
@@ -830,7 +846,7 @@ export default function DeptWorkflowBuilderPage() {
               </Select>
               <Input
                 label="Model override (optional)"
-                disabled={!canEdit}
+                disabled={!isCanvasEditable}
                 value={selectedNode.model ?? ''}
                 onChange={(e) => patchSelectedNode({ model: e.target.value || null })}
               />
@@ -876,7 +892,7 @@ export default function DeptWorkflowBuilderPage() {
             <div className="space-y-3">
               <Select
                 label="Search in"
-                disabled={!canEdit}
+                disabled={!isCanvasEditable}
                 value={selectedNode.mode ?? 'knowledge'}
                 onChange={(e) =>
                   patchSelectedNode({ mode: e.target.value as 'knowledge' | 'aggregate_ops' })
@@ -887,7 +903,7 @@ export default function DeptWorkflowBuilderPage() {
               </Select>
               <Input
                 label="Query"
-                disabled={!canEdit}
+                disabled={!isCanvasEditable}
                 value={selectedNode.query_template ?? ''}
                 placeholder="{{trigger.text}}"
                 onChange={(e) => patchSelectedNode({ query_template: e.target.value })}
@@ -897,14 +913,14 @@ export default function DeptWorkflowBuilderPage() {
                 type="number"
                 min={1}
                 max={20}
-                disabled={!canEdit}
+                disabled={!isCanvasEditable}
                 value={selectedNode.top_k ?? 5}
                 onChange={(e) => patchSelectedNode({ top_k: Number(e.target.value) })}
               />
               <label className="flex items-center gap-2 text-[13px] text-[var(--text)] cursor-pointer">
                 <input
                   type="checkbox"
-                  disabled={!canEdit}
+                  disabled={!isCanvasEditable}
                   checked={selectedNode.include_company_shared ?? true}
                   onChange={(e) => patchSelectedNode({ include_company_shared: e.target.checked })}
                 />
@@ -918,15 +934,15 @@ export default function DeptWorkflowBuilderPage() {
               <Input
                 label="Wait (seconds)"
                 type="number"
-                min={0}
+                min={1}
                 max={86400}
-                disabled={!canEdit}
+                disabled={!isCanvasEditable}
                 value={selectedNode.wait_seconds ?? 60}
                 onChange={(e) => patchSelectedNode({ wait_seconds: Number(e.target.value) })}
               />
               <Input
                 label="Until expression (optional)"
-                disabled={!canEdit}
+                disabled={!isCanvasEditable}
                 value={selectedNode.until_expression ?? ''}
                 placeholder="trigger.ready == true"
                 onChange={(e) => patchSelectedNode({ until_expression: e.target.value || null })}
@@ -937,7 +953,7 @@ export default function DeptWorkflowBuilderPage() {
           {selectedNode.type === 'condition' && (
             <Input
               label="Expression"
-              disabled={!canEdit}
+              disabled={!isCanvasEditable}
               value={selectedNode.expression ?? ''}
               placeholder="ai_1.score >= 70"
               onChange={(e) => patchSelectedNode({ expression: e.target.value })}
@@ -948,7 +964,7 @@ export default function DeptWorkflowBuilderPage() {
             <div className="space-y-3">
               <Select
                 label="Who can approve"
-                disabled={!canEdit}
+                disabled={!isCanvasEditable}
                 value={selectedNode.role ?? 'reviewer'}
                 onChange={(e) =>
                   patchSelectedNode({ role: e.target.value as 'reviewer' | 'admin' })
@@ -962,7 +978,7 @@ export default function DeptWorkflowBuilderPage() {
                 type="number"
                 min={1}
                 max={720}
-                disabled={!canEdit}
+                disabled={!isCanvasEditable}
                 value={selectedNode.timeout_hours ?? ''}
                 onChange={(e) =>
                   patchSelectedNode({
@@ -977,61 +993,40 @@ export default function DeptWorkflowBuilderPage() {
             <div className="space-y-3">
               <Select
                 label="Action"
-                disabled={!canEdit}
+                disabled={!isCanvasEditable}
                 value={selectedNode.action ?? ''}
-                onChange={(e) => patchSelectedNode({ action: e.target.value })}
-              >
-                {availableActions.length === 0 ? (
-                  <option value={selectedNode.action ?? ''}>
-                    {selectedNode.action || 'No connected action providers'}
-                  </option>
-                ) : (
-                  availableActions.map((act) => (
-                    <option key={act.value} value={act.value}>
-                      {act.label}
-                    </option>
-                  ))
-                )}
-              </Select>
-              <Textarea
-                label="Message"
-                rows={5}
-                disabled={!canEdit}
-                value={String(selectedNode.params?.body ?? selectedNode.params?.message ?? '')}
                 onChange={(e) =>
                   patchSelectedNode({
-                    params: { ...(selectedNode.params ?? {}), body: e.target.value },
+                    action: e.target.value,
+                    params: paramsForAction(
+                      selectedNode.params ?? {},
+                      selectedNode.action,
+                      e.target.value,
+                    ),
                   })
                 }
+              >
+                {!availableActions.some((act) => act.value === selectedNode.action) && (
+                  <option value={selectedNode.action ?? ''}>
+                    {selectedNode.action
+                      ? `${selectedNode.action} (not connected)`
+                      : 'No connected action providers'}
+                  </option>
+                )}
+                {availableActions.map((act) => (
+                  <option key={act.value} value={act.value}>
+                    {act.label}
+                  </option>
+                ))}
+              </Select>
+              <ActionParamFields
+                key={`${selectedNode.id}:${selectedNode.action ?? ''}`}
+                action={selectedNode.action}
+                params={selectedNode.params ?? {}}
+                disabled={!isCanvasEditable}
+                previousNodeIds={previousNodeIds}
+                onChange={(params) => patchSelectedNode({ params })}
               />
-              {previousNodeIds.length > 0 && (
-                <div className="space-y-1.5">
-                  <span className="block text-xs text-[var(--text-muted)]">
-                    Insert output from a step
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {previousNodeIds.map((pid) => (
-                      <button
-                        key={pid}
-                        type="button"
-                        disabled={!canEdit}
-                        onClick={() => {
-                          const curr = String(selectedNode.params?.body ?? '');
-                          patchSelectedNode({
-                            params: {
-                              ...(selectedNode.params ?? {}),
-                              body: `${curr}{{${pid}.text}}`,
-                            },
-                          });
-                        }}
-                        className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-muted)] px-2 py-1 font-mono text-[11px] text-[var(--text)] hover:border-[var(--primary)] cursor-pointer"
-                      >
-                        {`{{${pid}.text}}`}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           )}
         </div>

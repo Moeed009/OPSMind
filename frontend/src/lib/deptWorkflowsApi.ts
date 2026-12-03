@@ -319,6 +319,7 @@ export function useTestDeptAi(deptId: string) {
       input: unknown;
       prompt?: string | null;
       labels?: string[] | null;
+      output_schema?: Record<string, unknown> | null;
       confidence_threshold?: number;
       provider?: 'auto' | 'groq' | 'gemini';
       model?: string | null;

@@ -222,7 +222,12 @@ export default function SettingsPage() {
   const { active } = useActiveTenant();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [banner, setBanner] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  // Stripe returns through a full page load, so the cancel notice is known at mount.
+  const [banner, setBanner] = useState<{ kind: 'success' | 'error'; text: string } | null>(() =>
+    searchParams.get('billing') === 'canceled'
+      ? { kind: 'error', text: 'Stripe checkout was canceled. No charges were made.' }
+      : null,
+  );
   const [upgradingPlan, setUpgradingPlan] = useState<'starter' | 'pro' | null>(null);
 
   const canManageSettings = active?.role === 'owner' || active?.role === 'admin';
@@ -255,7 +260,6 @@ export default function SettingsPage() {
           setSearchParams({}, { replace: true });
         });
     } else if (billingParam === 'canceled') {
-      setBanner({ kind: 'error', text: 'Stripe checkout was canceled. No charges were made.' });
       setSearchParams({}, { replace: true });
     }
   }, [searchParams, setSearchParams, isOwner, queryClient]);

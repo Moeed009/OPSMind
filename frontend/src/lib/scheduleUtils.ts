@@ -211,8 +211,8 @@ export function validateNodeConfig(
       errs.push('Top K must be between 1 and 20.');
     }
   } else if (node.type === 'wait') {
-    if (node.wait_seconds !== undefined && (node.wait_seconds < 0 || node.wait_seconds > 86400)) {
-      errs.push('Wait seconds must be between 0 and 86400.');
+    if (node.wait_seconds !== undefined && (node.wait_seconds < 1 || node.wait_seconds > 86400)) {
+      errs.push('Wait seconds must be between 1 and 86400.');
     }
   } else if (node.type === 'condition') {
     if (!node.expression || !node.expression.trim()) {

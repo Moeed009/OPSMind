@@ -24,6 +24,7 @@ export function Dialog({
       <RadixDialog.Portal>
         <RadixDialog.Overlay className="fixed inset-0 z-50 ws-fade bg-black/45" />
         <RadixDialog.Content
+          {...(!description && { 'aria-describedby': undefined })}
           className={`fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 ${maxWidth} ws-pop flex max-h-[calc(100dvh-2rem)] flex-col rounded-[var(--radius-2xl)] border border-[var(--border)] bg-[var(--surface-elevated)] shadow-[var(--shadow-lg)] focus:outline-none`}
         >
           <div className="flex shrink-0 items-start justify-between gap-4 px-6 pt-5">
