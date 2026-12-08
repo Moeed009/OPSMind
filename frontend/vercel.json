@@ -5,8 +5,16 @@
       "destination": "https://opsmind-production-cfb608f8.up.railway.app/auth/:path*"
     },
     {
+      "source": "/billing",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/billing"
+    },
+    {
       "source": "/billing/:path*",
       "destination": "https://opsmind-production-cfb608f8.up.railway.app/billing/:path*"
+    },
+    {
+      "source": "/connections",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/connections"
     },
     {
       "source": "/connections/:path*",
