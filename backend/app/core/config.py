@@ -125,6 +125,8 @@ class Settings(BaseSettings):
     smtp_from_name: str = "OpsMind"
     smtp_use_tls: bool = True
     smtp_use_ssl: bool = False
+    resend_api_key: str = ""
+    resend_from_email: str = "onboarding@resend.dev"
 
     @model_validator(mode="after")
     def _require_secure_cookies_in_production(self) -> "Settings":
