@@ -127,6 +127,8 @@ class Settings(BaseSettings):
     smtp_use_ssl: bool = False
     resend_api_key: str = ""
     resend_from_email: str = "onboarding@resend.dev"
+    brevo_api_key: str = ""
+    brevo_from_email: str = ""
 
     @model_validator(mode="after")
     def _require_secure_cookies_in_production(self) -> "Settings":

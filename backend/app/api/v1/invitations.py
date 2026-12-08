@@ -171,10 +171,23 @@ def complete_invitation(
     try:
         session_data = auth_svc.login(invited_email, password)
     except SupabaseAuthError as exc:
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED,
-            "An account with this email already exists. Please enter your existing password.",
-        ) from exc
+        session_data = None
+        try:
+            existing_user = auth_svc.list_admin_users_by_email(invited_email)
+            if (
+                existing_user
+                and existing_user.get("invited_at")
+                and not existing_user.get("last_sign_in_at")
+            ):
+                auth_svc.admin_set_password(existing_user["id"], password)
+                session_data = auth_svc.login(invited_email, password)
+        except Exception:
+            session_data = None
+        if session_data is None:
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED,
+                "An account with this email already exists. Please enter your existing password.",
+            ) from exc
 
     user_data = _extract_user(session_data)
     _sync_local_user(user_data)
