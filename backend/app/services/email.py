@@ -492,7 +492,29 @@ def send_invitation_email(
         f"You have been invited to join {clean_tenant_name} on OpsMind as {role}.\n"
         f"Accept your invite here: {accept_url}\nValid for 7 days."
     )
-    return send_email(to_email, subject, html_content, text_content, config)
+    sent, msg = send_email(to_email, subject, html_content, text_content, config)
+    if (not sent or "simulated" in msg.lower()) and settings.supabase_url and settings.supabase_service_role_key:
+        from app.services.supabase_auth import SupabaseAuthError, SupabaseAuthService
+
+        try:
+            supa = SupabaseAuthService()
+            try:
+                supa.invite_user_by_email(
+                    to_email,
+                    redirect_to=accept_url,
+                    data={"tenant_name": clean_tenant_name, "role": role},
+                )
+            except SupabaseAuthError as exc:
+                err_text = exc.message.lower()
+                if "already" in err_text or "registered" in err_text or "exists" in err_text:
+                    supa.send_magic_link(to_email, redirect_to=accept_url)
+                else:
+                    raise
+            logger.info("Invitation email sent via Supabase to %s", to_email)
+            return True, "Invitation email sent via Supabase."
+        except Exception as exc:
+            logger.warning("Supabase invitation email fallback failed for %s: %s", to_email, exc)
+    return sent, msg
 
 
 def send_password_reset_email(

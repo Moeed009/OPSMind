@@ -37,6 +37,7 @@ HERMETIC_BLANK_ENV_VARS: tuple[str, ...] = (
     "SMTP_USERNAME",
     "SMTP_PASSWORD",
     "RESEND_API_KEY",
+    "BREVO_API_KEY",
 )
 
 

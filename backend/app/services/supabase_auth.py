@@ -99,6 +99,40 @@ class SupabaseAuthService:
             use_service_role=True,
         )
 
+    def invite_user_by_email(
+        self,
+        email: str,
+        *,
+        redirect_to: str,
+        data: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"email": email.strip().lower()}
+        if data:
+            payload["data"] = data
+        return self._request(
+            "POST",
+            "invite",
+            query="?" + urlencode({"redirect_to": redirect_to}),
+            payload=payload,
+            use_service_role=True,
+        )
+
+    def send_magic_link(self, email: str, *, redirect_to: str) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "otp",
+            query="?" + urlencode({"redirect_to": redirect_to}),
+            payload={"email": email.strip().lower(), "create_user": False},
+        )
+
+    def admin_set_password(self, user_id: Any, password: str) -> dict[str, Any]:
+        return self._request(
+            "PUT",
+            f"admin/users/{user_id}",
+            payload={"password": password, "email_confirm": True},
+            use_service_role=True,
+        )
+
     def login(self, email: str, password: str) -> dict[str, Any]:
         return self._request(
             "POST",
