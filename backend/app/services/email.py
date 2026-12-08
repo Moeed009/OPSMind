@@ -13,6 +13,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Any
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -52,10 +53,14 @@ class EmailConfig:
     use_tls: bool = True
     use_ssl: bool = False
     is_active: bool = True
+    resend_api_key: str = ""
 
     @property
     def is_configured(self) -> bool:
-        return bool(self.smtp_host and self.smtp_host.strip())
+        return bool(
+            (self.smtp_host and self.smtp_host.strip())
+            or (self.resend_api_key and self.resend_api_key.strip())
+        )
 
 
 _SMTP_SECRET_PREFIX = "enc:v1:"
@@ -184,16 +189,19 @@ def decrypt_smtp_password(stored: str | None, tenant_id: uuid.UUID) -> str:
 
 def _system_email_config() -> EmailConfig:
     settings = get_settings()
+    use_resend = bool(settings.resend_api_key.strip() and not settings.smtp_host.strip())
+    from_email = settings.resend_from_email if use_resend else settings.smtp_from_email
     return EmailConfig(
         smtp_host=settings.smtp_host,
         smtp_port=settings.smtp_port,
         smtp_username=settings.smtp_username,
         smtp_password=settings.smtp_password,
-        from_email=settings.smtp_from_email,
+        from_email=from_email,
         from_name=settings.smtp_from_name,
         use_tls=settings.smtp_use_tls,
         use_ssl=settings.smtp_use_ssl,
         is_active=True,
+        resend_api_key=settings.resend_api_key,
     )
 
 
@@ -251,6 +259,55 @@ class _PinnedSMTP_SSL(smtplib.SMTP_SSL):  # noqa: N801
         return self.context.wrap_socket(raw, server_hostname=self._host)
 
 
+def _send_via_resend(
+    *,
+    api_key: str,
+    from_name: str,
+    from_email: str,
+    to_email: str,
+    subject: str,
+    html_content: str,
+    text_content: str | None = None,
+) -> tuple[bool, str]:
+    safe_subject = _sanitize_header_value(subject)
+    safe_from_name = _sanitize_header_value(from_name) or "OpsMind"
+    safe_from_email = _sanitize_header_value(from_email) or "onboarding@resend.dev"
+    safe_to_email = _sanitize_header_value(to_email)
+    payload: dict[str, Any] = {
+        "from": f"{safe_from_name} <{safe_from_email}>",
+        "to": [safe_to_email],
+        "subject": safe_subject,
+        "html": html_content,
+    }
+    if text_content:
+        payload["text"] = text_content
+    try:
+        resp = httpx.post(
+            "https://api.resend.com/emails",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=12.0,
+        )
+        if 200 <= resp.status_code < 300:
+            logger.info("Email sent via Resend to %s: '%s'", safe_to_email, safe_subject)
+            return True, "Email sent successfully."
+        detail = ""
+        try:
+            body = resp.json()
+            if isinstance(body, dict):
+                detail = str(body.get("message") or body.get("error") or "")
+        except ValueError:
+            detail = resp.text[:200]
+        logger.error("Resend API error (%s): %s", resp.status_code, detail)
+        return False, detail or f"Resend email delivery failed (HTTP {resp.status_code})."
+    except httpx.HTTPError as exc:
+        logger.error("Resend HTTP error: %s", exc)
+        return False, "Could not reach Resend email API."
+
+
 def send_email(
     to_email: str,
     subject: str,
@@ -272,6 +329,17 @@ def send_email(
             config.from_email,
         )
         return True, "Email delivery simulated (SMTP server not configured)."
+
+    if config.resend_api_key and not config.smtp_host:
+        return _send_via_resend(
+            api_key=config.resend_api_key.strip(),
+            from_name=config.from_name,
+            from_email=config.from_email,
+            to_email=to_email,
+            subject=subject,
+            html_content=html_content,
+            text_content=text_content,
+        )
 
     try:
         validated_ips = validate_smtp_target(config.smtp_host, config.smtp_port)
