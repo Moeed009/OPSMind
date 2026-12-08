@@ -1,7 +1,3 @@
-"""Super Admin emergency controls: runs, workflow holds, polls, AI provider mode, storage cleanup.
-
-Metadata only: run input/output/error, workflow definitions and connection identities never leave here.
-"""
 from __future__ import annotations
 
 import logging
@@ -30,7 +26,6 @@ from app.db.models import (
     PlatformSecurityLog,
     Run,
     RunCancelRequest,
-    StorageCleanupJob,
     Tenant,
     Workflow,
     WorkflowVersion,
@@ -51,13 +46,11 @@ _ACTION_PAUSE = "superadmin.workflow_paused"
 _ACTION_RESUME = "superadmin.workflow_resumed"
 _ACTION_POLL = "superadmin.connection_poll_requested"
 _ACTION_AI = "superadmin.ai_control_changed"
-_ACTION_STORAGE_RETRY = "superadmin.storage_cleanup_retried"
 
 AI_OFF_PHRASE = "DISABLE AI"
 
 
 class _Audit:
-    """Writes the success row in the caller's transaction and failure rows in their own."""
 
     def __init__(
         self,
@@ -103,9 +96,6 @@ def _page(db: Session, stmt: Select, order_by: tuple, page: int, page_size: int)
         stmt.order_by(*order_by).offset((page - 1) * page_size).limit(page_size)
     ).all()
     return total, rows
-
-
-# ---------------------------------------------------------------- lists
 
 
 def list_runs(
@@ -229,9 +219,6 @@ def list_connections(
     return S.Paginated[S.OpsConnectionOut](items=items, total=total, page=page, page_size=page_size)
 
 
-# ---------------------------------------------------------------- cancel
-
-
 def request_run_cancel(
     db: Session, *, admin: PlatformAdmin, request: Request | None, run_id: uuid.UUID, reason: str
 ) -> S.RunCancelOut:
@@ -252,8 +239,6 @@ def request_run_cancel(
     if created is None:
         raise audit.reject(status.HTTP_409_CONFLICT, "Cancellation was already requested")
 
-    # Nobody is executing a run we can lock unless it is RUNNING (the lock is released at each
-    # checkpoint); a RUNNING or locked run is stopped by its own executor before the next node.
     state = "cancelling"
     run = db.scalar(select(Run).where(Run.id == run_id).with_for_update(skip_locked=True))
     if run is not None:
@@ -268,9 +253,6 @@ def request_run_cancel(
         db, tenant_id=str(row.tenant_id), previous_status=row.status.value, state=state
     )
     return S.RunCancelOut(run_id=run_id, state=state)
-
-
-# ---------------------------------------------------------------- pause / resume
 
 
 def _locked_workflow(db: Session, workflow_id: uuid.UUID) -> Workflow | None:
@@ -331,7 +313,6 @@ def pause_workflow(
 
 
 def _resume_blocker(db: Session, wf: Workflow, version: WorkflowVersion) -> str | None:
-    """Why the version cannot be republished, in fixed wording (never tenant-authored text)."""
     if db.scalar(select(Tenant.status).where(Tenant.id == wf.tenant_id)) != TenantStatus.ACTIVE:
         return "Company is not active"
     dept_status = db.scalar(select(Department.status).where(Department.id == wf.department_id))
@@ -368,7 +349,6 @@ def resume_workflow(
     if wf.platform_paused_at is None:
         raise audit.reject(status.HTTP_409_CONFLICT, "Workflow is not paused by the platform")
 
-    # A version paused for any other reason since then stays paused; only the hold is lifted.
     version = _version_in(
         db,
         wf.id,
@@ -390,17 +370,12 @@ def resume_workflow(
     return _control_out(db, wf)
 
 
-# ---------------------------------------------------------------- force poll
-
-
 def _cooldown_left(db: Session, connection_id: uuid.UUID) -> int:
-    """Seconds until another poll is allowed. A poll that could not be queued does not count."""
     last = db.execute(
         select(PlatformSecurityLog.created_at, PlatformSecurityLog.outcome)
         .where(
             PlatformSecurityLog.action == _ACTION_POLL,
             PlatformSecurityLog.target_id == str(connection_id),
-            # Refusals (404/409/429) are failures too, but say nothing about the last poll.
             (PlatformSecurityLog.outcome == "succeeded")
             | (PlatformSecurityLog.details["http_status"].as_integer() == 503),
         )
@@ -419,9 +394,7 @@ def force_poll(
     from app.workflows.tasks import poll_connector_task
 
     audit = _Audit(admin, request, _ACTION_POLL, "connection", connection_id, reason)
-    # Own transaction, so the audit row is committed before the task is enqueued.
     with get_platform_session_factory()() as db, db.begin():
-        # Serializes concurrent requests for one connection without locking the row polls update.
         db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"sa-poll:{connection_id}"))))
         row = db.execute(
             select(
@@ -460,9 +433,6 @@ def force_poll(
     return S.PollQueuedOut(connection_id=connection_id)
 
 
-# ---------------------------------------------------------------- AI provider mode
-
-
 def _ai_out(row: PlatformAiControl) -> S.AiControlOut:
     settings = get_settings()
     return S.AiControlOut(
@@ -495,7 +465,7 @@ def set_ai_control(
         )
     row = db.scalar(select(PlatformAiControl).with_for_update())
     previous = row.mode if row is not None else None
-    if row is None:  # setting a mode also repairs a missing row
+    if row is None:
         row = PlatformAiControl(mode="default")
         db.add(row)
         db.flush()
@@ -514,56 +484,3 @@ def set_ai_control(
     audit.succeeded(db, previous_mode=previous, mode=body.mode)
     db.flush()
     return _ai_out(row)
-
-
-# ---------------------------------------------------------------- storage cleanup
-
-
-def list_storage_jobs(
-    db: Session, *, job_status: str | None, page: int, page_size: int
-) -> S.Paginated[S.StorageJobOut]:
-    stmt = select(
-        StorageCleanupJob.id,
-        StorageCleanupJob.former_tenant_id,
-        StorageCleanupJob.status,
-        StorageCleanupJob.attempts,
-        StorageCleanupJob.next_attempt_at,
-        StorageCleanupJob.last_error,
-        StorageCleanupJob.created_at,
-    )
-    if job_status is not None:
-        stmt = stmt.where(StorageCleanupJob.status == job_status)
-    total, rows = _page(
-        db,
-        stmt,
-        (StorageCleanupJob.status, StorageCleanupJob.created_at, StorageCleanupJob.id),
-        page,
-        page_size,
-    )
-    items = [S.StorageJobOut(**r._mapping) for r in rows]
-    return S.Paginated[S.StorageJobOut](items=items, total=total, page=page, page_size=page_size)
-
-
-def retry_storage_job(
-    db: Session, *, admin: PlatformAdmin, request: Request | None, job_id: uuid.UUID, reason: str
-) -> S.StorageJobOut:
-    audit = _Audit(admin, request, _ACTION_STORAGE_RETRY, "storage_cleanup_job", job_id, reason)
-    job = db.scalar(select(StorageCleanupJob).where(StorageCleanupJob.id == job_id).with_for_update())
-    if job is None:
-        raise audit.reject(status.HTTP_404_NOT_FOUND, "Cleanup job not found")
-    if job.status != "dead":
-        raise audit.reject(status.HTTP_409_CONFLICT, "This job is still being retried automatically")
-    job.status = "pending"
-    job.attempts = 0
-    job.next_attempt_at = datetime.now(UTC)
-    audit.succeeded(db, former_tenant_id=str(job.former_tenant_id), last_error=job.last_error)
-    db.flush()
-    return S.StorageJobOut(
-        id=job.id,
-        former_tenant_id=job.former_tenant_id,
-        status=job.status,
-        attempts=job.attempts,
-        next_attempt_at=job.next_attempt_at,
-        last_error=job.last_error,
-        created_at=job.created_at,
-    )

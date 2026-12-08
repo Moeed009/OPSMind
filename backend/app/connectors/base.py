@@ -1,4 +1,3 @@
-"""Connector interfaces. `Connector` is for every provider; `OAuth2Connector` adds the OAuth bits."""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -36,7 +35,6 @@ class Health:
 
 @dataclass
 class TokenSet:
-    """Decrypted credential payload. Only ever persisted via crypto.encrypt()."""
     access_token: str
     refresh_token: str | None = None
     expires_at: float | None = None                
@@ -55,7 +53,6 @@ class ConnectedAccount:
     tokens: TokenSet
 
 def dedup_key(connection_id, provider: str, external_id: str) -> str:
-    """Tenant-scoped via connection_id; DB also enforces UNIQUE (tenant_id, dedup_key)."""
     return f"{connection_id}:{provider}:{external_id}"
 
 class Connector(ABC):
@@ -64,20 +61,19 @@ class Connector(ABC):
 
     @abstractmethod
     async def refresh(self, tokens: TokenSet) -> TokenSet:
-        """Return fresh tokens (no-op for API-key providers). Raise ReauthRequired on invalid_grant."""
+        pass
 
     @abstractmethod
     async def fetch_events(self, tokens: TokenSet, since_cursor: str | None) -> EventBatch: ...
 
     @abstractmethod
     async def revoke(self, tokens: TokenSet) -> None:
-        """Best-effort provider-side revocation."""
+        pass
 
     @abstractmethod
     async def health(self, tokens: TokenSet) -> Health: ...
 
     async def handle_webhook(self, headers: dict[str, str], body: bytes) -> list[Event]:
-        """Optional. Implementations MUST verify the provider signature before parsing."""
         raise NotImplementedError(f"{self.provider} does not support webhooks")
 
 class OAuth2Connector(Connector):
@@ -106,7 +102,7 @@ class OAuth2Connector(Connector):
 
     @abstractmethod
     async def fetch_account_id(self, tokens: TokenSet) -> str:
-        """e.g. Gmail address via users.getProfile."""
+        pass
 
     async def handle_callback(self, code: str, code_verifier: str, redirect_uri: str) -> ConnectedAccount:
         tokens = await self.exchange_code(code, code_verifier, redirect_uri)

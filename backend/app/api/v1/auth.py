@@ -339,7 +339,6 @@ def _resolve_password_reset_confirm(
 
 @router.get("/public-key", response_model=PublicKeyResponse)
 def get_auth_public_key() -> PublicKeyResponse:
-    """Returns RSA-OAEP public key for client-side zero-knowledge payload encryption."""
     return PublicKeyResponse(public_key=payload_crypto.public_key_pem)
 
 
@@ -456,9 +455,6 @@ def refresh(request: Request, response: Response) -> AuthSessionResponse | JSONR
             return _error_clearing_cookies(status.HTTP_403_FORBIDDEN, "This account is disabled")
         if user_row is not None and user_row.sessions_revoked_at is not None:
             cutoff = user_row.sessions_revoked_at.timestamp()
-            # Fail closed: once sessions_revoked_at is set, refresh requires a valid signed
-            # session-start cookie proving authentication occurred AFTER sessions_revoked_at,
-            # and any JWT `amr` original-auth timestamp must also be >= cutoff.
             revoked = (
                 cookie_auth_time is None
                 or cookie_auth_time < cutoff
@@ -539,7 +535,6 @@ def request_password_reset(payload: PasswordResetRequest, request: Request) -> M
         except SupabaseAuthError as exc:
             if exc.status_code == 429:
                 raise _provider_error(exc, operation="reset") from None
-            # Do not reveal whether the email exists in Supabase Auth.
             if exc.status_code in (400, 404, 422) and "not found" in exc.message.lower():
                 email_dispatched = True
             else:
@@ -664,7 +659,6 @@ def logout(request: Request, response: Response) -> Response:
                 try:
                     decode_token(access_token)
                 except AuthError:
-                    # If JWT verification fails (e.g. expired), only trust logout directly if no refresh token
                     access_usable = not bool(refresh_token)
 
                 if access_usable:

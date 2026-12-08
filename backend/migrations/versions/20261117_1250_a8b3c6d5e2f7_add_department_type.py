@@ -1,9 +1,3 @@
-"""add department_type enum column to departments
-
-Revision ID: a8b3c6d5e2f7
-Revises: f7a2b5c4d1e6
-Create Date: 2026-11-17 12:50:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa

@@ -70,7 +70,7 @@ class ServiceTests(unittest.TestCase):
             run(self.svc.revoke(MEMBER, v.id))
         with self.assertRaises(Forbidden):
             run(self.svc.poll(MEMBER, v.id))
-        self.assertEqual(len(run(self.svc.list(MEMBER))), 1)  # read is allowed
+        self.assertEqual(len(run(self.svc.list(MEMBER))), 1)
 
     def test_tenant_isolation(self):
         v = self.connect()
@@ -108,7 +108,7 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(self.fake.revoked)
         n = len(self.audit_log)
         run(self.svc.revoke(ADMIN, v.id))
-        self.assertEqual(len(self.audit_log), n)  # no duplicate audit
+        self.assertEqual(len(self.audit_log), n)
 
     def test_reconnect_after_revoke_reactivates(self):
         v = self.connect()
@@ -131,7 +131,6 @@ class ServiceTests(unittest.TestCase):
         )
         self.assertEqual(getattr(self.repo.conns[v1.id], "department_id", None), "dept-a")
 
-        # Connecting the same external account to another department creates an isolated connection
         v_b = run(
             self.svc.direct_connect(
                 ADMIN, "gmail", "shared@acme.com", {"access_token": "tok2"}, department_id="dept-b"
@@ -141,7 +140,6 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(getattr(self.repo.conns[v1.id], "department_id", None), "dept-a")
         self.assertEqual(getattr(self.repo.conns[v_b.id], "department_id", None), "dept-b")
 
-        # Reconnecting in the SAME department updates credentials in place
         v2 = run(
             self.svc.direct_connect(
                 ADMIN, "gmail", "shared@acme.com", {"access_token": "tok3"}, department_id="dept-a"
@@ -149,7 +147,6 @@ class ServiceTests(unittest.TestCase):
         )
         self.assertEqual(v2.id, v1.id)
 
-        # Revoking dept-a does not affect dept-b
         run(self.svc.revoke(ADMIN, v1.id))
         self.assertEqual(self.repo.conns[v_b.id].status, ConnectionStatus.CONNECTED)
 

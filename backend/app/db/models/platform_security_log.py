@@ -1,4 +1,3 @@
-"""Append-only platform security log model (strictly separate from tenant audit_logs)."""
 from __future__ import annotations
 
 import uuid

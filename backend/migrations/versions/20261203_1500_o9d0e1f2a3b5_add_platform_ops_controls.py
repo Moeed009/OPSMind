@@ -1,9 +1,3 @@
-"""Add run cancel requests and the platform-level workflow hold (Super Admin E2a).
-
-Revision ID: o9d0e1f2a3b5
-Revises: n8c9d0e1f2a4
-Create Date: 2026-12-03 15:00:00.000000
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -21,7 +15,6 @@ def upgrade() -> None:
     op.add_column(
         "workflows", sa.Column("platform_paused_at", sa.DateTime(timezone=True), nullable=True)
     )
-    # No FK to runs: a FK check would wait for the row lock an executing run holds.
     op.create_table(
         "run_cancel_requests",
         sa.Column("run_id", sa.Uuid(), nullable=False),
@@ -72,7 +65,6 @@ def upgrade() -> None:
         END $$;
         """
     )
-    # Workers only need to know that a request exists, never who asked or why.
     op.execute("GRANT SELECT (run_id, tenant_id) ON run_cancel_requests TO opsmind_app")
 
 

@@ -1,4 +1,3 @@
-"""Batch 2 regressions: expression safety, model allowlist, company-wide connection uniqueness."""
 from __future__ import annotations
 
 import asyncio
@@ -16,17 +15,17 @@ from app.db.models import Connection, Tenant
 from app.workflows.expression import UnsafeExpressionError, evaluate_expression, validate_expression
 
 
-def test_expression_type_mismatch_is_false_not_crash() -> None:  # F2-17
+def test_expression_type_mismatch_is_false_not_crash() -> None:
     assert evaluate_expression("trigger.amount > 5", {"trigger": {"amount": "ten"}}) is False
     assert evaluate_expression("trigger.amount > 5", {"trigger": {"amount": 10}}) is True
 
 
-def test_expression_length_is_capped() -> None:  # F2-17
+def test_expression_length_is_capped() -> None:
     with pytest.raises(UnsafeExpressionError, match="exceeds"):
         validate_expression("1 == 1 and " * 300 + "1 == 1")
 
 
-def test_unconfigured_model_override_is_rejected(monkeypatch) -> None:  # F3-13
+def test_unconfigured_model_override_is_rejected(monkeypatch) -> None:
     from app.ai.providers.dept_providers import GroqHttpProvider
 
     prov = GroqHttpProvider(api_key="test-key", default_model="openai/gpt-oss-20b")
@@ -34,7 +33,7 @@ def test_unconfigured_model_override_is_rejected(monkeypatch) -> None:  # F3-13
         asyncio.run(prov.generate(system_prompt="s", user_content="u", model_override="some/expensive-model"))
 
 
-def test_duplicate_live_company_wide_connection_is_rejected() -> None:  # F1-11
+def test_duplicate_live_company_wide_connection_is_rejected() -> None:
     engine = create_engine(get_settings().database_url, pool_pre_ping=True)
     tid = uuid.uuid4()
     try:
@@ -47,7 +46,6 @@ def test_duplicate_live_company_wide_connection_is_rejected() -> None:  # F1-11
             with Session(engine) as db, db.begin():
                 db.add(Connection(tenant_id=tid, provider="slack", display_name="B", external_account_id="T1",
                                   status=ConnectionStatus.HEALTHY))
-        # A revoked historical row for the same account is allowed.
         with Session(engine) as db, db.begin():
             db.add(Connection(tenant_id=tid, provider="slack", display_name="old", external_account_id="T1",
                               status=ConnectionStatus.REVOKED))
@@ -58,13 +56,13 @@ def test_duplicate_live_company_wide_connection_is_rejected() -> None:  # F1-11
         engine.dispose()
 
 
-def test_beat_engine_is_cached() -> None:  # F1-08
+def test_beat_engine_is_cached() -> None:
     from app.workflows.tasks import _beat_engine
 
     assert _beat_engine() is _beat_engine()
 
 
-def test_timer_resume_skips_rows_locked_by_another_worker() -> None:  # F2-12
+def test_timer_resume_skips_rows_locked_by_another_worker() -> None:
     from datetime import UTC, datetime, timedelta
 
     from sqlalchemy import select, text
@@ -96,10 +94,10 @@ def test_timer_resume_skips_rows_locked_by_another_worker() -> None:  # F2-12
             )
 
         with Session(engine) as holder, holder.begin():
-            holder.scalar(select(Run).where(Run.id == run_id).with_for_update())  # another worker holds it
+            holder.scalar(select(Run).where(Run.id == run_id).with_for_update())
             with Session(engine) as beat, beat.begin():
                 due = [rid for _t, rid in resume_due_timer_runs(beat)]
-                assert run_id not in due  # skipped, not blocked or double-processed
+                assert run_id not in due
         with Session(engine) as beat, beat.begin():
             assert run_id in [rid for _t, rid in resume_due_timer_runs(beat)]
             assert beat.get(Run, run_id).status == RunStatus.QUEUED
@@ -111,7 +109,7 @@ def test_timer_resume_skips_rows_locked_by_another_worker() -> None:  # F2-12
         engine.dispose()
 
 
-def test_vector_leg_runs_when_query_has_no_fts_lexemes() -> None:  # F3-10
+def test_vector_leg_runs_when_query_has_no_fts_lexemes() -> None:
     from unittest.mock import MagicMock, patch
 
     from app.services import retrieval
@@ -132,7 +130,7 @@ def test_vector_leg_runs_when_query_has_no_fts_lexemes() -> None:  # F3-10
     assert out == [hit]
 
 
-def test_failed_indexing_removes_uploaded_storage_blob() -> None:  # F3-09
+def test_failed_indexing_removes_uploaded_storage_blob() -> None:
     from unittest.mock import MagicMock, patch
 
     from app.api.v1 import knowledge
@@ -154,7 +152,7 @@ def test_failed_indexing_removes_uploaded_storage_blob() -> None:  # F3-09
     delete_blob.assert_called_once_with(storage_path="t/d/x.txt")
 
 
-def test_reembed_task_skips_when_embeddings_not_configured(monkeypatch) -> None:  # F3-10
+def test_reembed_task_skips_when_embeddings_not_configured(monkeypatch) -> None:
     from app.services import embeddings
     from app.workflows.tasks import reembed_missing_chunks_task
 
@@ -162,7 +160,7 @@ def test_reembed_task_skips_when_embeddings_not_configured(monkeypatch) -> None:
     assert reembed_missing_chunks_task.run() == {"skipped": "embeddings_not_configured"}
 
 
-def test_cookie_auth_mutation_without_origin_or_header_is_blocked() -> None:  # F1-13
+def test_cookie_auth_mutation_without_origin_or_header_is_blocked() -> None:
     from fastapi.testclient import TestClient
 
     from app.core.config import get_settings
@@ -175,13 +173,13 @@ def test_cookie_auth_mutation_without_origin_or_header_is_blocked() -> None:  # 
     assert "CSRF" in r.json()["detail"]
 
     with_header = TestClient(app, cookies=cookie, headers={"X-Requested-With": "XMLHttpRequest"})
-    assert "CSRF" not in with_header.post("/departments", json={}).text  # passes CSRF (then auth decides)
+    assert "CSRF" not in with_header.post("/departments", json={}).text
 
     evil = TestClient(app, cookies=cookie, headers={"Origin": "https://evil.example"})
     assert evil.post("/departments", json={}).status_code == 403
 
 
-def test_workflow_lifecycle_mutations_are_audited() -> None:  # F2-13
+def test_workflow_lifecycle_mutations_are_audited() -> None:
     import inspect
 
     from app.services import department_workflows as dw
@@ -192,5 +190,5 @@ def test_workflow_lifecycle_mutations_are_audited() -> None:  # F2-13
         "pause_department_workflow", "resume_department_workflow", "restore_workflow_version",
         "run_department_workflow_now",
     ):
-        assert hasattr(getattr(dw, name), "__wrapped__"), name  # wrapped by @_audited
+        assert hasattr(getattr(dw, name), "__wrapped__"), name
     assert "AuditLog(" in inspect.getsource(dw._audited)

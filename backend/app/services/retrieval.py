@@ -1,4 +1,3 @@
-"""Centralized Knowledge Hub chunking and PostgreSQL Full-Text Search (FTS) retrieval (F-07a)."""
 from __future__ import annotations
 
 import math
@@ -45,7 +44,6 @@ class RetrievedChunk:
 
 
 def _tail_overlap(text_block: str, overlap_chars: int) -> str:
-    """Return up to `overlap_chars` from the end of `text_block`, snapped to a word boundary."""
     if overlap_chars <= 0 or not text_block:
         return ""
     if len(text_block) <= overlap_chars:
@@ -58,7 +56,6 @@ def _tail_overlap(text_block: str, overlap_chars: int) -> str:
 
 
 def _split_long_paragraph(paragraph: str, max_chars: int) -> list[str]:
-    """Split an oversized paragraph on sentence boundaries, falling back to word boundaries."""
     sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(paragraph) if s.strip()]
     if not sentences:
         return []
@@ -99,7 +96,6 @@ def chunk_text(
     max_chars: int = 1000,
     overlap_chars: int = 150,
 ) -> list[str]:
-    """Paragraph- and sentence-boundary-aware text chunker with configurable overlap."""
     cleaned = (raw_text or "").strip()
     if not cleaned:
         return []
@@ -149,7 +145,6 @@ def _extract_safe_lexemes(db: Session, query: str, *, max_lexemes: int | None = 
 
 
 def _min_required_matched_lexemes(num_lexemes: int) -> int:
-    """Compute minimum distinct query lexemes a chunk must match."""
     if num_lexemes <= 1:
         return num_lexemes
     if num_lexemes <= _FOCUSED_QUERY_MAX_LEXEMES:
@@ -177,7 +172,6 @@ def _search_fts_candidates(
     include_company_shared: bool,
     eff_min_rank: float,
 ) -> list[tuple[uuid.UUID, RetrievedChunk]]:
-    """Run F-07a PostgreSQL FTS query with matched-lexeme guard and return `(chunk_id, RetrievedChunk)`."""
     if not lexemes:
         return []
  
@@ -246,7 +240,6 @@ def _search_vector_candidates(
     include_company_shared: bool,
     min_similarity: float,
 ) -> list[tuple[uuid.UUID, RetrievedChunk]]:
-    """Run pgvector cosine similarity search (`<=>` over HNSW index) with identical tenant/department scoping."""
     if len(query_embedding) != EMBEDDING_DIMENSIONS:
         return []
 
@@ -378,8 +371,6 @@ def search_knowledge_chunks(
         return []
 
     lexemes = _extract_safe_lexemes(db, query, max_lexemes=settings.retrieval_max_lexemes)
-    # F3-10: no FTS lexemes (e.g. non-English or stop-word-only queries) must not disable the
-    # vector leg; the similarity threshold still filters unrelated chunks.
     fts_candidates = (
         _search_fts_candidates(
             db,

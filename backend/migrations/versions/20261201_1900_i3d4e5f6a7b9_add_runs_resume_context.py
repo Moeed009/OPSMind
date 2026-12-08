@@ -1,14 +1,3 @@
-"""Add runs.resume_context so Wait-node timers survive across processes.
-
-Revision ID: i3d4e5f6a7b9
-Revises: h2c3d4e5f6a8
-Create Date: 2026-12-01 19:00:00.000000
-
-The executor wrote `run.resume_context` for WAITING_TIMER runs, but the column did not exist,
-so the value was never persisted and the beat scheduler could not resume the run.
-Runs already stuck in `waiting_timer` have no stored resume point; they are failed with a clear
-error so they stop appearing as active.
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence

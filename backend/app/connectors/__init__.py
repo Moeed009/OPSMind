@@ -1,4 +1,3 @@
-"""Connectors module: auto-registers all provider implementations."""
 from . import (
     gmail,
     google_calendar,

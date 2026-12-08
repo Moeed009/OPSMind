@@ -1,4 +1,3 @@
-"""Global WorkflowTemplate model (seeded globally, not tenant-scoped)."""
 from __future__ import annotations
 
 from datetime import datetime

@@ -80,7 +80,6 @@ class Run(UUIDPrimaryKeyMixin, TimestampMixin, TenantScopedMixin, Base):
     worker_task_id: Mapped[str | None] = mapped_column(String(64))
     input: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     output: Mapped[dict | None] = mapped_column(JSONB)
-    # Set while status == waiting_timer: {"waiting_node_id": str, "resume_at": ISO-8601}.
     resume_context: Mapped[dict | None] = mapped_column(JSONB)
     error: Mapped[str | None] = mapped_column(Text)
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default=text("0"))

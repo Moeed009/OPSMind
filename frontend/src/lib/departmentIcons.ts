@@ -8,7 +8,6 @@ const ICONS: Record<string, LucideIcon> = {
   operations: Cog,
 };
 
-/** Icon for a department type; unknown types fall back to a generic building. */
 export function departmentIcon(type: string | null | undefined): LucideIcon {
   return (type && ICONS[type]) || Building2;
 }

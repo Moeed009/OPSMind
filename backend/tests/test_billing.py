@@ -77,7 +77,6 @@ def test_enforce_plan_limit_blocks_free_and_allows_advance():
                 billing_svc.enforce_plan_limit(db, tid, resource)
             assert exc.value.status_code == 402
 
-        # Advance (Plan.PRO) has unlimited quotas -> must not raise
         tenant.plan = Plan.PRO
         for resource in ("members", "active_workflows", "monthly_runs"):
             billing_svc.enforce_plan_limit(db, tid, resource)
@@ -106,7 +105,6 @@ def test_deleted_stripe_customer_auto_heals():
 def test_webhook_idempotency_and_customer_deleted():
     tid = uuid.uuid4()
     db = MagicMock()
-    # First call: ON CONFLICT DO NOTHING RETURNING returns None -> duplicate -> short-circuit
     db.scalar.return_value = None
     with patch.object(billing_svc, "set_rls_context"):
         res = billing_svc.process_stripe_webhook_event(
@@ -120,7 +118,6 @@ def test_webhook_idempotency_and_customer_deleted():
         assert res["already_processed"] is True
         assert res["duplicate"] is True
 
-    # customer.deleted event resets tenant to Free & clears Stripe IDs
     db.scalar.side_effect = ["evt_cust_del_1", None]
     with (
         patch.object(billing_svc, "set_rls_context"),
@@ -181,21 +178,7 @@ def test_create_checkout_session_upgrades_existing_active_subscription():
 
     ctx = _make_billing_ctx()
     ctx.db.scalar.return_value = MagicMock(stripe_subscription_id="sub_active_1")
-
-    retrieved_sub = MagicMock()
-    retrieved_sub.to_dict.return_value = {
-        "id": "sub_active_1",
-        "status": "active",
-        "items": {"data": [{"id": "si_123"}]},
-    }
-    modified_sub = MagicMock()
-    modified_sub.to_dict.return_value = {
-        "id": "sub_active_1",
-        "status": "trialing",
-        "cancel_at_period_end": False,
-        "current_period_start": 1700000000,
-        "current_period_end": 1702592000,
-    }
+    session_obj = MagicMock(url="https://checkout.stripe.com/pay/cs_upgrade_1", id="cs_upgrade_1")
 
     with (
         patch.object(
@@ -204,19 +187,19 @@ def test_create_checkout_session_upgrades_existing_active_subscription():
             return_value=("sk_test_123", {Plan.STARTER: "price_starter", Plan.PRO: "price_pro"}),
         ),
         patch.object(billing_svc, "get_or_create_stripe_customer", return_value="cus_123"),
-        patch.object(billing_api.stripe.Subscription, "retrieve", return_value=retrieved_sub),
-        patch.object(billing_api.stripe.Subscription, "modify", return_value=modified_sub) as mock_modify,
-        patch.object(billing_svc, "sync_subscription_to_db") as mock_sync,
+        patch.object(
+            billing_api.stripe.checkout.Session, "create", return_value=session_obj
+        ) as mock_create,
     ):
         res = billing_api.create_checkout_session(
             billing_api.CheckoutSessionRequest(plan="advance"), ctx
         )
 
-    assert res["mode"] == "updated"
-    assert res["session_id"] == "sub_active_1"
-    mock_modify.assert_called_once()
-    mock_sync.assert_called_once()
-    assert mock_sync.call_args.kwargs["sub_status"] == SubscriptionStatus.ACTIVE
+    assert res["checkout_url"] == "https://checkout.stripe.com/pay/cs_upgrade_1"
+    assert res["session_id"] == "cs_upgrade_1"
+    mock_create.assert_called_once()
+    assert mock_create.call_args.kwargs["metadata"]["replace_subscription_id"] == "sub_active_1"
+    assert mock_create.call_args.kwargs["metadata"]["plan"] == "pro"
 
 
 def test_create_checkout_session_falls_back_when_existing_sub_missing_or_canceled():
@@ -249,7 +232,6 @@ def test_create_checkout_session_falls_back_when_existing_sub_missing_or_cancele
     assert res["session_id"] == "cs_test_2"
     mock_create.assert_called_once()
 
-    # Also falls back if remote subscription status is canceled
     canceled_sub = MagicMock()
     canceled_sub.to_dict.return_value = {
         "id": "sub_stale_1",

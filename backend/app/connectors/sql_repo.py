@@ -1,18 +1,3 @@
-"""Postgres implementation of AdminRepo using raw SQL (SQLAlchemy 2.x async).
-
-Adapts the Phase 3 connector repository to the existing Section 8 database schema:
-  * connections.credentials_ciphertext is BYTEA in the ORM model; this repo encodes/decodes base64 text.
-  * connections.status uses the lowercase db.enums.ConnectionStatus values; this repo maps to/from
-    connectors.base.ConnectionStatus values (CONNECTED, NEEDS_REAUTH, ...).
-  * connections.last_health_check_at is mapped as last_synced_at; oauth_states is ensured on first use.
-  * events is unique on (tenant_id, connection_id, dedup_key).
-Connect with the SERVICE role / table owner (bypasses RLS); tenant filters are explicit in SQL.
-
-CAVEAT: session-level advisory locks do NOT work through a transaction-mode pooler
-(e.g. Supabase pgbouncer on port 6543). Use the direct/session connection for the API, or
-replace lock() with: UPDATE connections SET lock_until = now() + interval '2 min'
-WHERE id=:id AND (lock_until IS NULL OR lock_until < now()) RETURNING id.
-"""
 from __future__ import annotations
 
 import json
@@ -86,9 +71,6 @@ class SqlConnectionRepo:
 
     @asynccontextmanager
     async def lock(self, connection_id: str):
-        # F3-19: a session-level advisory lock can leak through a transaction-mode pooler (the
-        # unlock may run on a different backend), silently stopping polling for the connection.
-        # A transaction-scoped lock is pinned to one backend and always released at COMMIT/ROLLBACK.
         async with self.sf() as s, s.begin():
             got = (await s.execute(
                 text("SELECT pg_try_advisory_xact_lock(hashtext(:id))"), {"id": connection_id}
@@ -302,8 +284,6 @@ class SqlConnectionRepo:
                 return
             eff_tid = str(owned.tenant_id)
 
-            # Pause dependent published WorkflowVersions BEFORE nulling trigger_connection_id,
-            # inside the exact same transaction.
             pub_rows = (await s.execute(
                 text(
                     "SELECT wv.id AS vid, wv.workflow_id, wv.trigger_connection_id, wv.definition, w.name AS wf_name "
@@ -370,7 +350,6 @@ class SqlConnectionRepo:
         self._tenants.pop(str(connection_id), None)
 
 class SqlOAuthStateStore:
-    """Implements the async OAuthStateStore protocol from oauth.py."""
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
         self.sf = session_factory

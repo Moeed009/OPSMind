@@ -1,4 +1,3 @@
-"""Idempotent seed data for the 6 approved department workflow templates and built-in EvalSets."""
 from __future__ import annotations
 
 import uuid
@@ -89,12 +88,18 @@ SEED_TEMPLATES: list[dict[str, Any]] = [
                     "id": "extract_1",
                     "type": "extract",
                     "label": "Extract Invoice Fields",
-                    "prompt": "Extract invoice_number, total_amount, due_date, po_number, and field confidence.",
+                    "prompt": (
+                        "Extract vendor_name, invoice_number, total_amount, due_date, po_number "
+                        "(empty string if missing), and has_red_flags (true if PO number is missing, "
+                        "bank/wire account details changed, urgent wire requested, or fraud indicators exist)."
+                    ),
                     "output_schema": {
+                        "vendor_name": "string",
                         "invoice_number": "string",
                         "total_amount": "number",
                         "due_date": "string",
                         "po_number": "string",
+                        "has_red_flags": "boolean",
                     },
                     "confidence_threshold": 0.8,
                 },
@@ -110,7 +115,11 @@ SEED_TEMPLATES: list[dict[str, Any]] = [
                     "id": "cond_1",
                     "type": "condition",
                     "label": "Match Verification",
-                    "expression": "retrieve_1.match_count > 0 and extract_1.confidence >= 0.8",
+                    "expression": (
+                        "extract_1.data.po_number and extract_1.data.total_amount < 1000 "
+                        "and not extract_1.data.has_red_flags and retrieve_1.match_count > 0 "
+                        "and extract_1.confidence >= 0.8"
+                    ),
                 },
                 {
                     "id": "approve_1",
@@ -125,6 +134,7 @@ SEED_TEMPLATES: list[dict[str, Any]] = [
                     "label": "Create Vendor Bill",
                     "action": "zoho_books.create_bill",
                     "params": {
+                        "vendor_name": "{{extract_1.data.vendor_name}}",
                         "bill_number": "{{extract_1.data.invoice_number}}",
                         "total_amount": "{{extract_1.data.total_amount}}",
                         "due_date": "{{extract_1.data.due_date}}",
@@ -437,7 +447,6 @@ def ensure_builtin_eval_set_for_workflow(
 
 
 def seed_workflow_templates(db: Session) -> dict[str, int]:
-    """Upsert the 6 approved templates and deactivate any unapproved built-in templates."""
     created = 0
     updated = 0
     deactivated = 0

@@ -1,4 +1,3 @@
-"""Zoho Books Free-Plan OAuth2 connector (REST API v3, 100 req/min, 1,000 req/day, 5 concurrent)."""
 from __future__ import annotations
 
 import asyncio
@@ -31,7 +30,6 @@ ZOHO_BOOKS_API = "https://www.zohoapis.com/books/v3"
 
 @register("zoho_books")
 class ZohoBooksConnector(OAuth2Connector):
-    """Zoho Books OAuth2 connector for supplier bills & AP (100/min, 1000/day, 5 concurrent)."""
 
     auth_endpoint = ZOHO_AUTH_URL
     token_endpoint = ZOHO_TOKEN_URL
@@ -41,6 +39,7 @@ class ZohoBooksConnector(OAuth2Connector):
         "ZohoBooks.bills.CREATE",
         "ZohoBooks.bills.UPDATE",
         "ZohoBooks.contacts.READ",
+        "ZohoBooks.contacts.CREATE",
     ]
     extra_auth_params = {"access_type": "offline", "prompt": "consent"}
     max_requests_per_minute = 100
@@ -213,6 +212,25 @@ class ZohoBooksConnector(OAuth2Connector):
         resp = await self._request("GET", "contacts", tokens, params=params)
         contacts = (resp.body or {}).get("contacts")
         return list(contacts) if isinstance(contacts, list) else []
+
+    async def create_vendor(
+        self,
+        tokens: TokenSet,
+        *,
+        organization_id: str | None = None,
+        contact_name: str,
+        email: str | None = None,
+    ) -> dict[str, Any]:
+        params = {"organization_id": organization_id} if organization_id else None
+        body: dict[str, Any] = {
+            "contact_name": contact_name,
+            "company_name": contact_name,
+            "contact_type": "vendor",
+        }
+        if email:
+            body["contact_persons"] = [{"email": email, "is_primary_contact": True}]
+        resp = await self._request("POST", "contacts", tokens, params=params, json=body)
+        return dict(resp.body or {})
 
     async def create_bill(
         self,

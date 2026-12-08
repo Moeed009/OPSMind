@@ -34,11 +34,11 @@ _CRLF_RE = re.compile(r"[\r\n]+")
 
 
 class SmtpTargetValidationError(ValueError):
-    """Raised when an SMTP host or port violates SSRF or port-allowlist policy."""
+    pass
 
 
 class SmtpSecretError(CryptoError, ValueError):
-    """Raised when stored SMTP secret fails encryption policy or decryption."""
+    pass
 
 
 @dataclass
@@ -93,7 +93,6 @@ def _assert_public_ip(raw_ip: str) -> None:
 
 
 def validate_smtp_target(smtp_host: str, smtp_port: int) -> list[str]:
-    """Validate SMTP port allowlist and ensure smtp_host resolves strictly to public IPs."""
     if isinstance(smtp_port, bool) or smtp_port not in ALLOWED_SMTP_PORTS:
         raise SmtpTargetValidationError("SMTP port must be one of 25, 465, 587, or 2525")
 
@@ -105,7 +104,6 @@ def validate_smtp_target(smtp_host: str, smtp_port: int) -> list[str]:
     ):
         raise SmtpTargetValidationError("Invalid SMTP hostname format")
 
-    # Reject bracketed or colon-containing host strings unless valid IPv6 literal
     unbracketed = host[1:-1] if host.startswith("[") and host.endswith("]") else host
     lowered = unbracketed.lower().rstrip(".")
     if lowered == "localhost" or lowered.endswith(_DISALLOWED_HOST_SUFFIXES):
@@ -202,7 +200,6 @@ def _system_email_config() -> EmailConfig:
 def get_effective_email_config(
     db: Session | None = None, tenant_id: uuid.UUID | None = None
 ) -> EmailConfig:
-    """Tenant SMTP for that tenant only; otherwise the system SMTP from environment settings."""
     if db is None or tenant_id is None:
         return _system_email_config()
     try:
@@ -231,31 +228,23 @@ def get_effective_email_config(
     return _system_email_config()
 
 
-def render_plain_body_html(body: str) -> str:
-    """Safely render a plain-text body into an HTML paragraph with full entity escaping."""
-    escaped = html.escape(body or "", quote=True).replace("\n", "<br>")
-    return f"<p>{escaped}</p>"
-
-
 class _PinnedSMTP(smtplib.SMTP):
-    """smtplib.SMTP that opens the TCP connection to a pre-validated IP."""
 
     def __init__(self, pinned_ip: str, tls_hostname: str, **kwargs: Any) -> None:
         self._pinned_ip = pinned_ip
         super().__init__(**kwargs)
-        self._host = tls_hostname  # used by starttls()/wrap_socket for SNI + cert verification
+        self._host = tls_hostname
 
     def _get_socket(self, host, port, timeout):  # noqa: ANN001
         return super()._get_socket(self._pinned_ip, port, timeout)
 
 
 class _PinnedSMTP_SSL(smtplib.SMTP_SSL):  # noqa: N801
-    """smtplib.SMTP_SSL that connects to a pre-validated IP but verifies TLS against the hostname."""
 
     def __init__(self, pinned_ip: str, tls_hostname: str, **kwargs: Any) -> None:
         self._pinned_ip = pinned_ip
         super().__init__(**kwargs)
-        self._host = tls_hostname  # used by starttls()/wrap_socket for SNI + cert verification
+        self._host = tls_hostname
 
     def _get_socket(self, host, port, timeout):  # noqa: ANN001
         raw = smtplib.SMTP._get_socket(self, self._pinned_ip, port, timeout)
@@ -269,10 +258,6 @@ def send_email(
     text_content: str | None = None,
     config: EmailConfig | None = None,
 ) -> tuple[bool, str]:
-    """Sends an email using the specified EmailConfig or system defaults.
-
-    If SMTP is not configured, logs the message and returns success (development mode).
-    """
     if config is None:
         config = get_effective_email_config()
 
@@ -327,9 +312,6 @@ def send_email(
     msg.attach(MIMEText(html_content, "html", "utf-8"))
 
     try:
-        # F1-10: connect to the IP that passed validation instead of letting smtplib resolve the
-        # hostname again (DNS rebinding TOCTOU). TLS still verifies the certificate against the
-        # hostname (SNI / server_hostname), because smtplib keeps `_host` = smtp_host.
         pinned_ip = validated_ips[0]
         if config.use_ssl:
             server: smtplib.SMTP = _PinnedSMTP_SSL(pinned_ip, config.smtp_host, timeout=12)
@@ -382,7 +364,6 @@ def send_invitation_email(
     db: Session | None = None,
     tenant_id: uuid.UUID | None = None,
 ) -> tuple[bool, str]:
-    """Dispatches a branded invitation email to the invitee."""
     settings = get_settings()
     accept_url = f"{settings.frontend_url.rstrip('/')}/accept-invite?token={token}"
     config = get_effective_email_config(db, tenant_id)
@@ -452,7 +433,6 @@ def send_password_reset_email(
     db: Session | None = None,
     tenant_id: uuid.UUID | None = None,
 ) -> tuple[bool, str]:
-    """Dispatches a branded password reset email via configured outgoing SMTP."""
     config = get_effective_email_config(db, tenant_id)
     subject = "Reset your OpsMind password"
     safe_to_email = html.escape(to_email or "", quote=True)

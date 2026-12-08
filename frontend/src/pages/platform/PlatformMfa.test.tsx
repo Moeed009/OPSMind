@@ -200,7 +200,6 @@ describe('Platform MFA flows', () => {
     await screen.findByText(/Firefox\/131 Laptop/i);
     expect(screen.getByText(/Current session/i)).toBeTruthy();
 
-    // Per-session revoke with required reason
     await u.click(screen.getByRole('button', { name: /^Revoke$/i }));
     await u.type(screen.getByLabelText(/Reason/i), 'Lost laptop');
     await u.click(screen.getByRole('button', { name: /Revoke session/i }));
@@ -215,7 +214,6 @@ describe('Platform MFA flows', () => {
       ).toBe(true),
     );
 
-    // Revoke all other sessions with required reason
     await u.click(screen.getByRole('button', { name: /Revoke all other sessions/i }));
     await u.type(screen.getByLabelText(/Reason/i), 'Routine cleanup');
     await u.click(screen.getByRole('button', { name: /Confirm revoke all/i }));

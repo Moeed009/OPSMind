@@ -9,10 +9,6 @@ from app.db.mixins import UUIDPrimaryKeyMixin
 
 
 class StorageCleanupJob(UUIDPrimaryKeyMixin, Base):
-    """A stored file of a purged company that still has to be deleted. The row goes when the file does.
-
-    `former_tenant_id` is deliberately neither a FK nor named `tenant_id`: the job outlives the tenant.
-    """
 
     __tablename__ = "storage_cleanup_jobs"
     __table_args__ = (

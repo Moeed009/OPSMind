@@ -49,6 +49,13 @@ def get_company_departments(
     return svc.list_company_departments(ctx.db, tenant_id, page=pg.page, page_size=pg.page_size)
 
 
+@router.get("/{tenant_id}/connections", response_model=S.Paginated[S.CompanyConnectionOut])
+def get_company_connections(
+    tenant_id: uuid.UUID, ctx: SuperAdminCtx, pg: Pagination
+) -> S.Paginated[S.CompanyConnectionOut]:
+    return svc.list_company_connections(ctx.db, tenant_id, page=pg.page, page_size=pg.page_size)
+
+
 @router.get("/{tenant_id}/stats", response_model=S.CompanyStats)
 def get_company_stats(tenant_id: uuid.UUID, ctx: SuperAdminCtx) -> S.CompanyStats:
     svc.get_tenant_or_404(ctx.db, tenant_id)
@@ -105,7 +112,6 @@ def restore_company(
 def permanent_delete_company(
     tenant_id: uuid.UUID, body: S.PurgeRequest, ctx: SuperAdminCtx, request: Request
 ) -> S.PurgeResult:
-    # The purge uses its own transaction so it is COMMITTED before the best-effort storage cleanup.
     with get_platform_session_factory()() as pdb, pdb.begin():
         result, storage_paths = svc.purge_company(
             pdb, admin=ctx.admin, request=request, tenant_id=tenant_id, body=body

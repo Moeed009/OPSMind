@@ -16,7 +16,6 @@ export interface StepMeta {
   label: string;
   description: string;
   icon: LucideIcon;
-  /** Icon tile classes. AI steps share the brand tint; only human gates get a second hue. */
   tone: string;
 }
 

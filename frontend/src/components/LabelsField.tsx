@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { Input } from './kit';
 
-/** Mount with a key per node: the draft is local so commas and spaces survive while typing. */
 export function LabelsField({
   value,
   disabled,

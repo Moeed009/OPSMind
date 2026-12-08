@@ -91,6 +91,14 @@ class SupabaseAuthService:
             payload={"email": email, "password": password, "data": user_data},
         )
 
+    def create_confirmed_user(self, email: str, password: str) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "admin/users",
+            payload={"email": email, "password": password, "email_confirm": True},
+            use_service_role=True,
+        )
+
     def login(self, email: str, password: str) -> dict[str, Any]:
         return self._request(
             "POST",
@@ -108,7 +116,6 @@ class SupabaseAuthService:
         )
 
     def get_google_auth_url(self, redirect_to: str) -> str:
-        """Constructs the Supabase Auth Google OAuth authorization URL."""
         params = {
             "provider": "google",
             "redirect_to": redirect_to,
@@ -138,7 +145,6 @@ class SupabaseAuthService:
     def generate_recovery_link(
         self, email: str, redirect_to: str | None = None
     ) -> dict[str, Any]:
-        """Generate a single-use password recovery link via Supabase Admin API."""
         body: dict[str, Any] = {"type": "recovery", "email": email}
         if redirect_to:
             body["redirect_to"] = redirect_to
@@ -150,7 +156,6 @@ class SupabaseAuthService:
         )
 
     def verify_recovery_token(self, token_hash: str) -> dict[str, Any]:
-        """Verify and consume a single-use recovery token_hash via Supabase /verify."""
         return self._request(
             "POST",
             "verify",
@@ -214,7 +219,6 @@ class SupabaseAuthService:
             return False
 
     def admin_set_ban(self, user_id: Any, *, banned: bool) -> dict[str, Any]:
-        """Ban (effectively permanent) or unban a Supabase Auth user via the Admin API."""
         return self._request(
             "PUT",
             f"admin/users/{user_id}",

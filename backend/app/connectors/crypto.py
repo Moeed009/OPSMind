@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import base64
@@ -53,7 +52,6 @@ class KeyRing:
             raise CryptoError(f"unknown key id '{key_id}'") from None
 
 def generate_key() -> str:
-    """Helper for ops: returns a new base64 32-byte key."""
     return base64.b64encode(os.urandom(KEY_SIZE)).decode()
 
 def encrypt(
@@ -63,7 +61,6 @@ def encrypt(
     connection_id: UUID | str,
     keyring: KeyRing,
 ) -> tuple[str, str]:
-    """Returns (ciphertext_b64, key_id). `connection_id` must be generated before calling."""
     if isinstance(payload, dict):
         data = json.dumps(payload, separators=(",", ":")).encode()
     elif isinstance(payload, str):
@@ -99,7 +96,6 @@ def decrypt_json(ciphertext_b64: str, key_id: str, **kw) -> dict:
     return json.loads(decrypt_bytes(ciphertext_b64, key_id, **kw))
 
 def needs_rotation(key_id: str, keyring: KeyRing) -> bool:
-    """True if a row was encrypted with a non-current key (lazy re-encrypt on read)."""
     return key_id != keyring.current_key_id
 
 def rotate(
@@ -110,7 +106,6 @@ def rotate(
     connection_id: UUID | str,
     keyring: KeyRing,
 ) -> tuple[str, str]:
-    """Re-encrypt with the current key. Used by lazy-on-read and the offline migration script."""
     plain = decrypt_bytes(
         ciphertext_b64, key_id, tenant_id=tenant_id, connection_id=connection_id, keyring=keyring
     )

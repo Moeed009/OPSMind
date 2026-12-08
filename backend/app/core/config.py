@@ -101,8 +101,6 @@ class Settings(BaseSettings):
     ai_monthly_token_limit: int = 5_000_000
     ai_circuit_breaker_cooldown_seconds: float = 60.0
     ai_allow_offline_fallback: bool = True
-    # When true, every AI call is metered at $0, so the USD caps can never trip. Keep false
-    # unless you deliberately want to disable USD budget enforcement (e.g. local demos).
     ai_free_tier_mode: bool = False
     ai_default_monthly_budget_usd: float = 5.0
     ai_confidence_threshold: float = 0.85
@@ -137,7 +135,6 @@ class Settings(BaseSettings):
         if self.environment.lower() == "production":
             if not self.auth_cookie_secure:
                 raise ValueError("AUTH_COOKIE_SECURE must be true when ENVIRONMENT=production")
-            # F1-06 / F1-07: fail fast instead of booting with silent fallbacks in production.
             required = {
                 "DATABASE_URL": self.database_url,
                 "APP_DATABASE_URL": self.app_database_url,
@@ -145,8 +142,6 @@ class Settings(BaseSettings):
                 "OAUTH_STATE_SECRET": self.oauth_state_secret,
                 "CONNECTOR_ENCRYPTION_KEYS": self.connector_encryption_keys,
                 "CONNECTOR_ENCRYPTION_CURRENT_KEY_ID": self.connector_encryption_current_key_id,
-                # Without a persistent key every container generates its own, breaking logins
-                # across restarts and replicas.
                 "AUTH_PAYLOAD_RSA_PRIVATE_KEY": self.auth_payload_rsa_private_key,
             }
             missing = sorted(name for name, value in required.items() if not str(value or "").strip())
@@ -170,14 +165,12 @@ class Settings(BaseSettings):
 
     @property
     def superadmin_mfa_required(self) -> bool:
-        """MFA is mandatory in production by default unless SUPERADMIN_REQUIRE_MFA overrides it."""
         if self.superadmin_require_mfa is not None:
             return bool(self.superadmin_require_mfa)
         return self.environment.lower() == "production"
 
 
 def validate_superadmin_startup_settings(settings: Settings) -> None:
-    """Fail fast on startup if SUPERADMIN_JWT_SECRET is missing or weak (no fallback secret)."""
     secret = (settings.superadmin_jwt_secret or "").strip()
     if len(secret) < 32:
         raise RuntimeError(

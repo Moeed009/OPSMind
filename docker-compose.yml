@@ -2,8 +2,6 @@ services:
   redis:
     image: redis:7-alpine
     container_name: opsmind-redis
-    # Set REDIS_PASSWORD (root .env) to require AUTH; required for any non-local deployment.
-    # Unset keeps the passwordless local-dev behaviour.
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     command:
@@ -11,8 +9,6 @@ services:
       - -c
       - 'if [ -n "$$REDIS_PASSWORD" ]; then exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"; else exec redis-server --appendonly yes; fi'
     ports:
-      # Loopback only: an unauthenticated Redis broker reachable from the network lets anyone
-      # enqueue Celery tasks (e.g. run any tenant's workflow). Remove this mapping in production.
       - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
@@ -23,7 +19,6 @@ services:
       timeout: 3s
       retries: 10
 
-  # Optional local PostgreSQL + pgvector (for offline dev; default uses external Supabase Postgres)
   postgres:
     image: pgvector/pgvector:pg16
     container_name: opsmind-postgres
@@ -43,7 +38,6 @@ services:
       timeout: 3s
       retries: 10
 
-  # F4-09: apply database migrations once before the API/worker/beat start.
   migrate:
     build:
       context: ./backend
@@ -63,11 +57,8 @@ services:
       - ./backend/.env
     environment:
       REDIS_URL: redis://:${REDIS_PASSWORD:-}@redis:6379/0
-      # Trust X-Forwarded-For from nginx (the only network client; nginx overwrites the header
-      # with the real client IP). Needed for per-IP auth rate limits.
       FORWARDED_ALLOW_IPS: "*"
     ports:
-      # Loopback only (for the Vite dev proxy). Public traffic must go through nginx on :80.
       - "127.0.0.1:8000:8000"
     depends_on:
       redis:
@@ -95,6 +86,12 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import pathlib; assert any('celery' in p.read_text(errors='ignore') and 'worker' in p.read_text(errors='ignore') for p in pathlib.Path('/proc').glob('[0-9]*/cmdline'))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   beat:
     build:
@@ -111,6 +108,12 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import pathlib; assert any('celery' in p.read_text(errors='ignore') and 'beat' in p.read_text(errors='ignore') for p in pathlib.Path('/proc').glob('[0-9]*/cmdline'))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   frontend:
     build:

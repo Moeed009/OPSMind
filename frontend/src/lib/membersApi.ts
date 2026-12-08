@@ -52,7 +52,7 @@ export function useInvitations(options?: { enabled?: boolean }) {
 export function useCreateInvitation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (payload: { email: string; role: 'admin' | 'builder' | 'reviewer' | 'viewer' }) =>
+    mutationFn: (payload: { email: string; role: 'admin' | 'viewer' }) =>
       api<InvitationCreated>('/invitations', {
         method: 'POST',
         body: payload,

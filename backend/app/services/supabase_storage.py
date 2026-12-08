@@ -1,4 +1,3 @@
-"""Supabase Storage client for Knowledge Hub document binary persistence (`knowledge-docs` bucket)."""
 from __future__ import annotations
 
 import logging
@@ -13,18 +12,16 @@ from app.core.config import get_settings
 logger = logging.getLogger("opsmind.services.supabase_storage")
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
-# Module-level hook allowing tests to inject a custom/mocked httpx.Client
 _default_storage_http_client: httpx.Client | None = None
 
 
 def set_default_storage_http_client(client: httpx.Client | None) -> None:
-    """Configure an optional default `httpx.Client` for Supabase Storage tests."""
     global _default_storage_http_client
     _default_storage_http_client = client
 
 
 class StorageUploadError(RuntimeError):
-    """Raised when uploading a Knowledge Hub document binary to Supabase Storage fails."""
+    pass
 
 
 def _sanitize_filename(filename: str, fallback: str = "document.txt") -> str:
@@ -41,7 +38,6 @@ def build_knowledge_storage_path(
     content_hash: str,
     filename: str,
 ) -> str:
-    """Build a tenant- and department-scoped object path inside the `knowledge-docs` bucket."""
     safe_name = _sanitize_filename(filename, fallback="document.txt")
     dept_segment = str(department_id) if department_id is not None else "company_shared"
     return f"{tenant_id}/{dept_segment}/{document_id}/{content_hash[:16]}_{safe_name}"
@@ -58,7 +54,6 @@ def upload_knowledge_doc_to_supabase_storage(
     data: bytes,
     http_client: httpx.Client | None = None,
 ) -> str:
-    """Upload a Knowledge Hub document binary to the `knowledge-docs` Supabase Storage bucket and return its object path."""
     settings = get_settings()
     base_url = (settings.supabase_url or "").rstrip("/")
     service_key = (settings.supabase_service_role_key or "").strip()
@@ -105,7 +100,6 @@ def delete_knowledge_doc_from_supabase_storage(
     storage_path: str,
     http_client: httpx.Client | None = None,
 ) -> bool:
-    """Best-effort delete of a Knowledge Hub object from the `knowledge-docs` bucket."""
     cleaned_path = (storage_path or "").strip().lstrip("/")
     if not cleaned_path:
         return False
@@ -138,7 +132,6 @@ def delete_knowledge_doc_from_supabase_storage(
 def delete_storage_batch(
     paths: list[str], *, http_client: httpx.Client | None = None
 ) -> str | None:
-    """Delete up to 100 objects in one call. Returns None, or an error category safe to show."""
     settings = get_settings()
     base_url = (settings.supabase_url or "").rstrip("/")
     key = (settings.supabase_service_role_key or "").strip()

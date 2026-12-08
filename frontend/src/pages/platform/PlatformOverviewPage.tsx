@@ -26,7 +26,7 @@ export default function PlatformOverviewPage() {
           return (
             <div className="space-y-6">
               <section aria-label="Companies" className="space-y-3">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">Companies</h2>
+                <h2 className="font-mono text-[11px] font-medium uppercase tracking-[0.1em] text-[var(--text-subtle)]">Companies</h2>
                 <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
                   <StatCard label="Total" value={formatNumber(o.companies_total)} icon={Building2} />
                   <StatCard label="Active" value={formatNumber(o.companies_active)} tone="success" />
@@ -61,7 +61,7 @@ export default function PlatformOverviewPage() {
               </section>
 
               <section aria-label="Usage" className="space-y-3">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">Usage</h2>
+                <h2 className="font-mono text-[11px] font-medium uppercase tracking-[0.1em] text-[var(--text-subtle)]">Usage</h2>
                 <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
                   <StatCard
                     label="Users"
@@ -81,7 +81,7 @@ export default function PlatformOverviewPage() {
               </section>
 
               <section aria-label="Last 30 days" className="space-y-3">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                <h2 className="font-mono text-[11px] font-medium uppercase tracking-[0.1em] text-[var(--text-subtle)]">
                   Runs and AI this month
                 </h2>
                 <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">

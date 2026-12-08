@@ -3,7 +3,6 @@ import { Textarea } from './kit';
 
 type Schema = Record<string, unknown>;
 
-/** JSON object editor. Mount with a key per node: the draft is local so half-typed JSON is allowed. */
 export function SchemaField({
   value,
   disabled,

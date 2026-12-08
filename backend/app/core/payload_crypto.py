@@ -36,7 +36,6 @@ def _validate_client_timestamp(ts_value: Any) -> None:
     if isinstance(ts_value, bool) or not isinstance(ts_value, (int, float)):
         raise ValueError("Invalid client_timestamp in encrypted payload")
     ts_float = float(ts_value)
-    # Frontend Date.now() sends milliseconds; also support epoch seconds.
     ts_seconds = ts_float / 1000.0 if ts_float >= 1e11 else ts_float
     age = time.time() - ts_seconds
     if age > _MAX_PAST_SECONDS:
@@ -46,7 +45,6 @@ def _validate_client_timestamp(ts_value: Any) -> None:
 
 
 class PayloadCryptoService:
-    """Manages asymmetric RSA-OAEP + AES-256-GCM hybrid encryption for client payloads."""
 
     def __init__(
         self,
@@ -122,7 +120,6 @@ class PayloadCryptoService:
         return self._public_pem
 
     def decrypt(self, encrypted_packet_b64: str) -> dict[str, Any]:
-        """Decrypts a client-encrypted hybrid packet and validates client_timestamp if present."""
         try:
             raw_json = base64.b64decode(encrypted_packet_b64).decode("utf-8")
             packet = json.loads(raw_json)

@@ -22,10 +22,6 @@ function outcomeOf(status: string): Outcome {
   return tone === 'success' ? 'succeeded' : tone === 'danger' ? 'failed' : 'other';
 }
 
-/**
- * Buckets runs by local start day. When the list hit the page limit, days before the oldest
- * loaded run are unknown rather than empty, so the axis starts at that run's day.
- */
 export function bucketRuns(
   runs: WorkflowRun[],
   truncated: boolean,

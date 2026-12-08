@@ -1,4 +1,3 @@
-"""Pydantic schemas for Department Management, Members, Connections, Workflows, and Dashboard."""
 from __future__ import annotations
 
 import re

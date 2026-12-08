@@ -12,13 +12,13 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const VARIANT_STYLES: Record<ButtonVariant, string> = {
   primary:
-    'bg-[var(--primary-solid)] hover:bg-[var(--primary-solid-hover)] text-[var(--primary-foreground)] border border-transparent shadow-[var(--shadow-sm)]',
+    'bg-[var(--primary-solid)] hover:bg-[var(--primary-solid-hover)] text-[var(--primary-foreground)] border border-transparent shadow-[inset_0_-2px_0_rgba(0,0,0,0.22),var(--shadow-xs)] active:translate-y-px active:shadow-none',
   secondary:
     'bg-[var(--surface)] border-[var(--border)] hover:border-[var(--border-hover)] hover:bg-[var(--surface-muted)] text-[var(--text)] border shadow-[var(--shadow-xs)]',
   ghost:
     'bg-transparent hover:bg-[var(--surface-muted)] text-[var(--text-muted)] hover:text-[var(--text)] border border-transparent',
   danger:
-    'bg-[var(--danger-solid)] hover:brightness-110 text-white border border-transparent shadow-[var(--shadow-sm)]',
+    'bg-[var(--danger-solid)] hover:brightness-110 text-white border border-transparent shadow-[inset_0_-2px_0_rgba(0,0,0,0.22),var(--shadow-xs)] active:translate-y-px active:shadow-none',
   outline:
     'bg-transparent hover:bg-[var(--surface-muted)] text-[var(--text)] border border-[var(--border)] hover:border-[var(--border-hover)]',
 };

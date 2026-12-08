@@ -1,4 +1,3 @@
-"""Super Admin user management endpoints (/superadmin/users/*)."""
 from __future__ import annotations
 
 import uuid

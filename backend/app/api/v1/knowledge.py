@@ -31,7 +31,7 @@ from app.services.supabase_storage import (
 logger = logging.getLogger("opsmind.api.knowledge")
 _chunk_text = chunk_text
 
-MAX_UPLOAD_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_UPLOAD_SIZE_BYTES = 10 * 1024 * 1024
 SUPPORTED_UPLOAD_EXTENSIONS: dict[str, str] = {
     ".pdf": "application/pdf",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -69,7 +69,6 @@ class KnowledgeDocumentOut(BaseModel):
 
 
 def extract_text_from_document_bytes(filename: str, raw_bytes: bytes) -> tuple[str, str]:
-    """Extract clean text and canonical MIME type from a `.pdf`, `.docx`, `.txt`, or `.md` binary."""
     ext = Path(filename or "").suffix.lower()
     if ext not in SUPPORTED_UPLOAD_EXTENSIONS:
         allowed = ", ".join(sorted(SUPPORTED_UPLOAD_EXTENSIONS.keys()))
@@ -135,7 +134,6 @@ def _persist_knowledge_document(
     raw_bytes: bytes,
     upload_filename: str | None,
 ) -> KnowledgeDocumentOut:
-    """Validate scope/RBAC, optionally persist binary to Supabase Storage (`knowledge-docs`), chunk, and embed."""
     if scope == "department_private" and department_id is None:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -144,7 +142,6 @@ def _persist_knowledge_document(
     from app.services import department as department_service
 
     if scope == "company_shared" and not department_service.is_company_admin(tc.role):
-        # F2-09: company-shared documents feed every department's RAG; only owners/admins publish them.
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "Only company owners and admins can publish company-shared documents.",
@@ -185,8 +182,6 @@ def _persist_knowledge_document(
                 ) from exc
             logger.info("Supabase Storage not configured; indexing uploaded file chunks without remote binary.")
 
-    # F3-09: the binary is already in Storage; if indexing/DB work fails, remove it so it
-    # doesn't become an orphaned blob.
     try:
         doc = Document(
             id=doc_id,
@@ -347,7 +342,7 @@ def list_knowledge_documents(
 @router.post("", response_model=KnowledgeDocumentOut, status_code=status.HTTP_201_CREATED)
 def create_knowledge_document(
     payload: KnowledgeDocumentCreate,
-    tc: Annotated[TenantContext, Depends(require_permission(Permission.KNOWLEDGE_WRITE))],
+    tc: Annotated[TenantContext, Depends(require_permission(Permission.KNOWLEDGE_READ))],
 ) -> KnowledgeDocumentOut:
     clean_title = payload.title.strip()
     clean_content = payload.content.strip()
@@ -367,18 +362,14 @@ def create_knowledge_document(
 
 @router.post("/upload", response_model=KnowledgeDocumentOut, status_code=status.HTTP_201_CREATED)
 def upload_knowledge_document_file(
-    tc: Annotated[TenantContext, Depends(require_permission(Permission.KNOWLEDGE_WRITE))],
+    tc: Annotated[TenantContext, Depends(require_permission(Permission.KNOWLEDGE_READ))],
     file: Annotated[UploadFile, File(...)],
     title: Annotated[str | None, Form()] = None,
     scope: Annotated[Literal["company_shared", "department_private"], Form()] = "company_shared",
     department_id: Annotated[str | None, Form()] = None,
     source_url: Annotated[str | None, Form()] = None,
 ) -> KnowledgeDocumentOut:
-    """Upload a `.pdf`, `.docx`, `.txt`, or `.md` file to the Supabase Storage `knowledge-docs` bucket,
-    extract its text, and index chunked + 384-d embedded `doc_chunks` rows."""
     filename = (file.filename or "document.txt").strip()
-    # F3-02: plain `def` runs in the threadpool, so parsing/embedding never blocks the event loop.
-    # F3-11: read at most limit+1 bytes instead of the whole (possibly huge) upload into memory.
     raw_bytes = file.file.read(MAX_UPLOAD_SIZE_BYTES + 1)
     extracted_text, canonical_mime = extract_text_from_document_bytes(filename, raw_bytes)
 
@@ -414,7 +405,7 @@ def upload_knowledge_document_file(
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_knowledge_document(
     document_id: uuid.UUID,
-    tc: Annotated[TenantContext, Depends(require_permission(Permission.KNOWLEDGE_WRITE))],
+    tc: Annotated[TenantContext, Depends(require_permission(Permission.KNOWLEDGE_READ))],
 ) -> None:
     from app.services import department as department_service
 
@@ -461,7 +452,7 @@ def delete_knowledge_document(
 @router.post("/sync/{connection_id}")
 def sync_connection_knowledge(
     connection_id: uuid.UUID,
-    tc: Annotated[TenantContext, Depends(require_permission(Permission.KNOWLEDGE_WRITE))],
+    tc: Annotated[TenantContext, Depends(require_permission(Permission.KNOWLEDGE_READ))],
 ) -> dict[str, Any]:
     from app.services import department as department_service
     from app.services.knowledge_sync import sync_connector_to_knowledge_hub
@@ -479,6 +470,11 @@ def sync_connection_knowledge(
             role=tc.role,
             department_id=conn.department_id,
             require_write=True,
+        )
+    elif not department_service.is_company_admin(tc.role):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Only company owners or admins can sync unassigned connections.",
         )
     return sync_connector_to_knowledge_hub(
         tc.db,

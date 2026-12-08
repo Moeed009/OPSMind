@@ -1,4 +1,3 @@
-"""Super Admin E2b: platform AI provider mode and the storage cleanup outbox."""
 from __future__ import annotations
 
 import asyncio
@@ -119,9 +118,6 @@ def _ask(co: dict, groq: _Provider, gemini: _Provider, *, provider: str = "auto"
         return res
 
 
-# ---------------------------------------------------------------- AI mode: routing
-
-
 @pytest.mark.parametrize(
     ("mode", "node_provider", "used"),
     [
@@ -180,7 +176,7 @@ def test_a_mode_change_applies_without_a_restart(co) -> None:
     with get_session_factory()() as db:
         set_rls_context(db, tenant_id=co["tid"])
         for mode in ("groq_only", "gemini_only"):
-            _mode(mode)  # committed elsewhere while this transaction stays open
+            _mode(mode)
             ctx = AiContext(tenant_id=co["tid"], department_id=co["did"])
             used.append(asyncio.run(svc.run(db, ctx, "summarize", "hi", node)).provider)
     assert used == ["groq", "gemini"]
@@ -231,9 +227,6 @@ def test_failed_control_read_still_records_the_failed_step(co) -> None:
 
 def test_platform_off_error_is_not_retryable() -> None:
     assert AIDisabledByPlatformError("x").retryable is False
-
-
-# ---------------------------------------------------------------- AI mode: API
 
 
 def _set(sa_env, mode: str, **extra):
@@ -316,8 +309,6 @@ def test_app_role_may_only_read_the_mode(co, sql) -> None:
             db.execute(text(sql))
 
 
-# ---------------------------------------------------------------- storage outbox
-
 _BATCH = "app.services.storage_cleanup.delete_storage_batch"
 _IMMEDIATE = "app.services.platform_companies.delete_storage_batch"
 _NOTHING = {"deleted": 0, "failed": 0, "dead": 0}
@@ -368,7 +359,7 @@ def test_purge_keeps_the_job_when_storage_is_down_and_beat_finishes_it(sa_env, d
     (job,) = _jobs()
     assert job.path == f"{doomed['tid']}/policy.pdf"
     with patch(_BATCH) as batch:
-        assert _process() == _NOTHING  # not due yet
+        assert _process() == _NOTHING
     batch.assert_not_called()
     _due()
     with patch(_BATCH, return_value=None) as batch:
@@ -461,7 +452,7 @@ def test_a_second_worker_does_not_take_a_leased_job() -> None:
     seen = []
 
     def slow(_paths):
-        seen.append(_process())  # a second worker while the first is inside the HTTP call
+        seen.append(_process())
 
     with patch(_BATCH, side_effect=slow):
         assert _process()["deleted"] == 1
@@ -494,32 +485,6 @@ def test_error_categories_carry_no_response_text() -> None:
         assert delete_storage_batch(["t/a"]) == "not_configured"
 
 
-def test_list_filters_and_paginates_without_paths(sa_env) -> None:
-    _job(3)
-    _job(1, status="dead")
-    r = _get(sa_env, "/storage-cleanup?status=pending&page_size=2").json()
-    assert (r["total"], len(r["items"])) == (3, 2)
-    assert set(r["items"][0]) == {
-        "id",
-        "former_tenant_id",
-        "status",
-        "attempts",
-        "next_attempt_at",
-        "last_error",
-        "created_at",
-    }
-    assert _get(sa_env, "/storage-cleanup").json()["total"] == 4
-    assert _get(sa_env, "/storage-cleanup?status=bogus").status_code == 422
-
-
-def test_retry_revives_a_dead_job_only(sa_env) -> None:
-    _job(status="dead", attempts=8, last_error="http_500")
-    (job,) = _jobs()
-    assert _post(sa_env, f"/storage-cleanup/{job.id}/retry").status_code == 200
-    (job,) = _jobs()
-    assert (job.status, job.attempts) == ("pending", 0)
-    assert _post(sa_env, f"/storage-cleanup/{job.id}/retry").status_code == 409
+def test_storage_cleanup_endpoints_are_removed(sa_env) -> None:
+    assert _get(sa_env, "/storage-cleanup").status_code == 404
     assert _post(sa_env, f"/storage-cleanup/{uuid.uuid4()}/retry").status_code == 404
-    assert [x.outcome for x in _logs(_RETRY_LOG, job.id)] == ["succeeded", "failed"]
-    with patch(_BATCH, return_value=None):
-        assert _process()["deleted"] == 1

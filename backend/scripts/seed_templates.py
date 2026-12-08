@@ -1,8 +1,3 @@
-"""CLI command to idempotently seed the 12 department workflow templates.
-
-Usage (from backend/):
-    uv run python scripts/seed_templates.py
-"""
 from __future__ import annotations
 
 import sys

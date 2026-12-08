@@ -69,7 +69,6 @@ export function Alert({
   );
 }
 
-/** A single headline metric. Sits inside <StatGrid>, which draws the shared frame. */
 export function StatCard({
   title,
   value,
@@ -90,7 +89,7 @@ export function StatCard({
         <span className="truncate">{title}</span>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <span className="font-display text-2xl font-semibold tabular-nums text-[var(--text)]">
+        <span className="font-display text-[28px] font-bold leading-none tabular-nums tracking-[-0.03em] text-[var(--text)]">
           {value}
         </span>
         {trend}
@@ -100,7 +99,6 @@ export function StatCard({
   );
 }
 
-/** One bordered strip of metrics, separated by hairlines. */
 export function StatGrid({ children }: { children: ReactNode }) {
   return (
     <div className="grid grid-cols-2 gap-px overflow-hidden rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--border)] xl:grid-cols-4">

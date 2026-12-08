@@ -43,7 +43,6 @@ def _cron_token_matches(token: str, value: int) -> bool:
 
 def _cron_matches_local(cron: str, local_dt: datetime) -> bool:
     minute_f, hour_f, dom_f, month_f, dow_f = cron.split()
-    # Python weekday: Mon=0..Sun=6; cron dow: Sun=0 or 7, Mon=1..Sat=6
     cron_dow = (local_dt.weekday() + 1) % 7
     dow_ok = _cron_token_matches(dow_f, cron_dow) or (cron_dow == 0 and _cron_token_matches(dow_f, 7))
     return (
@@ -62,13 +61,11 @@ def compute_due_slots(
     *,
     grace_minutes: int = 15,
 ) -> list[datetime]:
-    """Compute due UTC scheduled_for slots inside (now_utc - grace, now_utc] in department timezone."""
     tz = ZoneInfo(tz_name)
     now_utc_min = now_utc.astimezone(UTC).replace(second=0, microsecond=0)
     window_start = now_utc_min - timedelta(minutes=grace_minutes)
 
     due: list[datetime] = []
-    # Walk minute-by-minute across the small grace window (handles DST fold/gap cleanly via UTC->local)
     for offset in range(grace_minutes):
         cand_utc = now_utc_min - timedelta(minutes=offset)
         if cand_utc <= window_start:
@@ -100,7 +97,6 @@ def enqueue_due_scheduled_runs(
     now_utc: datetime | None = None,
     grace_minutes: int = 15,
 ) -> list[Run]:
-    """Scan active scheduled workflows and idempotently enqueue due runs."""
     now = now_utc or datetime.now(UTC)
     rows = db.execute(
         select(Workflow, WorkflowVersion, Department)
@@ -151,14 +147,13 @@ def enqueue_due_scheduled_runs(
 
 
 def resume_due_timer_runs(db: Session, *, now_utc: datetime | None = None) -> list[tuple[uuid.UUID, uuid.UUID]]:
-    """Find WAITING_TIMER runs whose resume_at <= now and queue them for resumption."""
     now = now_utc or datetime.now(UTC)
     waiting = list(
         db.scalars(
             select(Run)
             .join(Tenant, Tenant.id == Run.tenant_id)
             .where(Run.status == RunStatus.WAITING_TIMER, Tenant.status == TenantStatus.ACTIVE)
-            .with_for_update(of=Run, skip_locked=True)  # F2-12
+            .with_for_update(of=Run, skip_locked=True)
         ).all()
     )
     due: list[tuple[uuid.UUID, uuid.UUID]] = []

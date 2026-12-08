@@ -11,7 +11,6 @@ from app.db.types import enum_column
 
 
 class Invitation(UUIDPrimaryKeyMixin, TimestampMixin, TenantScopedMixin, Base):
-    """FR-1.4: invite by email. Asli token kabhi store nahi hota, sirf SHA-256 hash."""
 
     __tablename__ = "invitations"
     __table_args__ = (

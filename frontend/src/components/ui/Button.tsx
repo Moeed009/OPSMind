@@ -12,13 +12,13 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const VARIANT_STYLES: Record<ButtonVariant, string> = {
   primary:
-    'bg-gradient-to-b from-[var(--primary)] to-[var(--primary-hover)] hover:opacity-90 text-[var(--primary-foreground)] border border-transparent shadow-[0_1px_2px_rgba(0,0,0,0.12)] active:scale-[0.98] active:shadow-none',
+    'bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-[var(--primary-foreground)] border border-transparent shadow-[inset_0_-2px_0_rgba(0,0,0,0.22),var(--shadow-xs)] active:translate-y-px active:shadow-none',
   secondary:
     'bg-[var(--surface)] border-[var(--border)] hover:border-[var(--border-hover)] hover:bg-[var(--surface-muted)] text-[var(--text)] border shadow-[var(--shadow-xs)]',
   ghost:
     'bg-transparent hover:bg-[var(--surface-muted)] text-[var(--text-subtle)] hover:text-[var(--text)] border border-transparent',
   danger:
-    'bg-[var(--danger)] hover:opacity-90 text-white border border-transparent shadow-[var(--shadow-xs)] active:scale-[0.98]',
+    'bg-[var(--danger-solid)] hover:brightness-110 text-white border border-transparent shadow-[inset_0_-2px_0_rgba(0,0,0,0.22),var(--shadow-xs)] active:translate-y-px active:shadow-none',
   outline:
     'bg-transparent hover:bg-[var(--surface-muted)] text-[var(--text)] border border-[var(--border)] hover:border-[var(--border-hover)]',
 };

@@ -39,7 +39,6 @@ const ADMIN = { id: 'a', email: 'root@platform.example', full_name: null, last_l
 
 type Handler = (options: { method?: string; body?: unknown }) => unknown | Promise<unknown>;
 
-/** Route mocked saApi calls by "METHOD /path" (query string ignored); unknown routes fail the test loudly. */
 function serve(handlers: Record<string, Handler>) {
   saApiMock.mockImplementation(async (path: string, options: { method?: string; body?: unknown } = {}) => {
     const key = `${options.method ?? 'GET'} ${path.split('?')[0]}`;
@@ -49,7 +48,6 @@ function serve(handlers: Record<string, Handler>) {
   });
 }
 
-/** Query params of the most recent call to a path. */
 function lastParams(path: string): URLSearchParams {
   const calls = saApiMock.mock.calls.filter(([p]) => String(p).split('?')[0] === path);
   const last = calls.at(-1);
@@ -159,8 +157,6 @@ beforeEach(() => {
 });
 afterEach(() => cleanup());
 
-// --------------------------------------------------------------------------- login
-
 describe('PlatformLoginPage', () => {
   function renderLogin() {
     return renderAt(
@@ -226,8 +222,6 @@ describe('PlatformLoginPage', () => {
     expect(screen.queryByText('Console home')).toBeNull();
   });
 });
-
-// ---------------------------------------------------------------- company detail
 
 describe('PlatformCompanyDetailPage', () => {
   function renderDetail() {
@@ -428,8 +422,6 @@ describe('PlatformCompanyDetailPage', () => {
   });
 });
 
-// ----------------------------------------------------------------- companies list
-
 describe('PlatformCompaniesPage', () => {
   function renderList(path = '/platform/companies') {
     return renderAt(
@@ -451,7 +443,7 @@ describe('PlatformCompaniesPage', () => {
     const link = await screen.findByRole('link', { name: 'Acme Corp' });
     expect(link.getAttribute('href')).toBe(`/platform/companies/${COMPANY_ID}`);
     const table = within(screen.getByRole('table', { name: 'Companies' }));
-    expect(table.getByText('Suspended')).toBeTruthy(); // the badge, not the filter option
+    expect(table.getByText('Suspended')).toBeTruthy();
     expect(table.getByText('beta-labs')).toBeTruthy();
   });
 
@@ -479,7 +471,7 @@ describe('PlatformCompaniesPage', () => {
     await u.type(screen.getByLabelText('Search'), 'acme');
     await waitFor(() => expect(lastParams('/companies').get('q')).toBe('acme'), { timeout: 2000 });
     const withQuery = saApiMock.mock.calls.filter(([p]) => String(p).includes('q='));
-    expect(withQuery.length).toBe(1); // one request for the final text, not one per keystroke
+    expect(withQuery.length).toBe(1);
   });
 
   it('pages through results', async () => {
@@ -508,8 +500,6 @@ describe('PlatformCompaniesPage', () => {
     expect(await screen.findByRole('button', { name: /try again/i })).toBeTruthy();
   });
 });
-
-// ------------------------------------------------------------------------- users
 
 describe('PlatformUsersPage', () => {
   function renderUsers(path = '/platform/users') {
@@ -615,8 +605,6 @@ describe('PlatformUserDetailPage', () => {
   });
 });
 
-// ------------------------------------------------------------------- monitoring
-
 describe('monitoring pages', () => {
   const overview: Overview = {
     companies_total: 12,
@@ -706,8 +694,6 @@ describe('monitoring pages', () => {
   });
 });
 
-// ------------------------------------------------------------------------ shell
-
 describe('PlatformShell', () => {
   function renderShell() {
     return renderAt(
@@ -733,10 +719,9 @@ describe('PlatformShell', () => {
       .map((a) => a.textContent);
     expect(labels).toEqual([
       'Overview',
-      'Alerts',
       'Companies',
+      'Billing',
       'Users',
-      'Workflows',
       'Operations',
       'AI usage',
       'Integrations',
@@ -765,7 +750,7 @@ describe('PlatformShell', () => {
     await screen.findByText('root@platform.example');
     client.setQueryData(['sa', 'companies', { page: 1 }], page([company()]));
     client.setQueryData(['sa', 'user', USER_ID], user());
-    client.setQueryData(['me'], { id: 'tenant-user' }); // the tenant session is not ours to clear
+    client.setQueryData(['me'], { id: 'tenant-user' });
 
     await u.click(screen.getByRole('button', { name: 'Sign out' }));
     await screen.findByText('Login page');
@@ -788,6 +773,6 @@ describe('PlatformShell', () => {
 
     await u.click(screen.getByRole('button', { name: 'Sign out' }));
     expect(await screen.findByText('Login page')).toBeTruthy();
-    expect(client.getQueryCache().findAll({ queryKey: ['sa'] })).toHaveLength(0); // cleared even on failure
+    expect(client.getQueryCache().findAll({ queryKey: ['sa'] })).toHaveLength(0);
   });
 });

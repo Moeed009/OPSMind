@@ -29,7 +29,6 @@ import {
   useOpsConnections,
   useOpsRuns,
   useOpsWorkflows,
-  useStorageJobs,
 } from '../../lib/saHooks';
 import type { AiMode, OpsRun, OpsTarget, Paginated } from '../../lib/saTypes';
 
@@ -77,12 +76,6 @@ const DIALOGS: Record<OpsTarget['action'], { title: string; description: string;
     confirm: 'Poll now',
     danger: false,
   },
-  retry: {
-    title: 'Retry file deletion',
-    description: 'Starts a new round of automatic attempts.',
-    confirm: 'Retry',
-    danger: false,
-  },
   set: {
     title: 'Change AI provider mode',
     description: 'Applies to every company from the next AI step, without a restart. Calls in progress finish.',
@@ -101,8 +94,6 @@ function doneMessage(action: OpsTarget['action'], state?: string): string {
       return state === 'active' ? 'Workflow resumed' : 'Platform pause lifted; the workflow is still not active';
     case 'poll':
       return 'Poll queued';
-    case 'retry':
-      return 'Retry scheduled';
     case 'set':
       return 'AI mode changed';
   }
@@ -132,7 +123,6 @@ export default function PlatformOperationsPage() {
           <TabsTrigger value="workflows">Workflows</TabsTrigger>
           <TabsTrigger value="connections">Connections</TabsTrigger>
           <TabsTrigger value="ai">AI provider</TabsTrigger>
-          <TabsTrigger value="storage">Storage</TabsTrigger>
         </TabsList>
         <TabsContent value="runs">
           <RunsTab act={act} />
@@ -145,9 +135,6 @@ export default function PlatformOperationsPage() {
         </TabsContent>
         <TabsContent value="ai">
           <AiTab act={act} />
-        </TabsContent>
-        <TabsContent value="storage">
-          <StorageTab act={act} />
         </TabsContent>
       </Tabs>
       {pending && dialog && (
@@ -451,67 +438,5 @@ function AiTab({ act }: { act: Act }) {
         )}
       </QueryState>
     </SectionCard>
-  );
-}
-
-function StorageTab({ act }: { act: Act }) {
-  const [page, setPage] = useState(1);
-  const [status, setStatus] = useState('');
-  return (
-    <ListCard
-      title="Storage cleanup"
-      description="Files of permanently deleted companies still waiting to be removed. File names are never shown."
-      query={useStorageJobs(page, status)}
-      columns={['Deleted company ID', 'Status', 'Attempts', 'Last error', 'Next attempt']}
-      empty="No files waiting"
-      onPage={setPage}
-      actions={
-        <div className="w-44">
-          <Select
-            label="Status"
-            value={status}
-            onChange={(event) => {
-              setStatus(event.target.value);
-              setPage(1);
-            }}
-          >
-            <option value="">All</option>
-            <option value="pending">Pending</option>
-            <option value="dead">Gave up</option>
-          </Select>
-        </div>
-      }
-      row={(job) => (
-        <TableRow key={job.id}>
-          <TableCell className="font-mono text-xs">{job.former_tenant_id}</TableCell>
-          <TableCell>
-            <Badge variant={job.status === 'dead' ? 'danger' : 'warning'} size="xs">
-              {job.status === 'dead' ? 'Gave up' : 'Pending'}
-            </Badge>
-          </TableCell>
-          <TableCell className="tabular-nums">{job.attempts}</TableCell>
-          <TableCell className="text-[var(--text-muted)]">{job.last_error ? humanize(job.last_error) : '-'}</TableCell>
-          <TableCell className="whitespace-nowrap text-[var(--text-muted)]">
-            {job.status === 'dead' ? '-' : formatDateTime(job.next_attempt_at)}
-          </TableCell>
-          <TableCell className="text-right">
-            {job.status === 'dead' && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  act(
-                    { kind: 'storage-cleanup', id: job.id, action: 'retry' },
-                    `File of deleted company ${job.former_tenant_id}`,
-                  )
-                }
-              >
-                Retry
-              </Button>
-            )}
-          </TableCell>
-        </TableRow>
-      )}
-    />
   );
 }

@@ -1,4 +1,3 @@
-"""Platform Super Admin authentication, TOTP MFA, and session management (/superadmin/auth/*)."""
 from __future__ import annotations
 
 import hmac
@@ -473,7 +472,6 @@ def superadmin_login(
             )
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Super Admin account is suspended")
 
-        # Branch 1: MFA is enrolled -> issue a short-lived single-use challenge cookie only.
         if admin.mfa_enabled:
             challenge_ttl = max(60, int(settings.superadmin_mfa_challenge_ttl_seconds))
             challenge = PlatformAdminMfaChallenge(
@@ -511,7 +509,6 @@ def superadmin_login(
                 mfa_enrollment_required=False,
             )
 
-        # Branch 2: MFA is required (e.g. production) but not yet enrolled -> limited-scope session.
         if settings.superadmin_mfa_required:
             access_ttl_est = int(settings.superadmin_access_token_ttl_minutes) * 60
             sess = _create_session_row(
@@ -557,7 +554,6 @@ def superadmin_login(
                 mfa_enrollment_required=True,
             )
 
-        # Branch 3: MFA not enabled and not required (local dev/test default).
         admin.last_login_at = datetime.now(UTC)
         refresh_jti = uuid.uuid4().hex
         refresh_ttl_est = int(settings.superadmin_refresh_token_ttl_hours) * 3600
@@ -774,7 +770,6 @@ def superadmin_mfa_verify(
                 content={"detail": _INVALID_CREDENTIALS_MSG},
             )
 
-        # Valid TOTP or recovery code -> consume challenge (single-use) and issue full MFA session.
         challenge.consumed_at = now_dt
         if matched_step is not None:
             admin.mfa_last_totp_step = matched_step
@@ -1208,7 +1203,6 @@ def superadmin_refresh(request: Request, response: Response) -> SuperAdminSessio
             )
 
         if not hmac.compare_digest(presented_hash, session.current_jti_hash):
-            # Check bounded <=5s grace window for a legitimate parallel refresh.
             if (
                 session.previous_jti_hash
                 and session.previous_rotated_at is not None
@@ -1234,7 +1228,6 @@ def superadmin_refresh(request: Request, response: Response) -> SuperAdminSessio
                     headers={"Retry-After": "1"},
                 )
 
-            # Replay of an already-rotated token outside the grace window -> revoke whole session.
             session.revoked_at = now_dt
             session.revoked_reason = "refresh_reuse_detected"
             record_platform_security_event(
@@ -1269,8 +1262,6 @@ def superadmin_refresh(request: Request, response: Response) -> SuperAdminSessio
                 status.HTTP_503_SERVICE_UNAVAILABLE, _PROVIDER_UNAVAILABLE
             ) from exc
         except SupabaseAuthError as exc:
-            # Only a missing account ends the session. Outages, throttling or a rejected service
-            # key say nothing about the admin, so keep the cookies and let the client retry.
             if exc.status_code != status.HTTP_404_NOT_FOUND:
                 logger.warning("Super Admin refresh lookup failed: status=%s", exc.status_code)
                 record_platform_security_event(
@@ -1314,7 +1305,6 @@ def superadmin_refresh(request: Request, response: Response) -> SuperAdminSessio
 
         new_refresh_jti = uuid.uuid4().hex
         session.previous_jti_hash = session.current_jti_hash
-        # Not now_dt: the provider call above can outlast the whole grace window.
         session.previous_rotated_at = datetime.now(UTC)
         session.current_jti_hash = hash_jti(new_refresh_jti)
         session.last_seen_at = now_dt
@@ -1470,7 +1460,6 @@ def superadmin_revoke_session(
         )
     )
     if target is None:
-        # Own transaction: the 404 below rolls back ctx.db.
         record_platform_security_event(
             action="superadmin.session_revoked",
             outcome="failed",
@@ -1512,7 +1501,6 @@ def superadmin_logout(ctx: SuperAdminLogoutCtx, request: Request, response: Resp
     ctx.admin.sessions_revoked_at = now_dt
     ctx.session.revoked_at = now_dt
     ctx.session.revoked_reason = "logout"
-    # sessions_revoked_at ends every session, so the other rows must not keep showing as active.
     ctx.db.execute(
         update(PlatformAdminSession)
         .where(

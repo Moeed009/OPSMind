@@ -1,9 +1,3 @@
-"""add auth and email lookup security functions
-
-Revision ID: 894e3d1b5a61
-Revises: 783f9375e123
-Create Date: 2026-11-06 17:25:00.000000
-"""
 from collections.abc import Sequence
 
 from alembic import op

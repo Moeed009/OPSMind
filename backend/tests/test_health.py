@@ -10,7 +10,6 @@ client = TestClient(app)
 def test_health_returns_ok():
     response = client.get("/health")
     assert response.status_code == 200
-    # F1-17: the public health endpoint no longer discloses the environment name.
     assert response.json() == {"status": "ok", "app": "OpsMind"}
 
 

@@ -1,4 +1,3 @@
-"""Backend-only Super Admin authentication dependency and PlatformDb isolation."""
 from __future__ import annotations
 
 import uuid
@@ -59,9 +58,12 @@ def _access_claims(
         else request.cookies.get(settings.superadmin_access_cookie_name)
     )
     tenant_cookie = request.cookies.get(settings.auth_access_cookie_name)
+    has_sa_refresh = (
+        credentials is None and bool(request.cookies.get(settings.superadmin_refresh_cookie_name))
+    )
 
     if not token:
-        if tenant_cookie and _is_valid_tenant_token(tenant_cookie):
+        if not has_sa_refresh and tenant_cookie and _is_valid_tenant_token(tenant_cookie):
             raise HTTPException(
                 status.HTTP_403_FORBIDDEN,
                 "Platform Super Admin access required",
@@ -82,8 +84,6 @@ def _access_claims(
             token, expected_type="access", allowed_scopes=allowed, settings=settings
         )
     except SuperAdminAuthError:
-        # Distinguish an enrollment-only Super Admin session trying to reach full endpoints (403)
-        # from invalid/expired tokens (401) and tenant tokens (403).
         if not allow_enroll_scope:
             try:
                 decode_superadmin_token(
@@ -100,7 +100,7 @@ def _access_claims(
                     "MFA enrollment is required before accessing platform endpoints",
                 ) from None
         if _is_valid_tenant_token(token) or (
-            tenant_cookie and _is_valid_tenant_token(tenant_cookie)
+            not has_sa_refresh and tenant_cookie and _is_valid_tenant_token(tenant_cookie)
         ):
             raise HTTPException(
                 status.HTTP_403_FORBIDDEN,
@@ -114,10 +114,6 @@ def _access_claims(
 
 
 def _touch_last_seen(db: Session, session: PlatformAdminSession, now_dt: datetime) -> None:
-    """Record activity at most once a minute, committing at once so no row lock outlives the write.
-
-    Skipped when a concurrent refresh or revoke holds the row, rather than waiting for it.
-    """
     if (
         session.last_seen_at is not None
         and now_dt - session.last_seen_at < _LAST_SEEN_WRITE_INTERVAL
@@ -150,7 +146,6 @@ def _open_context(
     mfa = bool(claims.get("mfa", False))
     now_dt = datetime.now(UTC)
 
-    # Closing the session without reaching commit() below rolls the request back.
     with get_platform_session_factory()() as db:
         admin = db.scalar(
             select(PlatformAdmin).where(
@@ -205,7 +200,6 @@ def require_super_admin_mfa_enroll(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
 ) -> Iterator[SuperAdminContext]:
-    """Allow both full Super Admin sessions and limited MFA-enrollment-only sessions."""
     with _open_context(
         _access_claims(request, credentials, allow_enroll_scope=True),
         require_mfa_when_enabled=False,
@@ -217,7 +211,6 @@ def require_super_admin_logout(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
 ) -> Iterator[SuperAdminContext]:
-    """Like `require_super_admin`, but also accepts enrollment-only or refresh-only sessions."""
     try:
         claims = _access_claims(request, credentials, allow_enroll_scope=True)
     except HTTPException:
@@ -237,8 +230,6 @@ def require_super_admin_logout(
         yield ctx
 
 
-# scope="function": commit before the response is sent, so success is never reported for a failed
-# commit and an immediate refetch sees the change.
 SuperAdminCtx = Annotated[SuperAdminContext, Depends(require_super_admin, scope="function")]
 SuperAdminEnrollCtx = Annotated[
     SuperAdminContext, Depends(require_super_admin_mfa_enroll, scope="function")

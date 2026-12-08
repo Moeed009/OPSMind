@@ -64,7 +64,6 @@ def _redact_dict(data: Any) -> dict[str, Any]:
 
 
 def _build_approval_payload(context: dict[str, Any]) -> dict[str, Any]:
-    """Build a structured, PII-redacted approval payload preserving dict/list types for clean UI rendering."""
     redacted = redact_payload(context)
     if not isinstance(redacted, dict):
         return {"preview": redact_preview(context, max_chars=500)}
@@ -93,12 +92,6 @@ def _walk_from_impl(
     ai_service: DepartmentAiService | None = None,
     checkpoint: Callable[[], None] | None = None,
 ) -> Run:
-    """Walk the DAG from its roots, skipping already-completed nodes.
-
-    `checkpoint`, when given (Celery path), is called after every newly completed step so the
-    step, its ActionLog and the run context are committed. A retry then resumes from the last
-    committed step instead of repeating external side effects (F1-04).
-    """
     nodes_by_id, adj, roots = _build_adj(defn)
     svc = ai_service or DepartmentAiService()
     done = dict(completed or {})
@@ -424,10 +417,6 @@ def _walk_from(
     ai_service: DepartmentAiService | None = None,
     checkpoint: Callable[[], None] | None = None,
 ) -> Run:
-    """Run the DAG walk. Inline callers (no checkpoint: HTTP run-now, approval resume) never see
-    an unexpected node error as an exception: the run is marked FAILED and the request commits,
-    so completed actions keep their SUCCEEDED ActionLog and a client retry cannot re-send them
-    (F2-06). The Celery path (checkpoint set) lets errors propagate for retry/resume."""
     kwargs = dict(
         run=run,
         defn=defn,
@@ -460,7 +449,6 @@ def _walk_from(
         return run
 
 
-# Runs in these states may be (re)started by a worker; anything else is parked or terminal.
 _CLAIMABLE_RUN_STATUSES = frozenset({RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.RETRYING})
 
 
@@ -471,15 +459,6 @@ def execute_department_run(
     ai_service: DepartmentAiService | None = None,
     checkpoint: Callable[[], None] | None = None,
 ) -> Run:
-    """Claim and execute (or resume) a department Run.
-
-    - Only QUEUED/RUNNING/RETRYING runs are executed; a redelivered task for a run that is
-      already terminal or parked (waiting/needs_review) is a no-op (F2-04).
-    - A run whose department is no longer ACTIVE is cancelled instead of executed (F2-04).
-    - Completed steps from an earlier attempt are never re-run: the walk resumes after them,
-      so a Celery retry does not repeat external actions (F1-04).
-    """
-    # populate_existing: the caller may have loaded the run before it was cancelled elsewhere.
     run = db.scalar(
         select(Run)
         .where(Run.id == run_id)
@@ -515,7 +494,6 @@ def execute_department_run(
             db.flush()
             return run
 
-    # A platform hold stops runs from starting; ones already under way are cancelled individually.
     if run.started_at is None and run.workflow_id is not None:
         held = db.scalar(select(Workflow.platform_paused_at).where(Workflow.id == run.workflow_id))
         if held is not None:
@@ -546,7 +524,6 @@ def execute_department_run(
 
     completed, next_index = _completed_steps_state(db, run)
     if next_index > 0:
-        # Retry after partial progress: continue from the committed steps and their context.
         context: dict[str, Any] = dict(run.output or {"trigger": dict(run.input or {})})
     else:
         context = {"trigger": dict(run.input or {})}
@@ -563,7 +540,6 @@ def execute_department_run(
 
 
 def _completed_steps_state(db: Session, run: Run) -> tuple[dict[str, str | None], int]:
-    """Return ({node_id: chosen_branch} for completed steps, next free step_index) for resuming a run."""
     existing_steps = db.scalars(select(RunStep).where(RunStep.run_id == run.id)).all()
     completed: dict[str, str | None] = {}
     for st in existing_steps:
@@ -584,7 +560,6 @@ def _resume_after_wait(
     ai_service: DepartmentAiService | None = None,
     checkpoint: Callable[[], None] | None = None,
 ) -> Run:
-    """Continue a run after its Wait node's timer elapsed, without re-running completed steps."""
     completed, next_index = _completed_steps_state(db, run)
     context: dict[str, Any] = dict(run.output or {"trigger": dict(run.input or {})})
     resumed_at = datetime.now(UTC).isoformat()
@@ -700,8 +675,6 @@ def decide_workflow_approval(
     resume_context = dict(run.output or {"trigger": dict(run.input or {})})
     clean_edited = (edited_text or "").strip()
     if clean_edited:
-        # Apply reviewer's edited text to upstream agent/AI node outputs so downstream
-        # `{{agent_1.text}}` templates and ActionDispatcher send the updated human-approved copy.
         for key, val in list(resume_context.items()):
             if key == "trigger" or not isinstance(val, dict):
                 continue
@@ -733,7 +706,6 @@ def decide_workflow_approval(
 
 def expire_pending_approvals(db: Session, *, now_utc: datetime | None = None) -> int:
     now = now_utc or datetime.now(UTC)
-    # F2-12: lock the rows we expire and skip ones another beat/decision is handling.
     expired_rows = db.scalars(
         select(WorkflowApproval)
         .where(
@@ -768,7 +740,6 @@ _EVENT_SOURCE_ALIASES: dict[str, set[str]] = {
 
 
 def compatible_event_sources(source: str, provider: str | None = None) -> set[str]:
-    """Return compatible trigger source names for an inbound connector event."""
     normalized = (source or "").strip().lower()
     if not normalized:
         return set()
@@ -792,7 +763,6 @@ def dispatch_department_event_triggers(
     provider: str | None = None,
     event_id: uuid.UUID | None = None,
 ) -> list[Run]:
-    """Queue runs for active department workflows matching an event source when connector is healthy."""
     dept = db.scalar(
         select(Department).where(
             Department.tenant_id == tenant_id,
@@ -886,11 +856,6 @@ def process_pending_department_events(
     tenant_id: uuid.UUID,
     connection_id: uuid.UUID | None = None,
 ) -> tuple[list[Run], set[uuid.UUID]]:
-    """Dispatch RECEIVED connector events to matching active department workflows.
-
-    Returns (created_runs, matched_event_ids) without overwriting EventStatus for
-    unmatched events so legacy WorkflowEngine.process_pending_events can still inspect them.
-    """
     evt_stmt = select(Event).where(
         Event.tenant_id == tenant_id,
         Event.status == EventStatus.RECEIVED,
@@ -955,7 +920,6 @@ def _execute_retrieve_node(
     node: Any,
     context: dict[str, Any],
 ) -> dict[str, Any]:
-    """Retrieve tenant- & department-scoped Knowledge Hub chunks, or aggregate ops metrics."""
     if getattr(node, "mode", "knowledge") == "aggregate_ops":
         from sqlalchemy import func
 
@@ -1027,7 +991,6 @@ def replay_department_run(
     tenant_role: Role,
     ai_service: DepartmentAiService | None = None,
 ) -> Run:
-    """Create and execute a new Run replaying the original run's trigger input and workflow version."""
     _require_dept_role(
         db,
         tenant_id=tenant_id,
@@ -1114,7 +1077,6 @@ def _validate_workflow_connections(
     actor_id: uuid.UUID | None = None,
     stage: str = "save",
 ) -> None:
-    """Enforces strict connection scope isolation between company-level and department-level workflows."""
     referenced_conn_ids: set[uuid.UUID] = set()
     if trigger_connection_id is not None:
         referenced_conn_ids.add(trigger_connection_id)
@@ -1172,7 +1134,6 @@ def _validate_workflow_connections(
 
 
 class WorkflowEngine:
-    """Department-scoped connection & event trigger runtime verifier."""
 
     @classmethod
     def start_run(

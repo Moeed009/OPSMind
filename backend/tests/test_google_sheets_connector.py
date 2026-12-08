@@ -1,4 +1,3 @@
-"""Phase 4C tests: Shared Google Sheets OAuth2Connector, all 6 registered actions, isolation, token refresh, and ActionLog idempotency."""
 from __future__ import annotations
 
 import asyncio
@@ -278,7 +277,6 @@ def test_all_six_google_sheets_actions_registered_and_idempotent(
         lambda: GoogleSheetsConnector(fake_http, "cid", "csec"),
     )
 
-    # 1. create_spreadsheet
     r1 = execute_registered_action(
         db_session,
         tenant_id=tenant.id,
@@ -292,7 +290,6 @@ def test_all_six_google_sheets_actions_registered_and_idempotent(
     assert r1.success is True
     assert r1.response_data["spreadsheet_id"] == "sheet-123"
 
-    # 2. create_worksheet
     r2 = execute_registered_action(
         db_session,
         tenant_id=tenant.id,
@@ -306,7 +303,6 @@ def test_all_six_google_sheets_actions_registered_and_idempotent(
     assert r2.success is True
     assert r2.response_data["worksheet_id"] == "42"
 
-    # 3. read_rows
     r3 = execute_registered_action(
         db_session,
         tenant_id=tenant.id,
@@ -320,7 +316,6 @@ def test_all_six_google_sheets_actions_registered_and_idempotent(
     assert r3.success is True
     assert r3.response_data["row_count"] == 3
 
-    # 4. append_row + idempotent replay
     r4 = execute_registered_action(
         db_session,
         tenant_id=tenant.id,
@@ -358,7 +353,6 @@ def test_all_six_google_sheets_actions_registered_and_idempotent(
     assert r4_replay.idempotent_replay is True
     assert len(fake_http.calls) == calls_before_replay
 
-    # Verify candidate PII ('Ayesha Khan') is not stored in ActionLog.request
     log_k4 = db_session.scalar(
         select(ActionLog).where(ActionLog.tenant_id == tenant.id, ActionLog.idempotency_key == "k4")
     )
@@ -366,7 +360,6 @@ def test_all_six_google_sheets_actions_registered_and_idempotent(
     assert log_k4.status == ActionStatus.SUCCEEDED
     assert "Ayesha Khan" not in json.dumps(log_k4.request)
 
-    # 5. update_row
     r5 = execute_registered_action(
         db_session,
         tenant_id=tenant.id,
@@ -385,7 +378,6 @@ def test_all_six_google_sheets_actions_registered_and_idempotent(
     assert r5.success is True
     assert r5.response_data["updated_rows"] == 1
 
-    # 6. search_rows
     r6 = execute_registered_action(
         db_session,
         tenant_id=tenant.id,
@@ -419,7 +411,6 @@ def test_google_sheets_department_isolation_and_401_token_refresh(
         payload=DepartmentCreate(name="Sales", template_key="sales"),
     )
 
-    # Company-wide connection (department_id=None) must NOT be usable by HR department
     company_cid = uuid.uuid4()
     ct_c, kid_c = _encrypt_tokens(tenant.id, company_cid, {"access_token": "ya29.company"})
     db_session.add(
@@ -435,7 +426,6 @@ def test_google_sheets_department_isolation_and_401_token_refresh(
             credentials_key_id=kid_c,
         )
     )
-    # Sales connection must NOT be usable by HR department
     sales_cid = uuid.uuid4()
     ct_s, kid_s = _encrypt_tokens(tenant.id, sales_cid, {"access_token": "ya29.sales"})
     db_session.add(
@@ -466,7 +456,6 @@ def test_google_sheets_department_isolation_and_401_token_refresh(
     assert res_isolated.success is False
     assert "Cross-department fallback is prohibited" in (res_isolated.error or "")
 
-    # Now add HR department connection with expired access_token -> auto-refresh + re-encrypt
     hr_cid = uuid.uuid4()
     ct_hr, kid_hr = _encrypt_tokens(
         tenant.id, hr_cid, {"access_token": "expired_tok", "refresh_token": "1//hr_ref"}

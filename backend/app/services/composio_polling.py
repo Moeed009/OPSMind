@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import uuid
@@ -18,7 +17,7 @@ COMPOSIO_POLLABLE_PROVIDERS: frozenset[str] = frozenset({"gmail", "google_drive"
 
 
 class ComposioConnectionNotFound(LookupError):
-    """The connection does not exist for this tenant."""
+    pass
 
 
 @dataclass

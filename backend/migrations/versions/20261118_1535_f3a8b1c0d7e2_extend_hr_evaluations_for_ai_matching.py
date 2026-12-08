@@ -1,9 +1,3 @@
-"""extend hr_candidate_evaluations for structured AI matching results and idempotency
-
-Revision ID: f3a8b1c0d7e2
-Revises: e2f7a0b9c6d1
-Create Date: 2026-11-18 15:35:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa

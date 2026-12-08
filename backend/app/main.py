@@ -100,7 +100,6 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     validate_superadmin_startup_settings(settings)
     configure_logging(level=settings.log_level, json_output=settings.log_json)
 
-    # F1-05: never publish Swagger/ReDoc/OpenAPI in production (endpoint enumeration).
     is_prod = str(settings.environment).lower() == "production"
     app = FastAPI(
         title=settings.app_name,
@@ -113,13 +112,11 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     allowed_origins = get_allowed_origins(settings)
 
-    # Innermost middleware: CSRF origin enforcement on cookie-authenticated mutations
     app.add_middleware(
         CSRFOriginMiddleware,
         settings_getter=(lambda: settings_override) if settings_override is not None else get_settings,
     )
 
-    # Middle middleware: CORS
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
@@ -129,7 +126,6 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         expose_headers=["X-Request-ID"],
     )
 
-    # Outermost middleware: Request-ID correlation & HTTP security headers
     @app.middleware("http")
     async def request_context_and_security_headers(request: Request, call_next) -> Response:
         req_id = _resolve_request_id(request.headers.get("X-Request-ID"))

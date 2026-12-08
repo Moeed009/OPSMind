@@ -12,9 +12,14 @@ import './index.css';
 import './styles/workspace.css';
 
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { refetchOnWindowFocus: false } },
-  // F4-05: any query failing with 401 (session expired and refresh failed) re-checks the matching
-  // session (tenant 'me' or platform 'sa/me'), so the app routes back to the right login page.
+  defaultOptions: {
+    queries: {
+      staleTime: 30_000,
+      gcTime: 5 * 60_000,
+      retry: 1,
+      refetchOnWindowFocus: false,
+    },
+  },
   queryCache: new QueryCache({
     onError: (error, query) => {
       const key = sessionKeyAfterUnauthorized(error, query.queryKey);
@@ -23,10 +28,8 @@ const queryClient = new QueryClient({
   }),
 });
 
-// F4-01: a tenant switch (in this tab or another) must never show the previous tenant's cached data.
 subscribeTenant(() => {
   void queryClient.resetQueries({ predicate: (query) => query.queryKey[0] !== 'me' });
-  // The account itself is not tenant data: refresh it without blanking the whole app.
   void queryClient.invalidateQueries({ queryKey: ['me'] });
 });
 

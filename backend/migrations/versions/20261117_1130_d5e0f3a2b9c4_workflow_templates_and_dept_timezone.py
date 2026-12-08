@@ -1,9 +1,3 @@
-"""add departments.timezone and workflow_templates table
-
-Revision ID: d5e0f3a2b9c4
-Revises: c4d9e2f1a8b3
-Create Date: 2026-11-17 11:30:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa

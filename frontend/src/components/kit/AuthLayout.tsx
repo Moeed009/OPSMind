@@ -39,8 +39,8 @@ export function AuthLayout({
         </div>
 
         <div className="flex flex-1 items-center justify-center py-10">
-          <div className="w-full max-w-[380px]">
-            <h1 className="text-2xl font-semibold text-[var(--text)]">{title}</h1>
+          <div className="reveal-children w-full max-w-[380px]">
+            <h1 className="font-display text-[30px] font-bold leading-[1.05] tracking-[-0.03em] text-[var(--text)]">{title}</h1>
             {subtitle && <p className="mt-1.5 text-sm text-[var(--text-muted)]">{subtitle}</p>}
             <div className="mt-7 space-y-4">{children}</div>
             {footer && (
@@ -50,9 +50,9 @@ export function AuthLayout({
         </div>
       </main>
 
-      <aside className="hidden w-[46%] max-w-[720px] flex-col justify-center border-l border-[var(--border)] bg-[var(--sidebar-bg)] px-12 lg:flex xl:px-20">
-        <div className="max-w-md">
-          <h2 className="text-[28px] font-semibold leading-[1.2] text-[var(--text)]">
+      <aside className="ledger-sheet hidden w-[46%] max-w-[720px] flex-col justify-center border-l border-[var(--border)] py-12 pl-24 pr-12 lg:flex xl:pr-20">
+        <div className="reveal-children max-w-md">
+          <h2 className="font-display text-[34px] font-bold leading-[1.08] tracking-[-0.03em] text-[var(--text)] [text-wrap:balance]">
             Put department work on autopilot. Keep people on the decisions.
           </h2>
           <ol className="mt-10">
@@ -64,11 +64,16 @@ export function AuthLayout({
                     aria-hidden="true"
                   />
                 )}
-                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--surface)] text-[var(--primary)] shadow-[var(--shadow-sm)]">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-[var(--border-hover)] bg-[var(--surface)] text-[var(--primary)] shadow-[var(--shadow-sm)]">
                   <step.icon className="h-[18px] w-[18px]" />
                 </span>
                 <div className="pt-0.5">
-                  <p className="text-sm font-medium text-[var(--text)]">{step.title}</p>
+                  <p className="flex items-baseline gap-2 text-sm font-medium text-[var(--text)]">
+                    <span className="font-mono text-[11px] text-[var(--text-subtle)]" aria-hidden="true">
+                      {String(index + 1).padStart(2, '0')}
+                    </span>
+                    {step.title}
+                  </p>
                   <p className="mt-0.5 text-[13px] text-[var(--text-muted)]">{step.detail}</p>
                 </div>
               </li>

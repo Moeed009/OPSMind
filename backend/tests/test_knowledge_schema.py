@@ -44,5 +44,7 @@ def test_all_section_8_tables_have_models():
         "platform_admin_sessions", "run_cancel_requests",
         "platform_ai_control", "storage_cleanup_jobs",
         "platform_alerts", "platform_heartbeats",
+        "tenant_limit_overrides", "billing_invoices", "billing_refunds",
+        "platform_settings", "platform_announcements", "platform_metric_snapshots",
     }
     assert set(Base.metadata.tables) == expected

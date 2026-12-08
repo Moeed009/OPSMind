@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 from app.api.v1 import auth as auth_api
 from app.main import app
 
-# Like the SPA, send X-Requested-With (F1-13 CSRF: cookie-auth requests without Origin need it).
 client = TestClient(app, headers={"X-Requested-With": "XMLHttpRequest"})
 
 
@@ -76,17 +75,14 @@ def test_login_with_encrypted_payload(monkeypatch):
     monkeypatch.setattr(auth_api, "SupabaseAuthService", FakeSupabaseAuth)
     monkeypatch.setattr(auth_api, "_sync_local_user", lambda user: None)
 
-    # 1. Fetch public key
     res_key = client.get("/auth/public-key")
     pub_pem = res_key.json()["public_key"]
 
-    # 2. Encrypt credentials on client
     encrypted_str = client_encrypt(pub_pem, {
         "email": "encrypted.user@example.com",
         "password": "SecretPassword123@"
     })
 
-    # 3. Post ONLY the encrypted payload (no plain text email or password in network request)
     res = client.post("/auth/login", json={"encrypted": encrypted_str})
     assert res.status_code == 200
     data = res.json()

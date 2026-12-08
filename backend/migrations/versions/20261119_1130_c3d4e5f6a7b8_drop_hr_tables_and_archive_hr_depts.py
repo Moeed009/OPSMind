@@ -1,21 +1,3 @@
-"""Phase 2 HR removal: delete HR departments & dependents, drop 8 HR tables, restrict department_type.
-
-Revision ID: c3d4e5f6a7b8
-Revises: b2c3d4e5f6a7
-Create Date: 2026-11-19 11:30:00.000000
-
-NOTE: DO NOT APPLY until operator confirms JSON backup/export is complete.
-Before deleting any HR department, this migration aborts with an error if any
-HR department has referencing rows in `runs`, `review_tasks`, `workflow_approvals`,
-or `action_logs`.
-
-IRREVERSIBLE DATA DELETION:
-`downgrade()` ONLY restores the previous `ck_departments_department_type` CHECK
-constraint. It CANNOT restore deleted HR departments, their deleted dependent
-rows (workflows, workflow_versions, department_members, connections/credentials,
-documents, doc_chunks, events, ai_runs, usage_records, eval_sets/results), or
-the 8 dropped HR tables.
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -41,8 +23,6 @@ _HR_TABLES = (
 
 
 def upgrade() -> None:
-    # 1. Safety abort guard: refuse to delete HR departments if any execution history
-    #    (runs, review_tasks, workflow_approvals, or action_logs) references them.
     op.execute(
         """
         DO $$
@@ -108,11 +88,9 @@ def upgrade() -> None:
         """
     )
 
-    # 2. Drop the 8 HR-only tables in FK-safe order first
     for table in _HR_TABLES:
         op.execute(sa.text(f"DROP TABLE IF EXISTS {table} CASCADE"))
 
-    # 3. Delete all dependents of departments with department_type = 'hr' in FK-safe order
     op.execute(
         """
         -- 3a. Evaluation results & sets for HR workflows
@@ -212,7 +190,6 @@ def upgrade() -> None:
         """
     )
 
-    # 4. Restrict departments.department_type CHECK constraint to the 5 approved types
     op.execute(
         """
         ALTER TABLE departments DROP CONSTRAINT IF EXISTS ck_departments_department_type;
@@ -223,9 +200,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Restores the previous department_type CHECK constraint only.
-    # Deleted HR departments, their dependents, wiped credentials, and the 8 dropped HR tables
-    # CANNOT be restored by downgrade.
     op.execute(
         """
         ALTER TABLE departments DROP CONSTRAINT IF EXISTS ck_departments_department_type;

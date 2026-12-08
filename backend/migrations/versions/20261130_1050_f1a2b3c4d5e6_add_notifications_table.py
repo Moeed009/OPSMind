@@ -1,9 +1,3 @@
-"""add notifications table with tenant RLS
-
-Revision ID: f1a2b3c4d5e6
-Revises: e5f6a7b8c9d0
-Create Date: 2026-11-30 10:50:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa

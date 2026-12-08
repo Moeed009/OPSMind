@@ -1,4 +1,3 @@
-"""Super Admin monitoring, AI usage, integrations health, system health, and security log APIs."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -17,14 +16,6 @@ router = APIRouter(tags=["superadmin-monitoring"], include_in_schema=False)
 @router.get("/overview", response_model=S.OverviewOut)
 def get_overview(ctx: SuperAdminCtx) -> S.OverviewOut:
     return svc.get_overview(ctx.db)
-
-
-@router.get("/workflows", response_model=S.WorkflowsMonitoringOut)
-def get_workflows_monitoring(
-    ctx: SuperAdminCtx,
-    days: Annotated[int, Query(ge=1, le=90)] = 30,
-) -> S.WorkflowsMonitoringOut:
-    return svc.get_workflows_monitoring(ctx.db, days=days)
 
 
 @router.get("/ai-usage", response_model=S.AiUsageOut)

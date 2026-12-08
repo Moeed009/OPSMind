@@ -22,6 +22,10 @@ DEV_LOCALHOST_ORIGINS: tuple[str, ...] = (
     "https://127.0.0.1:5173",
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    "http://localhost",
+    "http://127.0.0.1",
+    "https://localhost",
+    "https://127.0.0.1",
 )
 
 
@@ -58,7 +62,6 @@ def _is_exempt_path(path: str, api_prefix: str = "") -> bool:
 
 
 class CSRFOriginMiddleware(BaseHTTPMiddleware):
-    """Enforces Origin/Referer validation on state-changing cookie-authenticated requests."""
 
     def __init__(self, app, settings_getter: Callable[[], Settings] = get_settings) -> None:
         super().__init__(app)
@@ -84,9 +87,6 @@ class CSRFOriginMiddleware(BaseHTTPMiddleware):
         origin_hdr = request.headers.get("origin")
         referer_hdr = request.headers.get("referer")
 
-        # F1-13: with neither Origin nor Referer we cannot prove the request is same-site. Require
-        # a custom header that a cross-site form/page cannot send without a CORS preflight
-        # (the SPA always sends it; browsers also always send Origin on fetch POSTs).
         if origin_hdr is None and referer_hdr is None:
             if request.headers.get("x-requested-with"):
                 return await call_next(request)

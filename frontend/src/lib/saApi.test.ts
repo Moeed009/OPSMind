@@ -17,7 +17,6 @@ describe('saApi request shape', () => {
   it('prefixes /superadmin, sends cookies and the CSRF header, and never a tenant header', async () => {
     const fetchMock = vi.fn().mockResolvedValue(json({ ok: true }));
     vi.stubGlobal('fetch', fetchMock);
-    // A tenant id is stored for the tenant app; the platform client must ignore it.
     vi.stubGlobal('localStorage', { getItem: () => 'tenant-123', setItem: () => undefined, removeItem: () => undefined });
 
     await expect(saApi('/overview')).resolves.toEqual({ ok: true });
@@ -222,7 +221,6 @@ describe('loginErrorMessage', () => {
     expect(loginErrorMessage(new ApiError(429, 'x'))).toMatch(/too many/i);
     expect(loginErrorMessage(new ApiError(403, 'x'))).toMatch(/not allowed/i);
     expect(loginErrorMessage(new ApiError(503, 'x'))).toMatch(/unavailable/i);
-    // 400 = undecryptable payload (e.g. rotated server key): show the real reason, not "wrong password".
     expect(loginErrorMessage(new ApiError(400, 'Invalid encrypted authentication payload'))).toBe(
       'Invalid encrypted authentication payload',
     );

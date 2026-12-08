@@ -1,4 +1,3 @@
-"""Knowledge Hub ingestion & connector Sync Service (tenant + department scoped)."""
 from __future__ import annotations
 
 import hashlib
@@ -194,7 +193,6 @@ def sync_connector_to_knowledge_hub(
     actor_user_id: uuid.UUID | None = None,
     record_fetcher: Callable[[Connection], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
-    """Sync CRM/Invoicing/Drive records from a department connection into Knowledge Hub."""
     conn = db.scalar(
         select(Connection).where(
             Connection.tenant_id == tenant_id,

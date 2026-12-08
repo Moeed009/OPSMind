@@ -31,7 +31,7 @@ export function FullPageSpinner() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-[var(--bg)]">
       <div className="flex flex-col items-center gap-3">
-        <div className="flex h-12 w-12 items-center justify-center rounded-[var(--radius-xl)] bg-gradient-to-br from-[var(--primary)] to-[#a78bfa] text-white shadow-[var(--shadow-sm)]">
+        <div className="flex h-12 w-12 items-center justify-center rounded-[var(--radius-xl)] bg-[var(--signal)] text-white shadow-[var(--shadow-sm)]">
           <Spinner className="h-6 w-6 text-white" />
         </div>
         <div className="text-center">
@@ -113,14 +113,14 @@ export function StatCard({
     indigo: 'bg-[var(--primary-soft)] text-[var(--primary)] border-[var(--primary)]/25',
     emerald: 'bg-[var(--success-soft)] text-[var(--success)] border-[var(--success)]/25',
     amber: 'bg-[var(--warning-soft)] text-[var(--warning)] border-[var(--warning)]/25',
-    sky: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/25',
-    purple: 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/25',
+    sky: 'bg-[var(--viz-1)]/10 text-[var(--viz-1)] border-[var(--viz-1)]/25',
+    purple: 'bg-[var(--ink)]/[0.06] text-[var(--text)] border-[var(--ink)]/25',
   };
 
   return (
-    <div className="group rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-xs)] transition-all duration-200 hover:shadow-[var(--shadow-md)] hover:border-[var(--border-hover)] hover:-translate-y-0.5">
+    <div className="group rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-xs)] transition-all duration-200 hover:shadow-[var(--shadow-md)] hover:border-[var(--border-hover)] ">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+        <span className="font-mono text-[11px] font-medium uppercase tracking-[0.1em] text-[var(--text-subtle)]">
           {title}
         </span>
         <div
@@ -132,7 +132,7 @@ export function StatCard({
         </div>
       </div>
       <div className="mt-3 flex items-baseline gap-2.5">
-        <span className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[var(--text)]">
+        <span className="font-display text-[28px] sm:text-[32px] font-bold tabular-nums tracking-[-0.03em] text-[var(--text)]">
           {value}
         </span>
         {trend && (
@@ -172,8 +172,7 @@ export function AuthLayout({
         </button>
       </div>
 
-      <aside className="relative hidden lg:flex lg:w-[46%] flex-col justify-between overflow-hidden p-10 bg-[#0b0d17]">
-        {/* Ambient gradient orbs & subtle grid */}
+      <aside className="relative hidden lg:flex lg:w-[46%] flex-col justify-between overflow-hidden p-10 bg-[#0d1411]">
         <div
           className="pointer-events-none absolute inset-0 opacity-25"
           style={{
@@ -181,11 +180,11 @@ export function AuthLayout({
             backgroundSize: '26px 26px',
           }}
         />
-        <div className="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-indigo-600/25 blur-3xl" />
-        <div className="pointer-events-none absolute -bottom-24 right-0 h-80 w-80 rounded-full bg-violet-600/20 blur-3xl" />
+        <div className="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-[#e5482a]/20 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-24 right-0 h-80 w-80 rounded-full bg-[#1f5c4a]/35 blur-3xl" />
 
         <div className="relative flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-[var(--radius-lg)] bg-gradient-to-br from-indigo-500 to-violet-600 shadow-lg shadow-indigo-500/25">
+          <div className="flex h-9 w-9 items-center justify-center rounded-[var(--radius-lg)] bg-[#e5482a] shadow-lg shadow-[#e5482a]/25">
             <Sparkles className="h-4 w-4 text-white" />
           </div>
           <span className="font-display text-lg font-bold tracking-tight text-white">OpsMind</span>
@@ -193,19 +192,18 @@ export function AuthLayout({
 
         <div className="relative max-w-md space-y-6">
           <div className="space-y-3">
-            <div className="inline-flex items-center gap-2 rounded-full border border-indigo-400/25 bg-indigo-500/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-indigo-300">
+            <div className="inline-flex items-center gap-2 rounded-full border border-[#e5482a]/30 bg-[#e5482a]/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#ffb59f]">
               AI Operations Studio
             </div>
             <h2 className="font-display text-3xl font-bold leading-tight tracking-tight text-white">
               AI-Native Operations, Scoped by Department.
             </h2>
-            <p className="text-sm leading-relaxed text-slate-300">
+            <p className="text-sm leading-relaxed text-[#cfc8b8]">
               Connect your team tools, orchestrate visual workflows with AI guardrails, and review
               high-impact actions with human-in-the-loop precision.
             </p>
           </div>
 
-          {/* Mini n8n-style flow preview */}
           <div className="rounded-[var(--radius-xl)] border border-white/10 bg-white/[0.04] p-4 backdrop-blur-md">
             <div className="flex items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-emerald-300 font-medium">
@@ -213,8 +211,8 @@ export function AuthLayout({
                 Trigger
               </div>
               <div className="h-px flex-1 bg-white/15" />
-              <div className="flex items-center gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/15 px-2.5 py-1.5 text-indigo-200 font-medium">
-                <Sparkles className="h-3 w-3 text-indigo-400" />
+              <div className="flex items-center gap-2 rounded-lg border border-[#e5482a]/35 bg-[#e5482a]/15 px-2.5 py-1.5 text-[#ffd2c4] font-medium">
+                <Sparkles className="h-3 w-3 text-[#ff8a6a]" />
                 AI Agent
               </div>
               <div className="h-px flex-1 bg-white/15" />
@@ -224,13 +222,13 @@ export function AuthLayout({
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 text-xs text-slate-400 pt-1">
+          <div className="flex items-center gap-2.5 text-xs text-[#a9a293] pt-1">
             <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
             <span>Multi-tenant Row-Level Security &amp; encrypted credentials</span>
           </div>
         </div>
 
-        <p className="relative text-xs text-slate-500">OpsMind Platform · Enterprise Automation</p>
+        <p className="relative text-xs text-[#7f7a6e]">OpsMind Platform · Enterprise Automation</p>
       </aside>
 
       <main

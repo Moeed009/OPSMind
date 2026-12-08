@@ -142,7 +142,6 @@ export default function DepartmentsPage() {
       resetModal();
       navigate(`/departments/${created.id}`);
     } catch {
-      // handled by createMutation.error
     }
   };
 

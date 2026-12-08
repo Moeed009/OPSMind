@@ -1,8 +1,3 @@
-"""Cooperative cancellation of workflow runs requested by the platform Super Admin.
-
-A request is a row in `run_cancel_requests`; whoever executes the run stops before its next node.
-Work already started (an AI call, a sent email) always finishes.
-"""
 from __future__ import annotations
 
 import uuid
@@ -18,7 +13,6 @@ CANCELLED_BY_PLATFORM = "Cancelled by the platform administrator"
 TERMINAL_RUN_STATUSES = frozenset(
     {RunStatus.COMPLETED, RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED}
 )
-# Longer than Celery's hard task limit (600 s), so a RUNNING run this old has no live worker.
 STALE_RUNNING_AFTER = timedelta(minutes=15)
 
 
@@ -30,12 +24,10 @@ def cancel_requested(db: Session, run_id: uuid.UUID) -> bool:
 
 
 def mark_run_cancelled(db: Session, run: Run) -> None:
-    """Cancel a run the caller has locked, and expire its pending approvals."""
     now = datetime.now(UTC)
     run.status = RunStatus.CANCELLED
     run.error = CANCELLED_BY_PLATFORM
     run.finished_at = now
-    # SKIP LOCKED: decide_workflow_approval locks the approval before the run; never wait on it.
     for approval in db.scalars(
         select(WorkflowApproval)
         .where(
@@ -51,10 +43,6 @@ def mark_run_cancelled(db: Session, run: Run) -> None:
 
 
 def settle_cancel_requests(db: Session) -> int:
-    """Beat: cancel requested runs that no worker will stop by itself.
-
-    Covers a run that parked itself just as the request arrived, and a RUNNING run whose worker died.
-    """
     stale_before = datetime.now(UTC) - STALE_RUNNING_AFTER
     runs = db.scalars(
         select(Run)

@@ -172,7 +172,6 @@ def _validate_task_output(task: str, raw_text: str, node: AINode) -> tuple[dict[
 
 
 class DepartmentAiService:
-    """Executes AI workflow nodes with routing, injection guard, JSON repair, and ai_runs persistence."""
 
     def __init__(
         self,
@@ -237,7 +236,6 @@ class DepartmentAiService:
         settings = get_settings()
         mode = require_ai_mode(db) if db is not None else "default"
 
-        # Per-tenant daily/monthly token & USD budget enforcement
         corr_id = uuid.uuid4().hex[:16]
         if db is not None:
             now_utc = datetime.now(UTC)
@@ -284,7 +282,6 @@ class DepartmentAiService:
             except AIUsageLimitExceededError:
                 raise
             except Exception as budget_exc:
-                # Fail closed: if the budget cannot be verified, do not spend.
                 logger.error("UsageTracker.check_budget failed; blocking AI call: %s", type(budget_exc).__name__)
                 raise AIProviderUnavailableError(
                     "AI budget check is temporarily unavailable; the call was not made."
@@ -332,8 +329,6 @@ class DepartmentAiService:
         outbound = redact_payload(input_data) if settings.ai_redact_outbound_pii else input_data
         sanitized = getattr(guard_in, "sanitized_text", None) if guard_in is not None else None
         if sanitized and sanitized != raw_input_str:
-            # F3-07: the input guard (Presidio) masked something; send its sanitized text, not
-            # the raw input with regex-only redaction.
             outbound = redact_payload(sanitized) if settings.ai_redact_outbound_pii else sanitized
         user_content = build_delimited_user_content(outbound, max_chars=settings.ai_max_input_chars)
         preview = redact_preview(input_data)

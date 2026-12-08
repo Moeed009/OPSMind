@@ -1,4 +1,3 @@
-/** OpsMind mark: linked steps resolving into one node. */
 export function BrandMark({ className = 'h-7 w-7' }: { className?: string }) {
   return (
     <svg viewBox="0 0 28 28" className={`shrink-0 ${className}`} aria-hidden="true">

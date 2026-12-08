@@ -29,7 +29,6 @@ import { fetchRuns } from '../lib/runsApi';
 import { formatDuration, runTone, statusLabel, timeAgo } from '../lib/runStatus';
 import { REGION_LABELS } from '../lib/types';
 
-/** Largest page the runs endpoint serves. */
 const ANALYTICS_RUN_LIMIT = 100;
 
 const AI_STEP_LABELS: Record<string, string> = {
@@ -65,7 +64,6 @@ const CONNECTION_ORDER: ConnectionStatus[] = [
 const ROW_LINK =
   'group flex items-center gap-3 px-4 py-3 transition-colors hover:bg-[var(--surface-muted)]/60 sm:px-5';
 
-/** Shared loading and error handling for a panel body. */
 function PanelBody({
   loading,
   error,
@@ -178,7 +176,12 @@ export default function DashboardPage() {
   const aiCost = analyticsRuns.reduce((sum, r) => sum + (Number(r.cost_usd) || 0), 0);
 
   const canCreateWorkflow =
-    active?.role === 'owner' || active?.role === 'admin' || active?.role === 'builder';
+    active?.role === 'owner' ||
+    active?.role === 'admin' ||
+    active?.role === 'builder' ||
+    (departments ?? []).some(
+      (d) => d.my_effective_role === 'admin' || d.my_effective_role === 'builder',
+    );
   const canManageConnectors = active?.role === 'owner' || active?.role === 'admin';
 
   const runScope = runsTruncated ? `Latest ${totalRuns} runs` : 'Last 14 days';
@@ -510,7 +513,7 @@ export default function DashboardPage() {
                     ['Name', tenant.data.name],
                     ['Region', REGION_LABELS[tenant.data.region] || tenant.data.region],
                     ['Plan', statusLabel(tenant.data.plan)],
-                    ['Your role', statusLabel(tenant.data.role)],
+                    ['Your role', tenant.data.role === 'viewer' ? 'Member' : statusLabel(tenant.data.role)],
                   ].map(([label, value]) => (
                     <div key={label} className="flex justify-between gap-3">
                       <dt className="text-[var(--text-muted)]">{label}</dt>

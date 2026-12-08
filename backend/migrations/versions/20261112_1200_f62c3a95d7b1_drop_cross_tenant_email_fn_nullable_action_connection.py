@@ -1,9 +1,3 @@
-"""drop cross-tenant email function; allow non-connector action logs
-
-Revision ID: f62c3a95d7b1
-Revises: 894e3d1b5a61
-Create Date: 2026-11-12 12:00:00.000000
-"""
 from collections.abc import Sequence
 
 from alembic import op

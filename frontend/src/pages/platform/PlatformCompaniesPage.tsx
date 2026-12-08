@@ -89,12 +89,12 @@ export default function PlatformCompaniesPage() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>Company</TableHead>
+                    <TableHead>Owner</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead>Plan</TableHead>
                     <TableHead>Region</TableHead>
                     <TableHead className="text-right">Members</TableHead>
                     <TableHead className="text-right">Depts</TableHead>
-                    <TableHead className="text-right">Workflows</TableHead>
                     <TableHead>Created</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -111,13 +111,22 @@ export default function PlatformCompaniesPage() {
                         <div className="font-mono text-xs text-[var(--text-subtle)]">{c.slug}</div>
                       </TableCell>
                       <TableCell>
+                        {c.owner_email ? (
+                          <div>
+                            <div className="text-sm text-[var(--text)]">{c.owner_name || 'Owner'}</div>
+                            <div className="text-xs text-[var(--text-muted)]">{c.owner_email}</div>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-[var(--text-subtle)]">—</span>
+                        )}
+                      </TableCell>
+                      <TableCell>
                         <StatusBadge value={c.status} />
                       </TableCell>
                       <TableCell>{humanize(c.plan)}</TableCell>
                       <TableCell className="uppercase">{c.region}</TableCell>
                       <TableCell className="text-right tabular-nums">{formatNumber(c.member_count)}</TableCell>
                       <TableCell className="text-right tabular-nums">{formatNumber(c.department_count)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{formatNumber(c.workflow_count)}</TableCell>
                       <TableCell className="whitespace-nowrap text-[var(--text-muted)]">
                         {formatDate(c.created_at)}
                       </TableCell>

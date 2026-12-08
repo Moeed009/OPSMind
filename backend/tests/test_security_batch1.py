@@ -1,8 +1,3 @@
-"""Batch 1 Security Regression Tests (F-01, F-02, F-03/F-04, F-05, F-13).
-
-All tests in this file run purely in-memory or inside rolled-back transactions —
-ZERO commits to the real database.
-"""
 from __future__ import annotations
 
 import time
@@ -61,7 +56,6 @@ from app.main import app
 
 @pytest.fixture()
 def rolled_back_db():
-    """Real Postgres session wrapped in an outer transaction that ALWAYS rolls back."""
     engine = get_engine()
     conn = engine.connect()
     outer_tx = conn.begin()
@@ -75,7 +69,6 @@ def rolled_back_db():
 
 
 class _FakeAdminRepo:
-    """In-memory AdminRepo for testing ConnectionService without any DB writes."""
 
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
@@ -158,11 +151,6 @@ class _FakeUser:
         self.email = "admin@example.com"
 
 
-# ---------------------------------------------------------------------------
-# F-01: Composio OAuth Callback — Signed, Single-Use State Verification
-# ---------------------------------------------------------------------------
-
-
 def test_f01_composio_oauth_callback_rejects_missing_forged_and_replayed_state(monkeypatch) -> None:
     from app.services import composio_service
     from app.services import department as department_service
@@ -210,7 +198,6 @@ def test_f01_composio_oauth_callback_rejects_missing_forged_and_replayed_state(m
     try:
         client = TestClient(app)
 
-        # 1. Start Composio OAuth -> callback_url must carry signed state and NOT raw tenant_id/department_id
         r_start = client.post(
             f"/connections/oauth/start/gmail?department_id={real_dept_id}",
             headers={"Accept": "application/json"},
@@ -224,7 +211,6 @@ def test_f01_composio_oauth_callback_rejects_missing_forged_and_replayed_state(m
         assert "department_id" not in qs
         valid_state = qs["state"][0]
 
-        # 2. Missing state -> rejected with 400
         r_missing = client.get(
             f"/connections/oauth/callback?composio=1&composio_provider=gmail&tenant_id={attacker_tenant_id}",
             headers={"Accept": "application/json"},
@@ -232,7 +218,6 @@ def test_f01_composio_oauth_callback_rejects_missing_forged_and_replayed_state(m
         assert r_missing.status_code == 400, r_missing.text
         assert len(repo.rows) == 0
 
-        # 3. Forged state (signed with wrong secret) -> rejected with 400
         forged_state = sign_state(
             nonce="forged-nonce-12345",
             provider="gmail",
@@ -248,7 +233,6 @@ def test_f01_composio_oauth_callback_rejects_missing_forged_and_replayed_state(m
         assert r_forged.status_code == 400, r_forged.text
         assert len(repo.rows) == 0
 
-        # 4. Valid state + attacker-injected query params -> succeeds using ONLY verified state claims
         r_ok = client.get(
             f"/connections/oauth/callback?composio=1&state={urllib.parse.quote(valid_state)}"
             f"&tenant_id={attacker_tenant_id}&department_id={attacker_dept_id}&composio_provider=stripe",
@@ -262,7 +246,6 @@ def test_f01_composio_oauth_callback_rejects_missing_forged_and_replayed_state(m
         assert stored["provider"] == "gmail"
         assert audits[-1][2] == str(real_user_id)
 
-        # 5. Replayed state -> rejected with 400
         r_replay = client.get(
             f"/connections/oauth/callback?composio=1&state={urllib.parse.quote(valid_state)}",
             headers={"Accept": "application/json"},
@@ -271,11 +254,6 @@ def test_f01_composio_oauth_callback_rejects_missing_forged_and_replayed_state(m
         assert len(repo.rows) == 1
     finally:
         app.dependency_overrides.clear()
-
-
-# ---------------------------------------------------------------------------
-# F-02: POST /connections/composio/execute — Allowlist (Stripe removed) & Idempotency
-# ---------------------------------------------------------------------------
 
 
 def test_f02_composio_execute_blocks_unapproved_and_stripe_tools(
@@ -349,7 +327,6 @@ def test_f02_composio_execute_blocks_unapproved_and_stripe_tools(
     rolled_back_db.add(step)
     rolled_back_db.flush()
 
-    # Pending (unapproved) ReviewTask on the run (fixture data)
     rolled_back_db.add(
         ReviewTask(
             id=uuid.uuid4(),
@@ -380,7 +357,6 @@ def test_f02_composio_execute_blocks_unapproved_and_stripe_tools(
     try:
         client = TestClient(app)
 
-        # 1. Unapproved provider tool -> 403
         r_unapproved = client.post(
             "/connections/composio/execute",
             json={
@@ -392,7 +368,6 @@ def test_f02_composio_execute_blocks_unapproved_and_stripe_tools(
         assert r_unapproved.status_code == 403, r_unapproved.text
         assert len(execute_calls) == 0
 
-        # 2. Stripe is no longer a connector: STRIPE_* tools are rejected even with an approved run
         rolled_back_db.add(
             WorkflowApproval(
                 id=uuid.uuid4(),
@@ -420,7 +395,6 @@ def test_f02_composio_execute_blocks_unapproved_and_stripe_tools(
             assert "allowlist" in r_stripe.text
         assert len(execute_calls) == 0
 
-        # 3a. Destructive verbs are never executable, even for an allowlisted toolkit (F3-21)
         r_destructive = client.post(
             "/connections/composio/execute",
             json={
@@ -432,7 +406,6 @@ def test_f02_composio_execute_blocks_unapproved_and_stripe_tools(
         assert r_destructive.status_code == 403, r_destructive.text
         assert len(execute_calls) == 0
 
-        # 3b. Allowlisted tool without an active connection in this department -> 403 (F3-16)
         r_no_conn = client.post(
             "/connections/composio/execute",
             json={
@@ -457,7 +430,6 @@ def test_f02_composio_execute_blocks_unapproved_and_stripe_tools(
         )
         rolled_back_db.flush()
 
-        # 3c. Allowlisted tool with an active connection succeeds, writes ActionLog, replays idempotently
         r_ok = client.post(
             "/connections/composio/execute",
             json={
@@ -481,7 +453,6 @@ def test_f02_composio_execute_blocks_unapproved_and_stripe_tools(
         assert log_row is not None
         assert log_row.status == ActionStatus.SUCCEEDED
 
-        # Second call with same idempotency_key -> replayed without calling Composio again
         r_replay = client.post(
             "/connections/composio/execute",
             json={
@@ -496,11 +467,6 @@ def test_f02_composio_execute_blocks_unapproved_and_stripe_tools(
         assert len(execute_calls) == 1
     finally:
         app.dependency_overrides.clear()
-
-
-# ---------------------------------------------------------------------------
-# F-03 & F-04: Knowledge Hub Department Scoping (Separate API-Level Tests)
-# ---------------------------------------------------------------------------
 
 
 def _seed_two_dept_knowledge(rolled_back_db: Session):
@@ -600,14 +566,12 @@ def test_f03_knowledge_list_scopes_private_docs_by_department(rolled_back_db: Se
     try:
         client = TestClient(app)
 
-        # Support builder sees ONLY company_shared + Support private (NEVER Finance private)
         r_sup_list = client.get("/knowledge")
         assert r_sup_list.status_code == 200, r_sup_list.text
         titles = {d["title"] for d in r_sup_list.json()}
         assert titles == {"Company Handbook", "Support Runbook"}
         assert "Finance Confidential POs" not in titles
 
-        # Company OWNER sees all documents across all departments
         active_tc["tc"] = TenantContext(
             user=owner,
             tenant_id=tenant.id,
@@ -640,19 +604,15 @@ def test_f04_knowledge_delete_enforces_department_write_and_admin_shared(
     try:
         client = TestClient(app)
 
-        # Support builder CANNOT delete Finance private doc -> 403
         r_del_fin = client.delete(f"/knowledge/{finance_doc.id}")
         assert r_del_fin.status_code == 403, r_del_fin.text
 
-        # Support builder CANNOT delete company_shared doc -> 403 (owner/admin only)
         r_del_shared = client.delete(f"/knowledge/{shared_doc.id}")
         assert r_del_shared.status_code == 403, r_del_shared.text
 
-        # Support builder CAN delete Support private doc -> 204
         r_del_sup = client.delete(f"/knowledge/{support_doc.id}")
         assert r_del_sup.status_code == 204, r_del_sup.text
 
-        # Company OWNER CAN delete company_shared doc -> 204
         active_tc["tc"] = TenantContext(
             user=owner,
             tenant_id=tenant.id,
@@ -663,11 +623,6 @@ def test_f04_knowledge_delete_enforces_department_write_and_admin_shared(
         assert r_own_del_shared.status_code == 204, r_own_del_shared.text
     finally:
         app.dependency_overrides.clear()
-
-
-# ---------------------------------------------------------------------------
-# F-05: GET /reviews (pending approvals) & department approval decisions: RBAC
-# ---------------------------------------------------------------------------
 
 
 def test_f05_reviews_support_reviewer_blocked_from_finance_list_and_decide(
@@ -810,23 +765,18 @@ def test_f05_reviews_support_reviewer_blocked_from_finance_list_and_decide(
     try:
         client = TestClient(app)
 
-        # 1. Support reviewer lists pending approvals -> sees Support, NEVER Finance
         r_sup_list = client.get("/reviews")
         assert r_sup_list.status_code == 200, r_sup_list.text
         ids = {item["id"] for item in r_sup_list.json()["items"]}
         assert ids == {str(support_appr.id)}
 
-        # 2. Support reviewer CANNOT decide the Finance approval -> 403
         assert decide(finance.id, finance_appr.id).status_code == 403
-        # ...not even by routing it through the Support department URL -> 404
         assert decide(support.id, finance_appr.id).status_code == 404
 
-        # 3. Support reviewer CAN decide the Support approval -> 200
         r_sup_ok = decide(support.id, support_appr.id)
         assert r_sup_ok.status_code == 200, r_sup_ok.text
         assert r_sup_ok.json()["status"] == "approved"
 
-        # 4. Finance member with VIEWER department role cannot list or decide
         active_tc["tc"] = TenantContext(
             user=finance_viewer,
             tenant_id=tenant.id,
@@ -838,7 +788,6 @@ def test_f05_reviews_support_reviewer_blocked_from_finance_list_and_decide(
         assert r_fv_list.json() == {"items": [], "total": 0}
         assert decide(finance.id, finance_appr.id).status_code == 403
 
-        # 5. Company OWNER lists only the remaining pending (Finance) approval and decides it -> 200
         active_tc["tc"] = TenantContext(
             user=owner,
             tenant_id=tenant.id,
@@ -851,15 +800,9 @@ def test_f05_reviews_support_reviewer_blocked_from_finance_list_and_decide(
         r_own_dec = decide(finance.id, finance_appr.id)
         assert r_own_dec.status_code == 200, r_own_dec.text
         assert r_own_dec.json()["status"] == "approved"
-        # Already decided -> 409
         assert decide(finance.id, finance_appr.id).status_code == 409
     finally:
         app.dependency_overrides.clear()
-
-
-# ---------------------------------------------------------------------------
-# F-13 (Security): Fail-closed APP_DATABASE_URL & Active Department Check in Celery Task
-# ---------------------------------------------------------------------------
 
 
 def test_f13_connectors_build_service_fails_closed_without_app_database_url(monkeypatch) -> None:
@@ -945,8 +888,6 @@ def test_f13_execute_workflow_run_task_blocks_inactive_and_archived_department(
                 finally:
                     nested.rollback()
 
-            # The task now manages its own commit/rollback (per-step checkpoints); keep the
-            # shared rolled-back test transaction intact.
             def commit(self_inner):
                 return None
 

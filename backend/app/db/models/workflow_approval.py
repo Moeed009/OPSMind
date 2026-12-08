@@ -1,4 +1,3 @@
-"""WorkflowApproval model for department workflow human approval gates."""
 from __future__ import annotations
 
 import uuid

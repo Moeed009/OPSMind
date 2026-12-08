@@ -21,7 +21,6 @@ export function StatusDot({ tone, pulse = false }: { tone: StatusTone; pulse?: b
   );
 }
 
-/** Title row for a panel: heading, optional count, and one action slot. */
 export function PanelHeader({
   title,
   description,
@@ -65,7 +64,6 @@ export function PanelLink({ to, children }: { to: string; children: ReactNode })
   );
 }
 
-/** Quiet empty message for use inside a panel (EmptyState is for whole pages). */
 export function PanelEmpty({
   icon: Icon,
   title,
@@ -113,7 +111,6 @@ export function Avatar({
   );
 }
 
-/** Mutually exclusive choices shown side by side. */
 export function Segmented<T extends string>({
   value,
   onChange,
@@ -152,7 +149,6 @@ export function Segmented<T extends string>({
   );
 }
 
-/** Used-versus-limit bar. A null limit means there is no cap, so the bar stays empty. */
 export function Meter({
   label,
   used,

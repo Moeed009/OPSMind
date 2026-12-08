@@ -45,10 +45,10 @@ export function StatCard({
   return (
     <Card className="p-4">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-xs font-medium text-[var(--text-muted)]">{label}</p>
+        <p className="font-mono text-[11px] font-medium uppercase tracking-[0.1em] text-[var(--text-subtle)]">{label}</p>
         {Icon && <Icon className={`h-4 w-4 ${toneClass}`} />}
       </div>
-      <p className="mt-2 text-2xl font-semibold tabular-nums tracking-tight text-[var(--text)]">{value}</p>
+      <p className="mt-2 font-display text-[28px] font-bold leading-none tabular-nums tracking-[-0.03em] text-[var(--text)]">{value}</p>
       {hint && <p className="mt-1 text-xs text-[var(--text-subtle)]">{hint}</p>}
     </Card>
   );
@@ -119,7 +119,6 @@ export function Pagination({
   );
 }
 
-/** Loading skeleton, error-with-retry, or the data. Keeps every page's states consistent. */
 export function QueryState<T>({
   query,
   children,
@@ -178,7 +177,6 @@ export function ReasonField({
   );
 }
 
-/** Confirmation dialog that collects an audit reason before a state-changing action. */
 export function ReasonDialog({
   open,
   onOpenChange,
@@ -197,7 +195,6 @@ export function ReasonDialog({
   title: string;
   description: string;
   confirmLabel: string;
-  /** When set, the operator must type this exact phrase. */
   confirmPhrase?: string;
   variant?: 'danger' | 'primary';
   reasonRequired: boolean;
@@ -255,10 +252,6 @@ export function ReasonDialog({
   );
 }
 
-/**
- * Permanent delete: the operator must type the company slug AND the exact phrase, plus a reason.
- * The button stays disabled until both match; the backend re-validates every gate regardless.
- */
 export function PurgeDialog({
   open,
   onOpenChange,

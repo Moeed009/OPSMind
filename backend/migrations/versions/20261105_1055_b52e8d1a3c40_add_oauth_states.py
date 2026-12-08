@@ -1,9 +1,3 @@
-"""add oauth_states table
-
-Revision ID: b52e8d1a3c40
-Revises: a41c7d9e5b20
-Create Date: 2026-11-05 10:55:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -43,7 +37,6 @@ def upgrade() -> None:
     op.execute("ALTER TABLE oauth_states ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE oauth_states FORCE ROW LEVEL SECURITY")
 
-    # Drop existing policy if present, then recreate
     op.execute("DROP POLICY IF EXISTS tenant_isolation ON oauth_states")
     op.execute(
         """

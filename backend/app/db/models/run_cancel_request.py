@@ -9,8 +9,6 @@ from app.db.mixins import TenantScopedMixin
 
 
 class RunCancelRequest(TenantScopedMixin, Base):
-    """A Super Admin's request to stop a run. Deliberately has no FK to `runs`: a FK check would
-    wait for the row lock an executing run holds."""
 
     __tablename__ = "run_cancel_requests"
 

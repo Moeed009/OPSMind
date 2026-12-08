@@ -1,4 +1,3 @@
-"""Stdlib-only RFC 6238 TOTP and salted recovery-code helpers for platform Super Admin MFA."""
 from __future__ import annotations
 
 import base64
@@ -28,7 +27,6 @@ _MFA_AAD_NAMESPACE = "platform-superadmin-mfa"
 
 
 def generate_totp_secret() -> str:
-    """Return a 160-bit base32 secret without '=' padding (RFC 6238)."""
     return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
 
 
@@ -39,7 +37,6 @@ def _b32_decode(secret_b32: str) -> bytes:
 
 
 def build_otpauth_uri(secret_b32: str, email: str, *, issuer: str = TOTP_ISSUER) -> str:
-    """Build a standard otpauth://totp/ URI for authenticator apps (no QR library required)."""
     label = f"{quote(issuer)}:{quote(email.strip().lower())}"
     return (
         f"otpauth://totp/{label}"
@@ -50,7 +47,6 @@ def build_otpauth_uri(secret_b32: str, email: str, *, issuer: str = TOTP_ISSUER)
 
 
 def compute_totp(secret_b32: str, step: int) -> str:
-    """Compute a 6-digit RFC 6238 / RFC 4226 TOTP value for the given 30-second time step."""
     key = _b32_decode(secret_b32)
     msg = struct.pack(">Q", step)
     digest = hmac.new(key, msg, hashlib.sha1).digest()
@@ -67,11 +63,6 @@ def verify_totp(
     now: float | None = None,
     window: int = TOTP_WINDOW_STEPS,
 ) -> int | None:
-    """Verify a 6-digit TOTP code in constant time within +/-window steps.
-
-    Returns the matched integer time step on success, or None if invalid or replayed
-    (matched step <= last_used_step).
-    """
     cleaned = code.strip().replace(" ", "").replace("-", "")
     if len(cleaned) != TOTP_DIGITS or not cleaned.isdigit():
         return None
@@ -103,7 +94,6 @@ def _mfa_keyring() -> crypto.KeyRing:
 
 
 def encrypt_totp_secret(secret_b32: str, *, admin_id: uuid.UUID) -> tuple[str, str]:
-    """Encrypt a base32 TOTP secret with the existing AES-256-GCM connector keyring."""
     return crypto.encrypt(
         secret_b32,
         tenant_id=_MFA_AAD_NAMESPACE,
@@ -113,7 +103,6 @@ def encrypt_totp_secret(secret_b32: str, *, admin_id: uuid.UUID) -> tuple[str, s
 
 
 def decrypt_totp_secret(ciphertext_b64: str, key_id: str, *, admin_id: uuid.UUID) -> str:
-    """Decrypt a stored TOTP secret using the existing AES-256-GCM connector keyring."""
     return crypto.decrypt_bytes(
         ciphertext_b64,
         key_id,
@@ -124,7 +113,6 @@ def decrypt_totp_secret(ciphertext_b64: str, key_id: str, *, admin_id: uuid.UUID
 
 
 def generate_recovery_codes(count: int = RECOVERY_CODE_COUNT) -> list[str]:
-    """Generate `count` high-entropy single-use recovery codes (80 bits of entropy each)."""
     codes: list[str] = []
     for _ in range(count):
         groups = [
@@ -140,7 +128,6 @@ def normalize_recovery_code(code: str) -> str:
 
 
 def hash_recovery_code(code: str) -> tuple[str, str]:
-    """Return (salt_hex, hash_hex) using PBKDF2-HMAC-SHA256 with a 16-byte random salt."""
     salt = secrets.token_bytes(16)
     norm = normalize_recovery_code(code).encode("utf-8")
     digest = hashlib.pbkdf2_hmac("sha256", norm, salt, RECOVERY_PBKDF2_ITERATIONS)
@@ -148,7 +135,6 @@ def hash_recovery_code(code: str) -> tuple[str, str]:
 
 
 def verify_recovery_code(code: str, *, salt_hex: str, hash_hex: str) -> bool:
-    """Verify a candidate recovery code against a stored (salt_hex, hash_hex) in constant time."""
     norm = normalize_recovery_code(code)
     if len(norm) < 8:
         return False

@@ -1,4 +1,3 @@
-"""Platform Super Admin user management service (never touches or promotes Super Admin)."""
 from __future__ import annotations
 
 import uuid

@@ -31,10 +31,6 @@ export interface DeptApprovalsPanelProps {
   departmentId: string;
 }
 
-/**
- * Safely parse a payload entry that may be an object OR a truncated/stringified JSON preview
- * produced by legacy `_redact_dict(context)`.
- */
 function parseStepValue(val: unknown): Record<string, unknown> | null {
   if (!val) return null;
   if (typeof val === 'object' && !Array.isArray(val)) {
@@ -91,9 +87,25 @@ interface ParsedApprovalSummary {
   classificationConfidence: number | null;
   agentDraft: string | null;
   agentConfidence: number | null;
+  extractedData: Record<string, unknown> | null;
+  guardrailDecision: string | null;
+  guardrailRuleId: string | null;
   matchCount: number | null;
   sources: string[];
   query: string | null;
+}
+
+function formatFieldLabel(key: string): string {
+  return key
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function formatFieldValue(val: unknown): string {
+  if (val === null || val === undefined || val === '') return '— (missing)';
+  if (typeof val === 'boolean') return val ? 'Yes' : 'No';
+  if (typeof val === 'object') return JSON.stringify(val);
+  return String(val);
 }
 
 function summarizeApprovalPayload(payload: Record<string, unknown>): ParsedApprovalSummary {
@@ -103,6 +115,9 @@ function summarizeApprovalPayload(payload: Record<string, unknown>): ParsedAppro
   let classificationConfidence: number | null = null;
   let agentDraft: string | null = null;
   let agentConfidence: number | null = null;
+  let extractedData: Record<string, unknown> | null = null;
+  let guardrailDecision: string | null = null;
+  let guardrailRuleId: string | null = null;
   let matchCount: number | null = null;
   let sources: string[] = [];
   let query: string | null = null;
@@ -111,7 +126,13 @@ function summarizeApprovalPayload(payload: Record<string, unknown>): ParsedAppro
     const aiOut = payload.ai_output as Record<string, unknown>;
     if (typeof aiOut.text === 'string') agentDraft = aiOut.text;
     if (typeof aiOut.label === 'string') classificationLabel = aiOut.label;
+    if (aiOut.data && typeof aiOut.data === 'object' && !Array.isArray(aiOut.data)) {
+      extractedData = aiOut.data as Record<string, unknown>;
+    }
+    if (typeof aiOut.guardrail_decision === 'string') guardrailDecision = aiOut.guardrail_decision;
+    if (typeof aiOut.guardrail_rule_id === 'string') guardrailRuleId = aiOut.guardrail_rule_id;
     if (typeof payload.confidence === 'number') agentConfidence = payload.confidence;
+    else if (typeof aiOut.confidence === 'number') agentConfidence = aiOut.confidence;
   }
 
   for (const [key, rawVal] of Object.entries(payload)) {
@@ -143,6 +164,15 @@ function summarizeApprovalPayload(payload: Record<string, unknown>): ParsedAppro
       }
     }
 
+    if (key.startsWith('extract') && step.data && typeof step.data === 'object' && !Array.isArray(step.data)) {
+      extractedData = step.data as Record<string, unknown>;
+      if (typeof step.confidence === 'number' && agentConfidence === null) {
+        agentConfidence = step.confidence;
+      }
+      if (typeof step.guardrail_decision === 'string') guardrailDecision = step.guardrail_decision;
+      if (typeof step.guardrail_rule_id === 'string') guardrailRuleId = step.guardrail_rule_id;
+    }
+
     if (key.startsWith('agent') || key.startsWith('ai') || typeof step.text === 'string') {
       if (typeof step.text === 'string' && step.text.trim()) {
         agentDraft = step.text.trim();
@@ -163,6 +193,9 @@ function summarizeApprovalPayload(payload: Record<string, unknown>): ParsedAppro
     classificationConfidence,
     agentDraft,
     agentConfidence,
+    extractedData,
+    guardrailDecision,
+    guardrailRuleId,
     matchCount,
     sources,
     query,
@@ -435,7 +468,47 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                 </div>
               )}
 
-              {(showRaw || (!summary.subject && !summary.agentDraft)) && (
+              {summary.extractedData && Object.keys(summary.extractedData).length > 0 && (
+                <div className="space-y-3 rounded-[var(--radius-lg)] bg-[var(--surface-muted)] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--primary)]">
+                      <Bot className="h-3.5 w-3.5" />
+                      Extracted data for review
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {summary.guardrailDecision === 'escalated' && (
+                        <Badge variant="warning" size="xs">
+                          Low confidence{summary.guardrailRuleId ? ` · ${summary.guardrailRuleId}` : ''}
+                        </Badge>
+                      )}
+                      {summary.agentConfidence != null && (
+                        <span className="text-xs tabular-nums text-[var(--text-muted)]">
+                          {Math.round(summary.agentConfidence * 100)}% confidence
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <dl className="grid grid-cols-1 gap-x-6 gap-y-2.5 text-sm sm:grid-cols-2">
+                    {Object.entries(summary.extractedData).map(([k, v]) => {
+                      const missing = v === null || v === undefined || v === '';
+                      return (
+                        <div key={k}>
+                          <dt className="text-xs text-[var(--text-muted)]">{formatFieldLabel(k)}</dt>
+                          <dd
+                            className={`mt-0.5 font-medium ${
+                              missing ? 'text-[var(--warning)]' : 'text-[var(--text)]'
+                            }`}
+                          >
+                            {formatFieldValue(v)}
+                          </dd>
+                        </div>
+                      );
+                    })}
+                  </dl>
+                </div>
+              )}
+
+              {(showRaw || (!summary.subject && !summary.agentDraft && !summary.extractedData)) && (
                 <pre className="max-h-48 overflow-y-auto rounded-[var(--radius-lg)] bg-[var(--surface-muted)] p-3 font-mono text-xs text-[var(--text)]">
                   {JSON.stringify(item.payload, null, 2)}
                 </pre>

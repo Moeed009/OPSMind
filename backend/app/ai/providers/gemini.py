@@ -35,7 +35,6 @@ MODEL_API_ALIASES: dict[str, str] = {
 
 
 class GeminiProvider(BaseAIProvider):
-    """Official Google Gemini REST API provider."""
 
     provider_name = "gemini"
 

@@ -56,7 +56,6 @@ function CrumbTrail({ crumbs }: { crumbs: Crumb[] }) {
   );
 }
 
-/** Shares query keys with the department pages, so it adds no requests of its own. */
 function DepartmentCrumbs({ departmentId, workflowId }: { departmentId: string; workflowId?: string }) {
   const { data: dashboard } = useDepartmentDashboard(departmentId);
   const { data: workflow } = useDeptWorkflow(departmentId, workflowId ?? '');

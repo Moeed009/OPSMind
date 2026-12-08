@@ -67,7 +67,6 @@ def _provider_error_message(resp: httpx.Response) -> str:
 
 
 def _allowed_models(provider: str) -> set[str]:
-    """Models a tenant may request explicitly (F3-13): only those the operator configured."""
     s = get_settings()
     if provider == "groq":
         names = (s.groq_model, s.groq_fast_model, s.groq_pro_model)
@@ -252,7 +251,6 @@ class GeminiHttpProvider:
 
 
 class FakeProvider:
-    """Deterministic in-memory AI provider for unit and integration tests."""
 
     def __init__(
         self,

@@ -1,4 +1,3 @@
-"""Pydantic schemas for department-scoped workflows, lifecycle, and runs."""
 from __future__ import annotations
 
 import uuid
@@ -27,7 +26,6 @@ class DeptWorkflowUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = None
     definition: WorkflowDefinition | None = None
-    # F4-03 optimistic concurrency: the `updated_at` the editor loaded; 409 if it is stale.
     expected_updated_at: datetime | None = None
 
 

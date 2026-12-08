@@ -1,7 +1,3 @@
-/**
- * Workspace component kit. Same component API as components/ui, which stays frozen because the
- * platform (Super Admin) console renders with it. Behaviour-only pieces are shared, not copied.
- */
 export * from './AuthLayout';
 export * from './Badge';
 export * from './Brand';

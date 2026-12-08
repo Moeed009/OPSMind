@@ -1,4 +1,3 @@
-"""Super Admin Enhancement E1c: Sessions list + refresh-token rotation + replay detection TDD suite."""
 from __future__ import annotations
 
 import hashlib
@@ -113,7 +112,6 @@ def test_login_creates_session_row_embeds_sid_jti_hashes_only_and_enforces_owner
     assert row["mfa"] is False
     assert row["revoked_at"] is None
 
-    # Owner-only grants: opsmind_app cannot read platform_admin_sessions
     app_eng = create_engine(settings.app_database_url, pool_pre_ping=True)
     try:
         with pytest.raises(ProgrammingError), app_eng.connect() as conn:
@@ -142,7 +140,6 @@ def test_every_request_validates_session_row_and_rejects_revoked_session(sess_en
 
     assert client.get("/superadmin/overview").status_code == 200
 
-    # Revoke the session directly -> access token must immediately fail with 401
     with sess_env["engine"].begin() as conn:
         conn.execute(
             text(
@@ -168,7 +165,6 @@ def test_refresh_rotates_jti_and_replay_outside_grace_revokes_whole_session(sess
     rt_2 = client.cookies.get(rt_name)
     assert rt_2 and rt_2 != rt_1
 
-    # Move previous_rotated_at 10s into the past (outside the 5s grace window)
     with sess_env["engine"].begin() as conn:
         conn.execute(
             text(
@@ -178,7 +174,6 @@ def test_refresh_rotates_jti_and_replay_outside_grace_revokes_whole_session(sess
             {"sid": sid},
         )
 
-    # Replay rt_1 -> 401, clears cookies, revokes whole session, logs refresh_reuse_detected
     client.cookies.set(rt_name, rt_1)
     r_replay = client.post("/superadmin/auth/refresh")
     assert r_replay.status_code == 401
@@ -201,7 +196,6 @@ def test_refresh_rotates_jti_and_replay_outside_grace_revokes_whole_session(sess
     assert log is not None
     assert log.target_id == str(sid)
 
-    # Even the legitimate rt_2 now fails because the entire session is revoked
     client.cookies.set(rt_name, rt_2)
     assert client.post("/superadmin/auth/refresh").status_code == 401
 
@@ -221,7 +215,6 @@ def test_refresh_replay_inside_grace_window_is_retryable_without_revoking(sess_e
     rt_2 = client.cookies.get(rt_name)
     at_2 = client.cookies.get(at_name)
 
-    # Immediately replay rt_1 (within 5s grace window) -> retryable 409, NO new cookies, NO revoke
     parallel = TestClient(create_app(), headers={"X-Requested-With": "XMLHttpRequest"})
     parallel.cookies.set(rt_name, rt_1)
     r_grace = parallel.post("/superadmin/auth/refresh")
@@ -236,7 +229,6 @@ def test_refresh_replay_inside_grace_window_is_retryable_without_revoking(sess_e
         ).scalar_one()
     assert revoked is None
 
-    # Latest tokens still work cleanly
     client.cookies.set(at_name, at_2)
     client.cookies.set(rt_name, rt_2)
     assert client.get("/superadmin/overview").status_code == 200
@@ -263,10 +255,8 @@ def test_sessions_list_revoke_single_and_revoke_all(sess_env) -> None:
     assert "current_jti_hash" not in by_sid[sid1]
     assert "previous_jti_hash" not in by_sid[sid1]
 
-    # Reason required (min 3 chars)
     assert c2.post(f"/superadmin/auth/sessions/{sid1}/revoke", json={"reason": "x"}).status_code == 422
 
-    # Revoke c1 from c2
     r_rev = c2.post(
         f"/superadmin/auth/sessions/{sid1}/revoke",
         json={"reason": "Revoking unrecognized laptop"},
@@ -276,7 +266,6 @@ def test_sessions_list_revoke_single_and_revoke_all(sess_env) -> None:
     assert c1.get("/superadmin/overview").status_code == 401
     assert c2.get("/superadmin/overview").status_code == 200
 
-    # Create c3, then revoke-all keeping current (c2)
     c3 = _login_client(sess_env, user_agent="Browser-Three/3.0")
     r_all = c2.post(
         "/superadmin/auth/sessions/revoke-all",
@@ -287,7 +276,6 @@ def test_sessions_list_revoke_single_and_revoke_all(sess_env) -> None:
     assert c3.get("/superadmin/overview").status_code == 401
     assert c2.get("/superadmin/overview").status_code == 200
 
-    # Revoke-all including current (keep_current=False)
     r_all2 = c2.post(
         "/superadmin/auth/sessions/revoke-all",
         json={"reason": "Emergency lock", "keep_current": False},
@@ -332,7 +320,6 @@ def test_enrollment_only_session_has_row_cannot_reach_other_routes_and_can_be_re
         at = client.cookies.get(settings.superadmin_access_cookie_name)
         sid = uuid.UUID(jwt.decode(at, options={"verify_signature": False})["sid"])
 
-        # Enrollment-only session has a DB row
         with sess_env["engine"].connect() as conn:
             row = conn.execute(
                 text("SELECT mfa, current_jti_hash, revoked_at FROM platform_admin_sessions WHERE sid = :sid"),
@@ -342,12 +329,10 @@ def test_enrollment_only_session_has_row_cannot_reach_other_routes_and_can_be_re
         assert row["current_jti_hash"] is None
         assert row["revoked_at"] is None
 
-        # Cannot reach /sessions or /overview
         assert client.get("/superadmin/auth/sessions").status_code == 403
         assert client.get("/superadmin/overview").status_code == 403
         assert client.get("/superadmin/auth/me").status_code == 200
 
-        # Revoking the session invalidates even /me
         with sess_env["engine"].begin() as conn:
             conn.execute(
                 text(
@@ -359,11 +344,6 @@ def test_enrollment_only_session_has_row_cannot_reach_other_routes_and_can_be_re
         assert client.get("/superadmin/auth/me").status_code == 401
     finally:
         get_settings.cache_clear()
-
-
-# ---------------------------------------------------------------------------
-# E1c review fixes
-# ---------------------------------------------------------------------------
 
 
 def _sid_of(client: TestClient) -> uuid.UUID:
@@ -400,7 +380,6 @@ def _set_last_seen(sess_env, sid: uuid.UUID, sql_value: str) -> None:
 def test_grace_window_starts_when_rotation_completes_not_when_request_arrives(
     sess_env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A provider call slower than the grace window must not turn a parallel refresh into a replay."""
     monkeypatch.setattr("app.api.superadmin.auth._REFRESH_GRACE_WINDOW_SECONDS", 1)
     client = _login_client(sess_env)
     rt_1 = client.cookies.get(get_settings().superadmin_refresh_cookie_name)
@@ -486,7 +465,6 @@ def test_request_is_not_blocked_by_a_refresh_holding_the_session_row(sess_env) -
                 text("SELECT 1 FROM platform_admin_sessions WHERE sid = :sid FOR UPDATE"), {"sid": sid}
             )
             future = pool.submit(client.get, "/superadmin/auth/me")
-            # Leaving the block on timeout releases the lock, so a regression fails instead of hanging.
             assert future.result(timeout=10).status_code == 200
 
 
@@ -533,7 +511,7 @@ def test_expired_sessions_are_not_counted_or_bulk_revoked(sess_env) -> None:
         )
     data = current.get("/superadmin/auth/sessions?page=1&page_size=1").json()
     assert data["total"] == 3
-    assert data["other_active_count"] == 1  # counted across pages, not just the visible one
+    assert data["other_active_count"] == 1
     items = current.get("/superadmin/auth/sessions").json()["items"]
     assert {i["sid"]: i["is_expired"] for i in items}[str(expired)] is True
     assert items[-1]["sid"] == str(expired)

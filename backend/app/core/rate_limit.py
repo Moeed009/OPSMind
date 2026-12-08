@@ -19,7 +19,6 @@ _MAX_BUCKETS_BEFORE_PRUNE = 1024
 
 
 class FixedWindowRateLimiter:
-    """Redis-backed fixed-window rate limiter with automatic pruning in-memory fallback."""
 
     def __init__(
         self,
@@ -32,7 +31,6 @@ class FixedWindowRateLimiter:
         self._redis_url: str | None = redis_url
         self._redis_retry_after: float = 0.0
         self._lock = threading.Lock()
-        # Maps bucket_key -> (count, expires_at_monotonic)
         self._buckets: dict[str, tuple[int, float]] = {}
         self._last_prune: float = time.monotonic()
 
@@ -75,7 +73,6 @@ class FixedWindowRateLimiter:
     def _get_redis(self, settings: Settings) -> Any | None:
         if self._explicit_redis is not None:
             return self._explicit_redis
-        # Under pytest without an explicit Redis mock, avoid slow TCP timeouts to local port 6379.
         if os.environ.get("PYTEST_CURRENT_TEST"):
             return None
 

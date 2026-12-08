@@ -1,6 +1,6 @@
 import { getTenantId } from './tenant';
 
-const BASE = '';
+const BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '');
 
 export class ApiError extends Error {
   readonly status: number;
@@ -21,7 +21,6 @@ export interface ApiOptions {
 }
 
 function send(path: string, { method = 'GET', body, tenantId }: ApiOptions): Promise<Response> {
-  // X-Requested-With satisfies the backend CSRF check when a browser omits Origin/Referer (F1-13).
   const headers = new Headers({ Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' });
   const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
   if (body !== undefined && !isFormData) headers.set('Content-Type', 'application/json');

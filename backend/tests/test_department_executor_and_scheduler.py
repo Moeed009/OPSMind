@@ -1,4 +1,3 @@
-"""Phase 4 tests: DAG executor, condition branching, approval approve/reject/expire, needs_review, scheduling, DST, event triggers, and tenant isolation."""
 from __future__ import annotations
 
 import json
@@ -154,7 +153,7 @@ def test_executor_happy_path_and_condition_branching(db_session: Session, monkey
     activate_department_workflow(db_session, tenant_id=t1.id, user_id=owner.id, tenant_role=Role.OWNER, department_id=dept.id, workflow_id=wf.id)
 
     ver_id = db_session.scalar(
-        select(Run).where(Run.id == uuid.uuid4())  # dummy check replaced below
+        select(Run).where(Run.id == uuid.uuid4())
     )
     del ver_id
     from app.db.models import WorkflowVersion
@@ -210,7 +209,6 @@ def test_approval_approve_reject_expire_and_needs_review(db_session: Session, mo
     ver = db_session.scalar(select(WorkflowVersion).where(WorkflowVersion.workflow_id == wf.id, WorkflowVersion.status == WorkflowVersionStatus.PUBLISHED))
     assert ver is not None
 
-    # 1. Approve flow
     r1 = Run(tenant_id=t1.id, department_id=dept.id, workflow_id=wf.id, workflow_version_id=ver.id, trigger_source=TriggerSource.MANUAL, status=RunStatus.QUEUED, trace_id=uuid.uuid4().hex, input={"msg": "hi"})
     db_session.add(r1)
     db_session.flush()
@@ -224,14 +222,12 @@ def test_approval_approve_reject_expire_and_needs_review(db_session: Session, mo
     assert r1.status == RunStatus.SUCCEEDED
     assert app1.status == WorkflowApprovalStatus.APPROVED
 
-    # Tenant isolation on run detail
     set_rls_context(db_session, user_id=other_owner.id, tenant_id=t2.id)
     with pytest.raises(HTTPException) as exc_iso:
         get_department_run_detail(db_session, tenant_id=t2.id, user_id=other_owner.id, tenant_role=Role.OWNER, department_id=dept.id, run_id=r1.id)
     assert exc_iso.value.status_code == 404
     set_rls_context(db_session, user_id=owner.id, tenant_id=t1.id)
 
-    # 2. Reject flow
     r2 = Run(tenant_id=t1.id, department_id=dept.id, workflow_id=wf.id, workflow_version_id=ver.id, trigger_source=TriggerSource.MANUAL, status=RunStatus.QUEUED, trace_id=uuid.uuid4().hex, input={"msg": "hi"})
     db_session.add(r2)
     db_session.flush()
@@ -243,7 +239,6 @@ def test_approval_approve_reject_expire_and_needs_review(db_session: Session, mo
     assert r2.status == RunStatus.CANCELLED
     assert app2.status == WorkflowApprovalStatus.REJECTED
 
-    # 3. Expire flow
     r3 = Run(tenant_id=t1.id, department_id=dept.id, workflow_id=wf.id, workflow_version_id=ver.id, trigger_source=TriggerSource.MANUAL, status=RunStatus.QUEUED, trace_id=uuid.uuid4().hex, input={"msg": "hi"})
     db_session.add(r3)
     db_session.flush()
@@ -258,7 +253,6 @@ def test_approval_approve_reject_expire_and_needs_review(db_session: Session, mo
     assert app3.status == WorkflowApprovalStatus.EXPIRED
     assert r3.status == RunStatus.CANCELLED
 
-    # 4. needs_review from low-confidence AI
     r4 = Run(tenant_id=t1.id, department_id=dept.id, workflow_id=wf.id, workflow_version_id=ver.id, trigger_source=TriggerSource.MANUAL, status=RunStatus.QUEUED, trace_id=uuid.uuid4().hex, input={"msg": "hi"})
     db_session.add(r4)
     db_session.flush()
@@ -270,20 +264,16 @@ def test_approval_approve_reject_expire_and_needs_review(db_session: Session, mo
 
 
 def test_scheduling_idempotency_timezone_dst_and_disconnect_stops_triggers(db_session: Session):
-    # DST test in America/New_York (2026-11-01 06:00 UTC == 01:00 EST after fallback, 2026-03-08 07:00 UTC == 03:00 EDT after spring forward)
     trig = ScheduleTrigger(type="schedule", mode="daily", time="09:00")
     karachi_due = compute_due_slots(trig, "Asia/Karachi", datetime(2026, 11, 17, 4, 2, tzinfo=UTC), grace_minutes=15)
     assert karachi_due == [datetime(2026, 11, 17, 4, 0, tzinfo=UTC)]
 
-    # Older than 15m grace window -> skipped
     karachi_missed = compute_due_slots(trig, "Asia/Karachi", datetime(2026, 11, 17, 4, 20, tzinfo=UTC), grace_minutes=15)
     assert karachi_missed == []
 
-    # DST spring-forward in America/New_York: 09:00 EDT = 13:00 UTC
     ny_due = compute_due_slots(trig, "America/New_York", datetime(2026, 3, 9, 13, 1, tzinfo=UTC), grace_minutes=15)
     assert ny_due == [datetime(2026, 3, 9, 13, 0, tzinfo=UTC)]
 
-    # Idempotent scheduling + disconnect stops event triggers
     env = _seed(db_session, timezone="Asia/Karachi")
     t1, dept, owner, conn = env["t1"], env["dept"], env["owner"], env["conn"]
     sched_def = WorkflowDefinition.model_validate(
@@ -303,7 +293,6 @@ def test_scheduling_idempotency_timezone_dst_and_disconnect_stops_triggers(db_se
     assert len([r for r in r_first if r.workflow_id == wf_sched.id]) == 1
     assert len([r for r in r_second if r.workflow_id == wf_sched.id]) == 0
 
-    # Event trigger works when healthy, stops when paused or connector disconnected
     ev_def = WorkflowDefinition.model_validate(
         {
             "trigger": {"type": "event", "source": "gmail.new_email"},
@@ -377,7 +366,6 @@ def test_action_failure_handling_and_ai_transient_retry_in_executor(
     )
     assert ver is not None
 
-    # 1. Transient AI rate limit on first attempt -> router retries and succeeds, then action fails -> RunStatus.FAILED
     monkeypatch.setattr(
         "app.workflows.action_registry.ActionDispatcher.dispatch",
         staticmethod(

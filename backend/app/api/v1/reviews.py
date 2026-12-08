@@ -1,4 +1,3 @@
-"""API endpoints for cross-department pending WorkflowApprovals."""
 from __future__ import annotations
 
 import uuid
@@ -48,7 +47,6 @@ def list_pending_approvals(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> PendingApprovalListOut:
-    """Lists pending WorkflowApprovals across all departments the caller can review."""
     is_admin = department_service.is_company_admin(tc.role)
 
     depts = list(
@@ -114,7 +112,6 @@ def list_pending_approvals(
         run = run_map.get(a.run_id)
         wf = wf_map.get(run.workflow_id) if (run and run.workflow_id) else None
         wf_name = wf.name if wf else "Automated Workflow"
-        # WorkflowApproval has no title/summary columns; derive them from the payload or workflow.
         payload = a.payload if isinstance(a.payload, dict) else {}
         raw_title = payload.get("title")
         raw_summary = payload.get("summary")

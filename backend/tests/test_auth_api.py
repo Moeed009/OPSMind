@@ -4,7 +4,6 @@ from app.api.v1 import auth as auth_api
 from app.core.config import Settings
 from app.main import app
 
-# Like the SPA, send X-Requested-With (F1-13 CSRF: cookie-auth requests without Origin need it).
 client = TestClient(app, headers={"X-Requested-With": "XMLHttpRequest"})
 
 

@@ -1,9 +1,3 @@
-"""remove_superadmin
-
-Revision ID: 783f9375e123
-Revises: e51b2c48f693
-Create Date: 2026-11-06 15:54:27.192112
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa

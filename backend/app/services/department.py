@@ -131,12 +131,6 @@ def get_effective_department_role(
     tenant_role: Role,
     department_id: uuid.UUID,
 ) -> Role | None:
-    """Single source of truth for resolving a user's effective role inside a department.
-
-    - Tenant Owner / Admin always retain their tenant role across all departments.
-    - Other users must be assigned to the department; their effective role is
-      department_members.role if set, otherwise their tenant role.
-    """
     if is_company_admin(tenant_role):
         return tenant_role
     dm = db.scalar(
@@ -163,7 +157,6 @@ def require_department_permission(
     permission: Permission,
     require_active: bool = False,
 ) -> tuple[Department, Role]:
-    """Enforces department membership and permission via get_effective_department_role."""
     dept = db.scalar(
         select(Department).where(
             Department.tenant_id == tenant_id,
@@ -213,7 +206,6 @@ def check_department_access(
     department_id: uuid.UUID,
     require_write: bool = False,
 ) -> Department:
-    """Enforces tenant and department RBAC rules using get_effective_department_role."""
     dept = db.scalar(
         select(Department).where(
             Department.tenant_id == tenant_id,
@@ -258,25 +250,6 @@ def check_department_access(
         )
 
     return dept
-
-
-def get_department_settings(
-    db: Session,
-    tenant_id: uuid.UUID,
-    department_id: uuid.UUID | None,
-) -> DepartmentSettings:
-    """Return validated DepartmentSettings for a department (defaults if missing or unscoped)."""
-    if department_id is None:
-        return DepartmentSettings()
-    raw = db.scalar(
-        select(Department.settings).where(
-            Department.tenant_id == tenant_id,
-            Department.id == department_id,
-        )
-    )
-    if not isinstance(raw, dict):
-        return DepartmentSettings()
-    return DepartmentSettings.model_validate(raw)
 
 
 def _enrich_departments_batch(
@@ -630,7 +603,6 @@ def update_department(
 
 
 def _pause_department_workflows(db: Session, tenant_id: uuid.UUID, department_id: uuid.UUID) -> int:
-    """Safely pauses all published workflow versions in a department when deactivated or archived."""
     wf_ids = list(
         db.scalars(
             select(Workflow.id).where(
@@ -676,7 +648,6 @@ def pause_workflows_for_connection(
     reason: str = "connection disconnected",
     actor_id: uuid.UUID | None = None,
 ) -> list[dict[str, str]]:
-    """Pauses all published workflow versions referencing `connection_id` (trigger or node config)."""
     rows = db.execute(
         select(WorkflowVersion, Workflow)
         .join(Workflow, WorkflowVersion.workflow_id == Workflow.id)
@@ -749,7 +720,6 @@ def _cancel_department_inflight(
     *,
     reason: str,
 ) -> tuple[int, int]:
-    """Expire pending WorkflowApproval rows and cancel waiting Run rows for a deactivated/archived department."""
     now = datetime.now(UTC)
     pending_approvals = db.scalars(
         select(WorkflowApproval).where(
@@ -984,13 +954,14 @@ def assign_members_to_department(
             "User is already assigned to this department.",
         )
 
+    resolved_role = role or DepartmentRole.VIEWER
     for uid in unique_uids:
         db.add(
             DepartmentMember(
                 tenant_id=tenant_id,
                 department_id=department_id,
                 user_id=uid,
-                role=role,
+                role=resolved_role,
                 assigned_by=actor_id,
             )
         )
@@ -1005,7 +976,7 @@ def assign_members_to_department(
                     "department_id": str(department_id),
                     "user_id": str(uid),
                     "old_role": None,
-                    "new_role": role.value if role else None,
+                    "new_role": resolved_role.value,
                 },
             )
         )
@@ -1381,10 +1352,6 @@ def get_department_dashboard(
 
     now = datetime.now(UTC)
     month_start = datetime(now.year, now.month, 1, tzinfo=UTC)
-    # Single source of truth: usage_records. Every AI path (department workflows and the
-    # generic AI service) writes one AI_TOKENS row per call with tokens and cost, whereas
-    # ai_runs only covers department-workflow AI nodes. Mixing the two made tokens read 0
-    # while cost was non-zero.
     usage_agg = db.execute(
         select(
             func.count(UsageRecord.id).label("cnt"),

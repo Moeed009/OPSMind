@@ -1,16 +1,3 @@
-"""DB hardening: unique company-wide connections (F1-11) and no anon access to non-RLS tables (F1-12).
-
-Revision ID: j4e5f6a7b8c0
-Revises: i3d4e5f6a7b9
-Create Date: 2026-12-02 10:00:00.000000
-
-F1-11: `uq_connections_tenant_dept_provider_account` treats NULL department_id as distinct, so
-company-wide connections for the same account could be duplicated. Older duplicates are revoked
-(credentials wiped) and a partial unique index enforces one live company-wide row per account.
-
-F1-12: `workflow_templates` and `stripe_webhook_events` have no RLS; make sure Supabase's
-`anon` / `authenticated` roles (when present) cannot read or write them.
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence

@@ -30,14 +30,13 @@ _ALLOWED_AST_NODES = (
 
 
 class UnsafeExpressionError(ValueError):
-    """Raised when a condition expression uses disallowed syntax or operators."""
+    pass
 
 
 MAX_EXPRESSION_LENGTH = 2000
 
 
 def validate_expression(expr: str) -> ast.Expression:
-    """Parse and validate a condition expression against a strict AST whitelist."""
     if not expr or not expr.strip():
         raise UnsafeExpressionError("Condition expression must be non-empty.")
     if len(expr) > MAX_EXPRESSION_LENGTH:
@@ -127,11 +126,8 @@ def _eval_node(node: ast.AST, context: dict[str, Any]) -> Any:
 
 
 def evaluate_expression(expr: str, context: dict[str, Any]) -> bool:
-    """Safely evaluate a validated condition expression against step outputs."""
     tree = validate_expression(expr)
     try:
         return bool(_eval_node(tree, context))
     except (TypeError, ValueError, ZeroDivisionError):
-        # F2-17: comparing incompatible runtime values (e.g. "10" > 5) is a false condition,
-        # not a crashed run.
         return False

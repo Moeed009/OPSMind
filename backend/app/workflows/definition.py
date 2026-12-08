@@ -39,7 +39,6 @@ def _validate_cron_field(token: str, min_val: int, max_val: int) -> None:
 
 
 def validate_cron_expression(expr: str) -> str:
-    """Validate a standard 5-field cron expression (minute hour dom month dow)."""
     parts = expr.strip().split()
     if len(parts) != 5:
         raise ValueError("Cron expression must have exactly 5 whitespace-separated fields.")
@@ -174,7 +173,6 @@ class AgentNode(_BaseNode):
 
 
 class AINode(_BaseNode):
-    """Internal/legacy AI config model used by DepartmentAiService; not part of WorkflowNode."""
 
     type: Literal["ai"] = "ai"
     task: Literal["classify", "summarize", "draft_reply", "extract", "score", "agent"]
@@ -254,7 +252,6 @@ class WorkflowDefinition(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _upgrade_legacy_ai_nodes(cls, data: Any) -> Any:
-        """Backward-compatibility reader converting legacy 'ai' nodes into Classify/Extract/Agent."""
         if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
             return data
         upgraded_nodes: list[Any] = []

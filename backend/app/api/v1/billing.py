@@ -140,70 +140,19 @@ def create_checkout_session(
                 Subscription.status.in_(
                     [
                         SubscriptionStatus.ACTIVE,
+                        SubscriptionStatus.TRIALING,
                         SubscriptionStatus.PAST_DUE,
                     ]
                 ),
             )
             .order_by(Subscription.created_at.desc())
         )
+        session_meta: dict[str, str] = {
+            "tenant_id": str(ctx.tenant_id),
+            "plan": target_plan.value,
+        }
         if existing_sub and existing_sub.stripe_subscription_id:
-            stripe_sub: dict[str, Any] | None = None
-            try:
-                stripe_sub_obj = stripe.Subscription.retrieve(existing_sub.stripe_subscription_id)
-                stripe_sub = (
-                    stripe_sub_obj.to_dict()
-                    if hasattr(stripe_sub_obj, "to_dict")
-                    else dict(stripe_sub_obj)
-                )
-            except stripe.InvalidRequestError as exc:
-                logger.warning(
-                    "Stored Stripe subscription %s not found on Stripe; creating fresh checkout: %s",
-                    existing_sub.stripe_subscription_id,
-                    exc,
-                )
-
-            remote_status = str((stripe_sub or {}).get("status") or "").lower()
-            items = ((stripe_sub or {}).get("items") or {}).get("data") or []
-            if (
-                remote_status in ("active", "trialing", "past_due")
-                and items
-                and items[0].get("id")
-            ):
-                updated_obj = stripe.Subscription.modify(
-                    existing_sub.stripe_subscription_id,
-                    items=[{"id": items[0]["id"], "price": price_id}],
-                    proration_behavior="create_prorations",
-                    metadata={"tenant_id": str(ctx.tenant_id), "plan": target_plan.value},
-                )
-                updated_dict = (
-                    updated_obj.to_dict() if hasattr(updated_obj, "to_dict") else dict(updated_obj)
-                )
-                period_start, period_end = billing_svc.extract_period_bounds(updated_dict)
-                mapped_status = billing_svc.STRIPE_STATUS_MAP.get(
-                    str(updated_dict.get("status") or "active").lower(),
-                    SubscriptionStatus.ACTIVE,
-                )
-                billing_svc.sync_subscription_to_db(
-                    ctx.db,
-                    tenant_id=ctx.tenant_id,
-                    plan=target_plan,
-                    sub_status=mapped_status,
-                    stripe_customer_id=customer_id,
-                    stripe_subscription_id=existing_sub.stripe_subscription_id,
-                    current_period_start=period_start,
-                    current_period_end=period_end,
-                    cancel_at_period_end=bool(updated_dict.get("cancel_at_period_end")),
-                    audit_action="billing.subscription_upgraded",
-                    actor_user_id=ctx.user.id,
-                    audit_details={"plan": target_plan.value},
-                )
-                redirect_url = f"{frontend_base}/settings?tab=billing&upgraded=1"
-                return {
-                    "checkout_url": redirect_url,
-                    "url": redirect_url,
-                    "mode": "updated",
-                    "session_id": str(existing_sub.stripe_subscription_id),
-                }
+            session_meta["replace_subscription_id"] = existing_sub.stripe_subscription_id
 
         session = stripe.checkout.Session.create(
             mode="subscription",
@@ -211,10 +160,8 @@ def create_checkout_session(
             line_items=[{"price": price_id, "quantity": 1}],
             success_url=f"{frontend_base}/settings?billing=success&session_id={{CHECKOUT_SESSION_ID}}",
             cancel_url=f"{frontend_base}/settings?billing=canceled",
-            metadata={"tenant_id": str(ctx.tenant_id), "plan": target_plan.value},
-            subscription_data={
-                "metadata": {"tenant_id": str(ctx.tenant_id), "plan": target_plan.value}
-            },
+            metadata=session_meta,
+            subscription_data={"metadata": session_meta},
         )
     except stripe.StripeError as exc:
         logger.warning("Stripe checkout session error: %s", exc)
@@ -285,8 +232,14 @@ def verify_checkout_session(
         plan_str = str(meta.get("plan") or "starter").lower()
         target_plan = Plan(plan_str) if plan_str in ("starter", "pro") else Plan.STARTER
     sub_id = str(stripe_sub["id"])
-    period_start, period_end = billing_svc.extract_period_bounds(stripe_sub)
-    cancel_at_end = bool(stripe_sub.get("cancel_at_period_end"))
+    sub_details = billing_svc.extract_subscription_details(stripe_sub)
+
+    replace_sub_id = str(meta.get("replace_subscription_id") or "").strip()
+    if replace_sub_id and replace_sub_id != sub_id:
+        try:
+            stripe.Subscription.cancel(replace_sub_id)
+        except stripe.StripeError as exc:
+            logger.info("Previous Stripe subscription %s already canceled or unavailable: %s", replace_sub_id, exc)
 
     billing_svc.sync_subscription_to_db(
         ctx.db,
@@ -295,12 +248,10 @@ def verify_checkout_session(
         sub_status=billing_svc.STRIPE_STATUS_MAP[live_status],
         stripe_customer_id=str(session.get("customer") or ""),
         stripe_subscription_id=sub_id,
-        current_period_start=period_start,
-        current_period_end=period_end,
-        cancel_at_period_end=cancel_at_end,
         audit_action="billing.subscription_verified",
         actor_user_id=ctx.user.id,
         audit_details={"session_id": body.session_id.strip()},
+        **sub_details,
     )
     return get_billing_status(ctx)
 

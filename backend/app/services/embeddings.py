@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import logging
@@ -23,13 +22,11 @@ _default_http_client: httpx.Client | None = None
 
 
 def set_default_embedding_http_client(client: httpx.Client | None) -> None:
-    """Configure an optional default `httpx.Client` (used by unit/integration tests)."""
     global _default_http_client
     _default_http_client = client
 
 
 def l2_normalize(vector: list[float]) -> list[float]:
-    """L2-normalize a vector to unit length. Returns a zero vector if the input norm is 0."""
     norm_sq = sum(float(v) * float(v) for v in vector)
     if norm_sq <= 0.0:
         return [0.0 for _ in vector]
@@ -55,7 +52,6 @@ def redact_for_embedding(raw_text: str, *, use_presidio: bool = True) -> str:
 
 
 class GeminiEmbeddingService:
-    """Synchronous Gemini embedding client with PII redaction, L2 normalization, retry/429 handling, and batching."""
 
     def __init__(
         self,
@@ -164,7 +160,6 @@ class GeminiEmbeddingService:
         task_type: EmbeddingTaskType = "RETRIEVAL_DOCUMENT",
         title: str | None = None,
     ) -> list[float] | None:
-        """Embed a single text string and return an L2-normalized 384-d vector, or `None` on failure."""
         if not self.is_configured():
             return None
         redacted = redact_for_embedding(text, use_presidio=self.use_presidio)
@@ -275,7 +270,6 @@ def embed_query_text(
     *,
     service: GeminiEmbeddingService | None = None,
 ) -> list[float] | None:
-    """Convenience helper for search query embedding (`RETRIEVAL_QUERY`). Returns `None` on failure."""
     svc = service or GeminiEmbeddingService(dimensions=EMBEDDING_DIMENSIONS)
     if not svc.is_configured():
         return None

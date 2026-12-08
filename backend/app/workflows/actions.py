@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import asyncio
@@ -165,7 +164,6 @@ def _post_slack_message(token: str, channel: str, text: str) -> dict[str, Any]:
 
 
 class ActionDispatcher:
-    """Dispatches external actions through tenant's authenticated connectors with idempotent replay guards."""
 
     @classmethod
     def _active_connection(
@@ -191,7 +189,6 @@ class ActionDispatcher:
 
     @staticmethod
     def _latest_agent_text(context: dict[str, Any]) -> str | None:
-        """Return the latest non-empty `text` output from any upstream agent/AI step in `context`."""
         found: str | None = None
         for key, val in context.items():
             if key == "trigger" or not isinstance(val, dict):
@@ -806,11 +803,21 @@ class ActionDispatcher:
             if raw_vendor_id is not None and str(raw_vendor_id).strip().isdigit()
             else None
         )
-        vendor_hint = str(
+        vendor_name_raw = str(
             config.get("vendor_name")
             or (raw_vendor_id if raw_vendor_id and not str(raw_vendor_id).strip().isdigit() else "")
             or ""
-        ).strip().lower()
+        ).strip()
+        vendor_email: str | None = str(config.get("vendor_email") or "").strip() or None
+        if isinstance(context, dict):
+            trig = context.get("trigger") if isinstance(context.get("trigger"), dict) else {}
+            if not vendor_email and trig.get("from_email"):
+                vendor_email = str(trig.get("from_email")).strip() or None
+            if not vendor_name_raw and vendor_email and "@" in vendor_email:
+                domain = vendor_email.split("@", 1)[1].split(".", 1)[0]
+                if domain and domain.lower() not in ("gmail", "yahoo", "outlook", "hotmail", "icloud"):
+                    vendor_name_raw = domain.replace("-", " ").replace("_", " ").title()
+        vendor_hint = vendor_name_raw.lower()
         ctx_blob = ""
         if isinstance(context, dict):
             trig = context.get("trigger") if isinstance(context.get("trigger"), dict) else {}
@@ -853,20 +860,47 @@ class ActionDispatcher:
             pool = active or vendors
             if not pool:
                 return None
+
+            def _vendor_tokens(v: dict[str, Any]) -> tuple[str, ...]:
+                return tuple(
+                    s
+                    for s in (
+                        str(v.get("contact_name") or "").strip().lower(),
+                        str(v.get("company_name") or "").strip().lower(),
+                        str(v.get("email") or "").strip().lower(),
+                    )
+                    if s
+                )
+
             if vendor_hint:
                 for v in pool:
-                    names = (str(v.get("contact_name") or "").lower(), str(v.get("company_name") or "").lower())
-                    if any(vendor_hint in n or (n and n in vendor_hint) for n in names if n):
+                    names = _vendor_tokens(v)
+                    if any(vendor_hint in n or n in vendor_hint for n in names):
                         if v.get("contact_id"):
                             return str(v["contact_id"])
             if ctx_blob:
                 for v in pool:
-                    names = (str(v.get("contact_name") or "").lower(), str(v.get("company_name") or "").lower())
-                    if any(n and n in ctx_blob for n in names):
+                    names = _vendor_tokens(v)
+                    if any(n in ctx_blob for n in names):
                         if v.get("contact_id"):
                             return str(v["contact_id"])
-            first_id = pool[0].get("contact_id")
-            return str(first_id) if first_id else None
+            if not vendor_hint and not ctx_blob and len(pool) == 1:
+                first_id = pool[0].get("contact_id")
+                return str(first_id) if first_id else None
+            return None
+
+        def _missing_vendor_error() -> ActionError:
+            wanted = str(config.get("vendor_name") or "").strip()
+            if wanted:
+                return ActionError(
+                    f"Vendor '{wanted}' was not found in Zoho Books. "
+                    "Add this vendor under Purchases -> Vendors before creating a bill "
+                    "(refusing to assign the bill to an unrelated vendor)."
+                )
+            return ActionError(
+                "No matching vendor found in Zoho Books for this invoice. "
+                "Add the vendor under Purchases -> Vendors or specify vendor_name/vendor_id."
+            )
 
         if tokens.access_token.startswith("composio_"):
             from app.services import composio_service
@@ -904,12 +938,46 @@ class ActionDispatcher:
                 contacts_data = contacts_resp.get("data") if isinstance(contacts_resp.get("data"), dict) else {}
                 vendors = contacts_data.get("contacts") or []
                 resolved_vid = _pick_vendor_id(vendors if isinstance(vendors, list) else [])
-                if not resolved_vid:
-                    raise ActionError(
-                        "No vendor found in Zoho Books. Please create at least one vendor under Purchases -> Vendors."
+                if not resolved_vid and vendor_name_raw:
+                    create_args: dict[str, Any] = {
+                        "organization_id": org_id,
+                        "contact_name": vendor_name_raw,
+                        "company_name": vendor_name_raw,
+                        "contact_type": "vendor",
+                    }
+                    if vendor_email:
+                        create_args["contact_persons"] = [
+                            {"email": vendor_email, "is_primary_contact": True}
+                        ]
+                    created_res = composio_service.execute_tool(
+                        user_id=scoped_uid,
+                        tool_slug="ZOHO_BOOKS_CREATE_CONTACT",
+                        arguments=create_args,
                     )
+                    created_resp = created_res.get("response") or {}
+                    created_data = (
+                        created_resp.get("data") if isinstance(created_resp.get("data"), dict) else {}
+                    )
+                    contact_obj = (
+                        created_data.get("contact")
+                        if isinstance(created_data.get("contact"), dict)
+                        else created_data
+                    )
+                    new_cid = (contact_obj or {}).get("contact_id")
+                    if new_cid:
+                        resolved_vid = str(new_cid)
+                    else:
+                        err = (
+                            created_resp.get("error")
+                            or created_data.get("message")
+                            or "could not create vendor"
+                        )
+                        raise ActionError(
+                            f"Vendor '{vendor_name_raw}' not found and auto-create failed: {err}"
+                        )
+                if not resolved_vid:
+                    raise _missing_vendor_error()
 
-            # 3) Resolve expense account_id via ZOHO_BOOKS_LIST_CHART_OF_ACCOUNTS if any line_item lacks account_id/item_id
             needs_account = isinstance(line_items, list) and any(
                 isinstance(it, dict) and not it.get("account_id") and not it.get("item_id")
                 for it in line_items
@@ -995,10 +1063,23 @@ class ActionDispatcher:
                     vendors = None
                 if vendors is not None:
                     resolved_vid = _pick_vendor_id(vendors)
-                    if not resolved_vid:
-                        raise ActionError(
-                            "No vendor found in Zoho Books. Please create at least one vendor under Purchases -> Vendors."
+                    if not resolved_vid and vendor_name_raw:
+                        created = await connector.create_vendor(
+                            tok,
+                            organization_id=org_id,
+                            contact_name=vendor_name_raw,
+                            email=vendor_email,
                         )
+                        contact_obj = (
+                            created.get("contact")
+                            if isinstance(created.get("contact"), dict)
+                            else created
+                        )
+                        new_cid = (contact_obj or {}).get("contact_id")
+                        if new_cid:
+                            resolved_vid = str(new_cid)
+                    if not resolved_vid:
+                        raise _missing_vendor_error()
                     bill_payload["vendor_id"] = resolved_vid
 
             for attempt in range(2):
@@ -1240,8 +1321,6 @@ class ActionDispatcher:
         "HUBSPOT_",
     })
 
-    # F3-21: destructive verbs are never executable through the generic Composio endpoint,
-    # even for an allowlisted toolkit (e.g. GMAIL_DELETE_MESSAGE, GOOGLEDRIVE_TRASH_FILE).
     _DESTRUCTIVE_COMPOSIO_VERBS = ("DELETE", "TRASH", "REMOVE", "PURGE", "DESTROY", "ERASE", "EMPTY")
 
     @classmethod
@@ -1285,7 +1364,6 @@ class ActionDispatcher:
         context: dict[str, Any],
         department_id: uuid.UUID | None = None,
     ) -> ActionResult:
-        """Executes an action node and records its audit log idempotently."""
         idempotency_key = (
             config.get("idempotency_key")
             or f"{run_id}:{run_step_id or 'step'}:{action_type}"
@@ -1426,7 +1504,6 @@ class ActionDispatcher:
         run_id: uuid.UUID | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        """Execute an allowlisted Composio tool with idempotency and audit logging."""
         from app.db.models.audit_log import AuditLog
         from app.services import composio_service
 
@@ -1436,7 +1513,6 @@ class ActionDispatcher:
                 f"Composio tool '{clean_slug}' is not in the approved provider allowlist."
             )
 
-        # F3-16: a revoked/unhealthy connection must not keep executing through Composio.
         provider = cls.composio_provider_for_tool(clean_slug)
         if provider is None or cls._active_connection(db, tenant_id, provider, department_id=department_id) is None:
             scope_label = f"department {department_id}" if department_id else "company-wide scope"
@@ -1449,8 +1525,6 @@ class ActionDispatcher:
         now = datetime.now(UTC)
 
         existing_log: ActionLog | None = None
-        # F3-22: namespace the (client-supplied) key by department and run, so a key reused by
-        # another department or run can never replay someone else's stored response.
         eff_idem_key = (
             f"composio:{department_id or 'company'}:{run_id}:{idempotency_key or clean_slug}"[:255]
             if run_id

@@ -24,7 +24,6 @@ def _strip_fences(raw_text: str) -> str:
 
 
 class SummarizationService:
-    """Summarizes long business threads, tickets, and operational logs into structured key points."""
 
     @classmethod
     def summarize_offline(

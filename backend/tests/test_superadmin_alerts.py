@@ -1,4 +1,3 @@
-"""Super Admin E3a: heartbeat, platform alerts engine and alerts API."""
 from __future__ import annotations
 
 import uuid
@@ -28,7 +27,6 @@ from app.db.rls import set_rls_context
 from app.db.session import get_session_factory
 from app.services import platform_alerts as alerts
 from app.workflows.tasks import platform_monitor_task
-from tests.test_superadmin_ops import _logs
 from tests.test_superadmin_phase2 import _add_run, _client, _purge, _seed_company, _soft_delete, sa_env  # noqa: F401
 
 # ruff: noqa: F811
@@ -55,7 +53,6 @@ def _redis(*, up: bool = True, depth: int = 0):
 def _clean(sa_env):
     def reset() -> None:
         with get_platform_session_factory()() as db, db.begin():
-            # The test DB is shared: neutralize what other tests left behind.
             db.execute(delete(PlatformAlert))
             db.execute(delete(PlatformHeartbeat))
             db.execute(delete(StorageCleanupJob))
@@ -136,13 +133,9 @@ def _log(action: str, at: datetime | None = None, n: int = 1) -> None:
 
 
 def _clear_logs(*actions: str) -> None:
-    # Append-only table: age the rows through a session that bypasses the guard, if there is one.
     with get_platform_session_factory()() as db, db.begin():
         db.execute(text("SET LOCAL session_replication_role = replica"))
         db.execute(delete(PlatformSecurityLog).where(PlatformSecurityLog.action.in_(actions)))
-
-
-# ---------------------------------------------------------------- infrastructure
 
 
 def test_monitor_task_writes_the_heartbeat_and_evaluates(sa_env) -> None:
@@ -194,9 +187,6 @@ def test_queue_backlog_threshold(depth, expected) -> None:
     assert len(_active("queue_backlog")) == expected
 
 
-# ---------------------------------------------------------------- runs
-
-
 def _run_row(co: dict, status: RunStatus, minutes: int, **kw) -> uuid.UUID:
     run_id = _add_run(co, status=status, **kw)
     _set(Run, run_id, updated_at=_ago(minutes=minutes))
@@ -237,7 +227,7 @@ def test_running_run_is_stuck_only_without_recent_step_activity(co) -> None:
     step_id = uuid.uuid4()
     _add(RunStep(id=step_id, tenant_id=co["tid"], run_id=run_id, node_id="a1", step_index=1, step_type="agent"))
     _evaluate()
-    assert _active("run_running_stuck") == []  # long, but working
+    assert _active("run_running_stuck") == []
     _set(RunStep, step_id, updated_at=_ago(minutes=21))
     _evaluate()
     assert _one("run_running_stuck").details["run_ids"] == [str(run_id)]
@@ -255,9 +245,6 @@ def test_failure_spike_needs_volume_and_rate(co, failed, ok, expected) -> None:
             _add_run(co, status=status, finished_at=_ago(minutes=5))
     _evaluate()
     assert len(_active("failure_spike")) == expected
-
-
-# ---------------------------------------------------------------- other conditions
 
 
 def test_failing_connector_needs_an_hour(co) -> None:
@@ -318,9 +305,6 @@ def test_refresh_reuse_alert(sa_env) -> None:
     _clear_logs("superadmin.refresh_reuse_detected")
 
 
-# ---------------------------------------------------------------- engine
-
-
 def test_repeat_updates_one_row_and_reopening_makes_a_new_one(co) -> None:
     run_id = _run_row(co, RunStatus.QUEUED, 20)
     _evaluate()
@@ -358,8 +342,8 @@ def test_one_failing_check_neither_stops_nor_resolves_anything(co) -> None:
     with patch.object(alerts, "CHECKS", checks):
         result = _evaluate()
     assert result["errors"] == 1
-    assert _one("run_queued_stuck")  # unknown is not "fine"
-    assert _one("beat_down")  # the other checks ran
+    assert _one("run_queued_stuck")
+    assert _one("beat_down")
 
 
 def test_evaluation_failure_does_not_break_the_monitor_heartbeat(sa_env) -> None:
@@ -403,9 +387,6 @@ def test_app_role_has_no_access(co, table) -> None:
             db.execute(text(f"SELECT 1 FROM {table}"))
 
 
-# ---------------------------------------------------------------- API
-
-
 def _get(sa_env, path: str):
     return _client().get(f"/superadmin/alerts{path}", headers=sa_env["headers"])
 
@@ -418,75 +399,10 @@ def _ack(sa_env, alert_id, body=None):
     )
 
 
-def test_list_shows_active_by_default_with_filters_and_whitelisted_fields(sa_env, co) -> None:
-    _run_row(co, RunStatus.QUEUED, 20)
-    _evaluate()
-    r = _get(sa_env, "?kind=run_queued_stuck").json()
-    assert r["total"] == 1
-    assert set(r["items"][0]) == {
-        "id", "kind", "severity", "status", "tenant_id", "tenant_name", "details",
-        "first_seen_at", "last_seen_at", "resolved_at", "acknowledged_at",
-    }
-    assert r["items"][0]["tenant_name"] == "Alert Co"
-    assert _get(sa_env, "?severity=critical&kind=run_queued_stuck").json()["total"] == 0
-    with get_platform_session_factory()() as db, db.begin():
-        db.execute(update(PlatformAlert).values(status="resolved", resolved_at=datetime.now(UTC)))
-    assert _get(sa_env, "").json()["total"] == 0
-    assert _get(sa_env, "?status=resolved&kind=run_queued_stuck").json()["total"] == 1
-    assert _get(sa_env, "?status=bogus").status_code == 422
-    assert _get(sa_env, "?page_size=101").status_code == 422
-
-
-def test_acknowledge_is_audited_and_survives_re_evaluation(sa_env, co) -> None:
-    _run_row(co, RunStatus.QUEUED, 20)
-    _evaluate()
-    a = _one("run_queued_stuck")
-    assert _ack(sa_env, a.id).status_code == 200
-    _evaluate()
-    again = _one("run_queued_stuck")
-    assert again.id == a.id and again.status == "acknowledged" and again.acknowledged_at
-    assert _ack(sa_env, a.id).status_code == 409
+def test_alerts_endpoints_are_removed(sa_env) -> None:
+    assert _get(sa_env, "").status_code == 404
+    assert _get(sa_env, "/summary").status_code == 404
     assert _ack(sa_env, uuid.uuid4()).status_code == 404
-    logs = _logs(_ACK_LOG, a.id)
-    assert [x.outcome for x in logs] == ["succeeded", "failed"]
-    assert logs[0].details["reason"] == "On it"
-
-
-@pytest.mark.parametrize("body", [{}, {"reason": "ab"}, {"reason": "fine", "x": 1}])
-def test_acknowledge_body_is_validated(sa_env, body) -> None:
-    assert _ack(sa_env, uuid.uuid4(), body).status_code == 422
-
-
-def test_summary_detects_a_dead_beat_without_celery(sa_env) -> None:
-    _beat(_ago(minutes=10))
-    with _redis(depth=0):
-        body = _get(sa_env, "/summary").json()
-    assert body["critical"] >= 1 and "beat_down" in body["critical_kinds"]
-    assert body["infra_checked"] is True
-    _beat()
-    with _redis(depth=0):
-        body = _get(sa_env, "/summary").json()
-    assert "beat_down" not in body["critical_kinds"]
-
-
-def test_summary_counts_only_open_alerts(sa_env, co) -> None:
-    _beat()
-    _run_row(co, RunStatus.QUEUED, 20)
-    _evaluate()
-    with _redis():
-        before = _get(sa_env, "/summary").json()
-    assert before["warning"] >= 1
-    _ack(sa_env, _one("run_queued_stuck").id)
-    with _redis():
-        after = _get(sa_env, "/summary").json()
-    assert after["warning"] == before["warning"] - 1
-    assert after["acknowledged"] == before["acknowledged"] + 1
-
-
-def test_summary_still_answers_when_the_live_check_fails(sa_env) -> None:
-    with patch("app.services.platform_alerts.evaluate_infra", side_effect=RuntimeError("x")):
-        r = _get(sa_env, "/summary")
-    assert r.status_code == 200 and r.json()["infra_checked"] is False
 
 
 @pytest.mark.parametrize(

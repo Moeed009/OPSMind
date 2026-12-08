@@ -96,7 +96,6 @@ const STATUS_BADGE: Record<string, 'neutral' | 'warning' | 'success'> = {
   paused: 'warning',
 };
 
-/** Presentation shared by loaded and newly drawn connections. */
 function edgeStyle(label: string | null | undefined): Partial<Edge> {
   return {
     type: 'smoothstep',
@@ -232,7 +231,6 @@ export default function DeptWorkflowBuilderPage() {
 
   const wf = wfQuery.data;
   const syncToken = wf ? `${wf.id}:${wf.version}:${wf.updated_at}` : '';
-  // F4-02: never overwrite unsaved canvas edits with a background refetch.
   const dirtyRef = useRef(false);
   const baselinePendingRef = useRef(false);
   const [hydrateTick, setHydrateTick] = useState(0);
@@ -438,7 +436,6 @@ export default function DeptWorkflowBuilderPage() {
   }, [definitionNodes, definitionEdges]);
 
   const runSteps = runDetailQuery.data?.steps;
-  // Display-only fields; definitionNodes serialises from `nodes`, so these never reach the API.
   const displayNodes = useMemo<Node[]>(() => {
     const statusByNode = new Map((runSteps ?? []).map((step) => [step.node_id, step.status]));
     return nodes.map((n) => ({
@@ -561,7 +558,6 @@ export default function DeptWorkflowBuilderPage() {
     saveFirst = false,
   ) {
     try {
-      // F4-02: submit/activate/resume act on the saved definition, so persist unsaved edits first.
       if (saveFirst && isDirty && isCanvasEditable) {
         await updateWf.mutateAsync({ definition: buildPayload(), expected_updated_at: wf?.updated_at });
         setBaselineJson(payloadJson);
@@ -1312,7 +1308,6 @@ export default function DeptWorkflowBuilderPage() {
       )}
 
       <div className="relative flex flex-1 min-h-0 overflow-hidden">
-        {/* Left Node Palette (Desktop docked + Mobile drawer) */}
         {canEdit && wf.status !== 'in_review' && (
           <>
             <aside className="hidden w-60 shrink-0 overflow-y-auto border-r border-[var(--border)] bg-[var(--surface)] p-3 md:block">
@@ -1347,7 +1342,6 @@ export default function DeptWorkflowBuilderPage() {
           </>
         )}
 
-        {/* Canvas */}
         <div
           className="relative flex-1 min-w-0 bg-[var(--canvas-bg)]"
           onDragOver={onDragOver}
@@ -1402,26 +1396,25 @@ export default function DeptWorkflowBuilderPage() {
             fitView
           >
             <Background
-              variant={BackgroundVariant.Dots}
-              gap={20}
-              size={1.25}
-              color="var(--canvas-dots)"
+              variant={BackgroundVariant.Lines}
+              gap={24}
+              lineWidth={1}
+              color="var(--paper-line-strong)"
             />
             <Controls />
             <MiniMap
               className="!hidden xl:!block"
               nodeColor="var(--border-hover)"
+              nodeStrokeColor="var(--signal)"
               maskColor="color-mix(in srgb, var(--canvas-bg) 75%, transparent)"
             />
           </ReactFlow>
         </div>
 
-        {/* Right Inspector Panel (Desktop docked) */}
         <aside className="hidden w-80 xl:w-96 shrink-0 overflow-y-auto border-l border-[var(--border)] bg-[var(--surface)] p-4 lg:block">
           {inspectorContent}
         </aside>
 
-        {/* Mobile/Tablet Inspector Drawer */}
         {mobileInspectorOpen && (
           <div className="fixed inset-0 z-40 lg:hidden">
             <div
@@ -1435,7 +1428,6 @@ export default function DeptWorkflowBuilderPage() {
         )}
       </div>
 
-      {/* Run Now Dialog */}
       <Dialog
         open={runNowOpen}
         onOpenChange={setRunNowOpen}
@@ -1497,7 +1489,6 @@ export default function DeptWorkflowBuilderPage() {
         </div>
       </Dialog>
 
-      {/* Runs Dialog */}
       <Dialog
         open={runsOpen}
         onOpenChange={setRunsOpen}
@@ -1630,7 +1621,6 @@ export default function DeptWorkflowBuilderPage() {
         )}
       </Dialog>
 
-      {/* Version History Dialog */}
       <Dialog
         open={versionsOpen}
         onOpenChange={setVersionsOpen}
@@ -1692,7 +1682,6 @@ export default function DeptWorkflowBuilderPage() {
         </div>
       </Dialog>
 
-      {/* Preflight check Dialog */}
       <Dialog
         open={Boolean(preflightResult)}
         onOpenChange={(open) => {

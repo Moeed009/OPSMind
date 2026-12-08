@@ -22,9 +22,9 @@ const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const SignupPage = lazy(() => import('./pages/SignupPage'));
 
-// Platform (Super Admin) console: separate session, separate route tree under /platform.
-const PlatformAlertsPage = lazy(() => import('./pages/platform/PlatformAlertsPage'));
 const PlatformAiUsagePage = lazy(() => import('./pages/platform/PlatformAiUsagePage'));
+const PlatformBillingDetailPage = lazy(() => import('./pages/platform/PlatformBillingDetailPage'));
+const PlatformBillingPage = lazy(() => import('./pages/platform/PlatformBillingPage'));
 const PlatformCompaniesPage = lazy(() => import('./pages/platform/PlatformCompaniesPage'));
 const PlatformCompanyDetailPage = lazy(() => import('./pages/platform/PlatformCompanyDetailPage'));
 const PlatformIntegrationsPage = lazy(() => import('./pages/platform/PlatformIntegrationsPage'));
@@ -37,7 +37,6 @@ const PlatformSecurityPage = lazy(() => import('./pages/platform/PlatformSecurit
 const PlatformSystemHealthPage = lazy(() => import('./pages/platform/PlatformSystemHealthPage'));
 const PlatformUserDetailPage = lazy(() => import('./pages/platform/PlatformUserDetailPage'));
 const PlatformUsersPage = lazy(() => import('./pages/platform/PlatformUsersPage'));
-const PlatformWorkflowsPage = lazy(() => import('./pages/platform/PlatformWorkflowsPage'));
 
 export function RouteSkeleton() {
   return (
@@ -93,10 +92,10 @@ export default function App() {
               <Route index element={<PlatformOverviewPage />} />
               <Route path="companies" element={<PlatformCompaniesPage />} />
               <Route path="companies/:id" element={<PlatformCompanyDetailPage />} />
+              <Route path="billing" element={<PlatformBillingPage />} />
+              <Route path="billing/:id" element={<PlatformBillingDetailPage />} />
               <Route path="users" element={<PlatformUsersPage />} />
               <Route path="users/:id" element={<PlatformUserDetailPage />} />
-              <Route path="workflows" element={<PlatformWorkflowsPage />} />
-              <Route path="alerts" element={<PlatformAlertsPage />} />
               <Route path="operations" element={<PlatformOperationsPage />} />
               <Route path="ai-usage" element={<PlatformAiUsagePage />} />
               <Route path="integrations" element={<PlatformIntegrationsPage />} />

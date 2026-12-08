@@ -1,9 +1,3 @@
-"""add invitations
-
-Revision ID: a41c7d9e5b20
-Revises: 776e7959a2ce
-Create Date: 2026-11-02 15:30:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -50,7 +44,6 @@ def upgrade() -> None:
     op.create_index(op.f('ix_invitations_tenant_id'), 'invitations', ['tenant_id'], unique=False)
     op.create_index('uq_invitations_pending_email', 'invitations', ['tenant_id', 'email'], unique=True, postgresql_where=sa.text('accepted_at IS NULL AND revoked_at IS NULL'))
 
-    # RLS: baqi tenant tables jaisi policy
     op.execute("ALTER TABLE invitations ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE invitations FORCE ROW LEVEL SECURITY")
     op.execute(
@@ -60,8 +53,6 @@ def upgrade() -> None:
     )
     op.execute("GRANT SELECT, INSERT, UPDATE ON invitations TO opsmind_app")
 
-    # Invitee abhi member nahi hota, isliye token se lookup ke liye chhota SECURITY DEFINER
-    # function. Sirf token ke hash se ek invitation dikhata hai (token hi credential hai).
     op.execute(
         """
         CREATE FUNCTION app_find_invitation(p_token_hash text)
@@ -82,7 +73,6 @@ def upgrade() -> None:
     op.execute("REVOKE ALL ON FUNCTION app_find_invitation(text) FROM PUBLIC")
     op.execute("GRANT EXECUTE ON FUNCTION app_find_invitation(text) TO opsmind_app")
 
-    # Supabase Data API roles band (local Docker mein ye roles nahi hote)
     op.execute(
         """
         DO $$

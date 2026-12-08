@@ -1,5 +1,3 @@
-"""Permission matrix as a spec (FR-1.3, AC-2). Matrix badalna ho to yahan bhi jaan boojh kar."""
-
 import pytest
 
 from app.core.permissions import PERMISSION_ROLES, Permission, has_permission

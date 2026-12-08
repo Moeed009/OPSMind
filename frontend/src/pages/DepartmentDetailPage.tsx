@@ -363,7 +363,6 @@ export default function DepartmentDetailPage() {
       toast({ title: 'Connection added', variant: 'success' });
       void refetch();
     } catch {
-      // handled by directConnect.error
     }
   };
 

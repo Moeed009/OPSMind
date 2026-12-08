@@ -25,7 +25,6 @@ def forbidden() -> HTTPException:
     return HTTPException(status.HTTP_403_FORBIDDEN, "Your role does not allow this action")
 
 def _lock_owner_ids(db: Session, tenant_id: uuid.UUID) -> list[uuid.UUID]:
-    """Lock the Owner rows so two concurrent requests cannot both remove the last Owner."""
     return list(
         db.scalars(
             select(Membership.user_id)

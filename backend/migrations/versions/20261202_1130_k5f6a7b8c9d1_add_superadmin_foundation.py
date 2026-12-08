@@ -1,9 +1,3 @@
-"""Add Super Admin foundation: platform_admins, platform_security_logs, tenant lifecycle, and DB guards.
-
-Revision ID: k5f6a7b8c9d1
-Revises: j4e5f6a7b8c0
-Create Date: 2026-12-02 11:30:00.000000
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -19,7 +13,6 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    # 1. Tenant lifecycle columns
     op.add_column(
         "tenants",
         sa.Column(
@@ -42,13 +35,11 @@ def upgrade() -> None:
     op.add_column("tenants", sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True))
     op.add_column("tenants", sa.Column("deleted_reason", sa.Text(), nullable=True))
 
-    # 2. User session revocation timestamp
     op.add_column(
         "users",
         sa.Column("sessions_revoked_at", sa.DateTime(timezone=True), nullable=True),
     )
 
-    # 3. Singleton platform_admins table (outside users/memberships, no tenant_id)
     op.create_table(
         "platform_admins",
         sa.Column(
@@ -82,7 +73,6 @@ def upgrade() -> None:
         sa.UniqueConstraint("supabase_user_id", name="uq_platform_admins_supabase_user_id"),
     )
 
-    # 4. Append-only platform_security_logs table (no tenant_id, no RLS exposure)
     op.create_table(
         "platform_security_logs",
         sa.Column(
@@ -131,7 +121,6 @@ def upgrade() -> None:
         unique=False,
     )
 
-    # 5. Strict privilege separation & append-only / singleton triggers
     op.execute(
         """
         REVOKE ALL ON TABLE platform_admins FROM PUBLIC;

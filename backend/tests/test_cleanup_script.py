@@ -1,4 +1,3 @@
-"""Tests for backend/scripts/cleanup_test_leak_tenants.py against the local test DB only."""
 from __future__ import annotations
 
 import os
@@ -20,7 +19,7 @@ def test_default_128_list_excludes_all_protected_named_tenants() -> None:
     assert len(targets) == 128
     target_ids = {tid for tid, _slug, _ts in targets}
     assert target_ids.isdisjoint(PROTECTED_NAMED_TENANT_IDS)
-    assert "1a4f8bd9-5dd4-42f6-a607-6d393f80112d" not in target_ids  # ms-teach
+    assert "1a4f8bd9-5dd4-42f6-a607-6d393f80112d" not in target_ids
 
 
 def test_cleanup_script_dry_run_guards_and_transactional_apply_on_local_test_db() -> None:
@@ -74,7 +73,6 @@ def test_cleanup_script_dry_run_guards_and_transactional_apply_on_local_test_db(
     ]
 
     try:
-        # 1. Protected tenant (ms-teach) in target list -> aborts immediately
         with pytest.raises(RuntimeError, match="protected tenant"):
             run_cleanup(
                 db_url,
@@ -82,7 +80,6 @@ def test_cleanup_script_dry_run_guards_and_transactional_apply_on_local_test_db(
                 apply=False,
             )
 
-        # 2. Count mismatch (extra missing UUID) -> aborts
         with pytest.raises(RuntimeError, match="expected 3 tenants in DB, found 2"):
             run_cleanup(
                 db_url,
@@ -90,7 +87,6 @@ def test_cleanup_script_dry_run_guards_and_transactional_apply_on_local_test_db(
                 apply=False,
             )
 
-        # 3. Dry-run -> reports exact counts and deletes 0 rows
         dry_counts = run_cleanup(db_url, targets, apply=False)
         assert dry_counts["tenants"] == 2
         assert dry_counts["departments"] == 1
@@ -104,11 +100,9 @@ def test_cleanup_script_dry_run_guards_and_transactional_apply_on_local_test_db(
             ).scalar_one()
             assert still_there == 3
 
-        # 4. Apply without matching --confirm-count -> aborts
         with pytest.raises(RuntimeError, match="--confirm-count 2"):
             run_cleanup(db_url, targets, apply=True, confirm_count=99)
 
-        # 5. Apply with matching --confirm-count -> deletes ONLY leak_1 & leak_2; keeper untouched
         applied = run_cleanup(db_url, targets, apply=True, confirm_count=2)
         assert applied["tenants"] == 2
 

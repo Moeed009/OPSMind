@@ -38,5 +38,4 @@ def render_value(value: Any, context: dict[str, Any]) -> Any:
 
 
 def render_params(params: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """Recursively substitute {{node_id.field}} placeholders in action parameters."""
     return {k: render_value(v, context) for k, v in (params or {}).items()}

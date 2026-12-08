@@ -97,7 +97,6 @@ export default function TenantSwitcher() {
                   role="option"
                   aria-selected={isSelected}
                   onClick={() => {
-                    // main.tsx resets cached tenant data on every tenant change.
                     if (t.id !== active.id) setTenantId(t.id);
                     setOpen(false);
                   }}

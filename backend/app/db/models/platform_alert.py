@@ -10,7 +10,6 @@ from app.db.mixins import UUIDPrimaryKeyMixin
 
 
 class PlatformHeartbeat(Base):
-    """Last time a background process proved it is alive."""
 
     __tablename__ = "platform_heartbeats"
 
@@ -19,10 +18,6 @@ class PlatformHeartbeat(Base):
 
 
 class PlatformAlert(UUIDPrimaryKeyMixin, Base):
-    """One platform problem. At most one unresolved row per `dedupe_key`.
-
-    `details` holds counts and ids only, never company content.
-    """
 
     __tablename__ = "platform_alerts"
     __table_args__ = (

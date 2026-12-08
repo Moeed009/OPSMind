@@ -70,8 +70,6 @@ jobs:
         run: |
           psql "postgresql://opsmind@localhost:5432/opsmind_test" -v ON_ERROR_STOP=1 -c "CREATE ROLE opsmind_app LOGIN PASSWORD 'opsmind_app' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;"
           psql "postgresql://opsmind@localhost:5432/opsmind_test" -v ON_ERROR_STOP=1 -c "GRANT CONNECT ON DATABASE opsmind_test TO opsmind_app; GRANT USAGE ON SCHEMA public TO opsmind_app;"
-          # Supabase's API roles; the RLS isolation tests assert they cannot touch tenant tables
-          # (they skip without these roles, which the next step treats as a failure).
           psql "postgresql://opsmind@localhost:5432/opsmind_test" -v ON_ERROR_STOP=1 -c "CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;"
 
       - name: Apply migrations

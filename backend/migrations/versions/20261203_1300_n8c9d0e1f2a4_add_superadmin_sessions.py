@@ -1,9 +1,3 @@
-"""Add platform_admin_sessions table for Super Admin session tracking and refresh-token rotation.
-
-Revision ID: n8c9d0e1f2a4
-Revises: m7b8c9d0e1f3
-Create Date: 2026-12-03 13:00:00.000000
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence

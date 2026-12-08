@@ -1,16 +1,3 @@
-"""Pre-deploy guard for Alembic migration state.
-
-Checks (run from backend/):
-  1. Every migration file under migrations/versions is tracked by git.
-     A revision that was applied to a database but never committed cannot be
-     rebuilt from a clean checkout (deploys, CI, teammates).
-  2. The migration graph has exactly one head.
-  3. With --db: the database's current revision equals that head.
-
-Usage:
-  uv run python scripts/check_migrations.py            # checks 1 and 2
-  uv run python scripts/check_migrations.py --db       # also check 3 (uses DATABASE_URL)
-"""
 from __future__ import annotations
 
 import argparse
@@ -32,7 +19,6 @@ def untracked_migration_files() -> list[str]:
             check=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError):
-        # Not a git checkout (e.g. inside a Docker image): nothing to compare against.
         return []
     return [line for line in out.splitlines() if line.endswith(".py")]
 

@@ -113,17 +113,14 @@ describe('Auth & Company screens', () => {
   });
 
   it('renders AcceptInvitePage states: missing token, loading, expired, and accept success', async () => {
-    // 1. Missing token
     renderPage(<AcceptInvitePage />, '/accept-invite');
     expect(screen.getByText('Missing invitation token')).toBeTruthy();
 
-    // 2. Loading
     cleanup();
     mockUseInvitationInfo.mockReturnValue({ data: null, isLoading: true, error: null });
     renderPage(<AcceptInvitePage />, '/accept-invite?token=tok-123');
     expect(screen.getByLabelText('Loading invitation')).toBeTruthy();
 
-    // 3. Expired
     cleanup();
     mockUseInvitationInfo.mockReturnValue({
       data: {
@@ -141,7 +138,6 @@ describe('Auth & Company screens', () => {
     renderPage(<AcceptInvitePage />, '/accept-invite?token=tok-123');
     expect(screen.getByText('Invalid or expired invitation')).toBeTruthy();
 
-    // 4. Valid & matching user -> accept succeeds
     cleanup();
     mockUseMe.mockReturnValue({
       data: { id: 'u-2', email: 'bob@acme.com', full_name: 'Bob', tenants: [] },
@@ -176,6 +172,59 @@ describe('Auth & Company screens', () => {
       expect(screen.getByText('Welcome to Acme Corp')).toBeTruthy();
     });
     expect(mockSetTenantId).toHaveBeenCalledWith('t-1');
+
+    cleanup();
+    mockUseMe.mockReturnValue({ data: null, isLoading: false });
+    mockUseInvitationInfo.mockReturnValue({
+      data: {
+        id: 'inv-2',
+        email: 'a***@gmail.com',
+        role: 'builder',
+        tenant_name: 'NovaCart Logistics',
+        expires_at: '2026-12-31T00:00:00Z',
+        expired: false,
+        is_valid: true,
+      },
+      isLoading: false,
+      error: null,
+    });
+    mockEncryptAuthPayload.mockResolvedValueOnce('enc_invite_payload');
+    mockApi
+      .mockResolvedValueOnce({
+        id: 't-2',
+        name: 'NovaCart Logistics',
+        slug: 'novacart',
+        region: 'us',
+        plan: 'starter',
+        role: 'builder',
+      })
+      .mockResolvedValueOnce({
+        id: 'u-2',
+        email: 'ali@gmail.com',
+        full_name: null,
+        tenants: [{ id: 't-2', name: 'NovaCart Logistics', slug: 'novacart', region: 'us', plan: 'starter', role: 'builder' }],
+      });
+
+    renderPage(<AcceptInvitePage />, '/accept-invite?token=tok-456');
+    expect(screen.queryByLabelText(/Invited Email/i)).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'Sign in' })).toBeNull();
+    fireEvent.change(screen.getByLabelText(/Create Password/i), {
+      target: { value: 'StrongPassword123!' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Set password & join workspace/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Dashboard Home')).toBeTruthy();
+    });
+    expect(mockEncryptAuthPayload).toHaveBeenCalledWith({
+      token: 'tok-456',
+      password: 'StrongPassword123!',
+    });
+    expect(mockApi).toHaveBeenCalledWith('/invitations/complete', {
+      method: 'POST',
+      body: { encrypted: 'enc_invite_payload' },
+    });
+    expect(mockSetTenantId).toHaveBeenCalledWith('t-2');
   });
 
   it('validates and submits company creation on OnboardingPage and handles TenantSwitcher', async () => {
@@ -203,7 +252,6 @@ describe('Auth & Company screens', () => {
     });
     expect(mockSetTenantId).toHaveBeenCalledWith('t-new');
 
-    // TenantSwitcher empty state & multi-tenant switching
     cleanup();
     const qc1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     mockUseActiveTenant.mockReturnValue({ tenants: [], active: null });

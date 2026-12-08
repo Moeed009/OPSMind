@@ -23,7 +23,13 @@ from app.db.models.platform_admin import (
 )
 from app.db.models.platform_ai_control import PlatformAiControl
 from app.db.models.platform_alert import PlatformAlert, PlatformHeartbeat
+from app.db.models.platform_billing import BillingInvoice, BillingRefund, TenantLimitOverride
 from app.db.models.platform_security_log import PlatformSecurityLog
+from app.db.models.platform_settings import (
+    PlatformAnnouncement,
+    PlatformMetricSnapshot,
+    PlatformSettings,
+)
 from app.db.models.review_task import ReviewTask
 from app.db.models.run import Run
 from app.db.models.run_cancel_request import RunCancelRequest
@@ -66,7 +72,13 @@ __all__ = [
     "ReviewTask",
     "Run",
     "PlatformAiControl",
+    "BillingInvoice",
+    "BillingRefund",
     "PlatformAlert",
+    "PlatformAnnouncement",
+    "PlatformMetricSnapshot",
+    "PlatformSettings",
+    "TenantLimitOverride",
     "PlatformHeartbeat",
     "RunCancelRequest",
     "StorageCleanupJob",

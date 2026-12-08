@@ -1,9 +1,3 @@
-"""add is_superadmin column to users
-
-Revision ID: c38f1a29d471
-Revises: b52e8d1a3c40
-Create Date: 2026-11-05 16:05:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa

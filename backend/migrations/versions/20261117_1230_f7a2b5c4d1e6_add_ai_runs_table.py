@@ -1,9 +1,3 @@
-"""add ai_runs table with tenant isolation and RLS
-
-Revision ID: f7a2b5c4d1e6
-Revises: e6f1a4b3c0d5
-Create Date: 2026-11-17 12:30:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa

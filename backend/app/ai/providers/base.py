@@ -26,7 +26,6 @@ logger = logging.getLogger("opsmind.ai.providers")
 
 @dataclass
 class CircuitBreaker:
-    """Protects AI calls from cascading failures when a provider is unhealthy."""
 
     failure_threshold: int = 5
     cooldown_seconds: float = 60.0
@@ -55,7 +54,6 @@ class CircuitBreaker:
 
 
 class BaseAIProvider(abc.ABC):
-    """Abstract base class for AI model providers."""
 
     provider_name: str = "base"
 
@@ -95,14 +93,13 @@ class BaseAIProvider(abc.ABC):
 
     @abc.abstractmethod
     def supports_model(self, model: str) -> bool:
-        """Returns True if this provider supports the given model identifier."""
+        pass
 
     @abc.abstractmethod
     async def _send_request(self, request: ProviderRequest) -> ProviderResponse:
-        """Performs a single provider API call without retry wrapping."""
+        pass
 
     async def generate(self, request: ProviderRequest) -> ProviderResponse:
-        """Executes a provider request with circuit breaker, correlation ID, and exponential backoff."""
         correlation_id = request.correlation_id or uuid.uuid4().hex[:16]
         req = request.model_copy(update={"correlation_id": correlation_id})
 
@@ -183,6 +180,5 @@ class BaseAIProvider(abc.ABC):
         return max(1, (len(text) + 3) // 4)
 
     def redact_metadata(self, meta: dict[str, Any]) -> dict[str, Any]:
-        """Strips any accidental key/authorization fields from metadata before logging."""
         forbidden = {"api_key", "apikey", "authorization", "x-goog-api-key", "x-api-key", "secret"}
         return {k: v for k, v in meta.items() if k.lower() not in forbidden}

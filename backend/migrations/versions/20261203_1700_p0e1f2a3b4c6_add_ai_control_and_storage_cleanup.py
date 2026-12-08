@@ -1,9 +1,3 @@
-"""Add the platform AI provider switch and the storage cleanup outbox (Super Admin E2b).
-
-Revision ID: p0e1f2a3b4c6
-Revises: o9d0e1f2a3b5
-Create Date: 2026-12-03 17:00:00.000000
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -42,11 +36,8 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("singleton_key", name=op.f("pk_platform_ai_control")),
     )
-    # The row must exist: AI steps fail closed when they cannot read it.
     op.execute("INSERT INTO platform_ai_control DEFAULT VALUES")
 
-    # No FK and no `tenant_id` column: a job outlives the purged tenant, and the purge deletes
-    # from every table that has a tenant_id.
     op.create_table(
         "storage_cleanup_jobs",
         sa.Column("id", sa.Uuid(), nullable=False),
@@ -85,7 +76,6 @@ def upgrade() -> None:
             END $$;
             """
         )
-    # The executor only needs the mode, never who changed it or why.
     op.execute("GRANT SELECT (mode) ON platform_ai_control TO opsmind_app")
     op.execute(
         "CREATE POLICY read_mode ON platform_ai_control FOR SELECT TO opsmind_app USING (true)"

@@ -24,7 +24,6 @@ def _strip_markdown_fences(raw_text: str) -> str:
 
 
 class ClassificationService:
-    """Classifies business messages into configured categories with validation."""
 
     UNCERTAIN_CATEGORY = "Uncertain"
 
@@ -75,7 +74,6 @@ class ClassificationService:
 
         is_uncertain = matched_cat is None
         final_cat = matched_cat if matched_cat is not None else categories_clean[0]
-        # Deterministic rule score based on actual keyword matches (never fabricated as a live LLM score)
         confidence = min(0.95, 0.85 + 0.03 * matched_Hits) if not is_uncertain else 0.55
 
         prompt_tokens = BaseAIProvider.estimate_tokens(text)

@@ -1,9 +1,3 @@
-"""F2-02 regression: Wait nodes park a run and the beat scheduler resumes it in a later process.
-
-Uses committed data and separate sessions (executor / beat / worker), because the original bug
-only showed up across processes: the resume point was never persisted and resume restarted at
-step 0, colliding with uq_run_steps_run_id_step_index_attempt.
-"""
 from __future__ import annotations
 
 import uuid
@@ -102,10 +96,8 @@ def test_wait_node_parks_then_resumes_across_sessions() -> None:
         assert status == RunStatus.WAITING_TIMER
         assert ctx is not None and ctx["waiting_node_id"] == "wait_1"
 
-        # Timer not due yet: the beat must leave the run alone.
         assert run_id not in _beat(engine, datetime.now(UTC))
 
-        # Timer due: beat re-queues, worker resumes from after the Wait node.
         assert run_id in _beat(engine, datetime.now(UTC) + timedelta(seconds=601))
         status, ctx = _execute(engine, tenant_id, run_id)
         assert status == RunStatus.SUCCEEDED

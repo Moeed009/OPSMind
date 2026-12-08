@@ -1,8 +1,3 @@
-"""Platform Super Admin company management: queries, lifecycle transitions and guarded purge.
-
-Every query here runs on the RLS-bypassing platform session, so each one filters by an explicit
-tenant_id (or is deliberately platform-wide and returns only aggregate/whitelisted columns).
-"""
 from __future__ import annotations
 
 import logging
@@ -19,6 +14,7 @@ from app.core.config import get_settings
 from app.db.enums import (
     ConnectionStatus,
     Plan,
+    Role,
     RunStatus,
     SubscriptionStatus,
     TenantStatus,
@@ -42,7 +38,7 @@ from app.db.models import (
 )
 from app.schemas import superadmin as S
 from app.services.platform_constants import TENANT_SCOPED_DELETE_ORDER
-from app.services.platform_sanitize import escape_like
+from app.services.platform_sanitize import escape_like, sanitize_text
 from app.services.platform_security_log import extract_request_meta, record_platform_security_event
 from app.services.storage_cleanup import enqueue_storage_cleanup, safe_storage_paths
 from app.services.supabase_storage import delete_storage_batch
@@ -91,7 +87,6 @@ def _reject(
     detail: str,
     reason: str | None = None,
 ) -> HTTPException:
-    """Log a failed sensitive action in its own transaction (the request tx is rolled back)."""
     ip, ua = extract_request_meta(request)
     record_platform_security_event(
         None,
@@ -122,10 +117,55 @@ def _grouped_counts(db: Session, stmt: Any) -> dict[uuid.UUID, int]:
     return {row[0]: int(row[1] or 0) for row in db.execute(stmt).all()}
 
 
+def build_subscription_summary(sub: Subscription) -> S.SubscriptionSummary:
+    next_billing_at = (
+        sub.current_period_end
+        if sub.status
+        in (SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING, SubscriptionStatus.PAST_DUE)
+        and not sub.cancel_at_period_end
+        else None
+    )
+    return S.SubscriptionSummary(
+        plan=sub.plan.value,
+        status=sub.status.value,
+        amount_minor=sub.amount_minor,
+        currency=sub.currency,
+        billing_interval=sub.billing_interval,
+        started_at=sub.started_at,
+        current_period_start=sub.current_period_start,
+        current_period_end=sub.current_period_end,
+        next_billing_at=next_billing_at,
+        ended_at=sub.ended_at,
+        trial_start=sub.trial_start,
+        trial_end=sub.trial_end,
+        cancel_at_period_end=bool(sub.cancel_at_period_end),
+        stripe_customer_id=sub.stripe_customer_id,
+        stripe_subscription_id=sub.stripe_subscription_id,
+        has_stripe_subscription=bool(sub.stripe_subscription_id),
+    )
+
+
+def _owners_by_tenant(db: Session, ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[str | None, str | None]]:
+    if not ids:
+        return {}
+    rows = db.execute(
+        select(Membership.tenant_id, User.full_name, User.email)
+        .join(User, User.id == Membership.user_id)
+        .where(Membership.tenant_id.in_(ids), Membership.role == Role.OWNER)
+        .order_by(Membership.created_at.asc())
+    ).all()
+    out: dict[uuid.UUID, tuple[str | None, str | None]] = {}
+    for tid, full_name, email in rows:
+        if tid not in out:
+            out[tid] = (full_name, email)
+    return out
+
+
 def _summaries(db: Session, tenants: list[Tenant]) -> list[S.CompanySummary]:
     ids = [t.id for t in tenants]
     if not ids:
         return []
+    owners = _owners_by_tenant(db, ids)
     members = _grouped_counts(
         db,
         select(Membership.tenant_id, func.count())
@@ -149,6 +189,8 @@ def _summaries(db: Session, tenants: list[Tenant]) -> list[S.CompanySummary]:
             id=t.id,
             name=t.name,
             slug=t.slug,
+            owner_name=owners.get(t.id, (None, None))[0],
+            owner_email=owners.get(t.id, (None, None))[1],
             region=t.region.value,
             plan=t.plan.value,
             status=t.status.value,
@@ -198,93 +240,100 @@ def list_companies(
 def company_stats(db: Session, tenant_id: uuid.UUID) -> S.CompanyStats:
     now = datetime.now(UTC)
     since = now - timedelta(days=30)
+    m_start = month_start_utc()
     runs_by_status = {
         s.value: int(n)
         for s, n in db.execute(
             select(Run.status, func.count()).where(Run.tenant_id == tenant_id).group_by(Run.status)
         ).all()
     }
-    succeeded_30 = int(
-        db.scalar(
-            select(func.count()).where(
+    row = db.execute(
+        select(
+            select(func.count())
+            .where(Membership.tenant_id == tenant_id)
+            .scalar_subquery()
+            .label("members"),
+            select(func.count())
+            .where(Department.tenant_id == tenant_id)
+            .scalar_subquery()
+            .label("departments"),
+            select(func.count())
+            .where(Workflow.tenant_id == tenant_id, Workflow.archived_at.is_(None))
+            .scalar_subquery()
+            .label("workflows_total"),
+            select(func.count(func.distinct(WorkflowVersion.workflow_id)))
+            .where(
+                WorkflowVersion.tenant_id == tenant_id,
+                WorkflowVersion.status == WorkflowVersionStatus.PUBLISHED,
+            )
+            .scalar_subquery()
+            .label("workflows_published"),
+            select(func.count(func.distinct(WorkflowVersion.workflow_id)))
+            .where(
+                WorkflowVersion.tenant_id == tenant_id,
+                WorkflowVersion.status == WorkflowVersionStatus.PAUSED,
+            )
+            .scalar_subquery()
+            .label("workflows_paused"),
+            select(func.count())
+            .where(
+                Connection.tenant_id == tenant_id,
+                Connection.status != ConnectionStatus.REVOKED,
+            )
+            .scalar_subquery()
+            .label("connections_total"),
+            select(func.count())
+            .where(
                 Run.tenant_id == tenant_id,
                 Run.created_at >= since,
                 Run.status.in_(SUCCESS_RUN_STATUSES),
             )
-        )
-        or 0
-    )
-    failed_30 = int(
-        db.scalar(
-            select(func.count()).where(
+            .scalar_subquery()
+            .label("runs_30d_succeeded"),
+            select(func.count())
+            .where(
                 Run.tenant_id == tenant_id,
                 Run.created_at >= since,
                 Run.status == RunStatus.FAILED,
             )
-        )
-        or 0
-    )
-    ai_tokens, ai_cost = db.execute(
-        select(
-            func.coalesce(func.sum(UsageRecord.total_tokens), 0),
-            func.coalesce(func.sum(UsageRecord.cost_usd), 0),
-        ).where(
-            UsageRecord.tenant_id == tenant_id,
-            UsageRecord.metric == UsageMetric.AI_TOKENS,
-            UsageRecord.occurred_at >= month_start_utc(),
+            .scalar_subquery()
+            .label("runs_30d_failed"),
+            select(func.coalesce(func.sum(UsageRecord.total_tokens), 0))
+            .where(
+                UsageRecord.tenant_id == tenant_id,
+                UsageRecord.metric == UsageMetric.AI_TOKENS,
+                UsageRecord.occurred_at >= m_start,
+            )
+            .scalar_subquery()
+            .label("ai_tokens_month"),
+            select(func.coalesce(func.sum(UsageRecord.cost_usd), 0))
+            .where(
+                UsageRecord.tenant_id == tenant_id,
+                UsageRecord.metric == UsageMetric.AI_TOKENS,
+                UsageRecord.occurred_at >= m_start,
+            )
+            .scalar_subquery()
+            .label("ai_cost_usd_month"),
+            select(func.coalesce(func.sum(Document.size_bytes), 0))
+            .where(Document.tenant_id == tenant_id)
+            .scalar_subquery()
+            .label("storage_bytes"),
         )
     ).one()
 
-    def _distinct_wf(version_status: WorkflowVersionStatus) -> int:
-        return int(
-            db.scalar(
-                select(func.count(func.distinct(WorkflowVersion.workflow_id))).where(
-                    WorkflowVersion.tenant_id == tenant_id,
-                    WorkflowVersion.status == version_status,
-                )
-            )
-            or 0
-        )
-
     return S.CompanyStats(
-        members=int(
-            db.scalar(select(func.count()).where(Membership.tenant_id == tenant_id)) or 0
-        ),
-        departments=int(
-            db.scalar(select(func.count()).where(Department.tenant_id == tenant_id)) or 0
-        ),
-        workflows_total=int(
-            db.scalar(
-                select(func.count()).where(
-                    Workflow.tenant_id == tenant_id, Workflow.archived_at.is_(None)
-                )
-            )
-            or 0
-        ),
-        workflows_published=_distinct_wf(WorkflowVersionStatus.PUBLISHED),
-        workflows_paused=_distinct_wf(WorkflowVersionStatus.PAUSED),
-        connections_total=int(
-            db.scalar(
-                select(func.count()).where(
-                    Connection.tenant_id == tenant_id,
-                    Connection.status != ConnectionStatus.REVOKED,
-                )
-            )
-            or 0
-        ),
+        members=int(row.members or 0),
+        departments=int(row.departments or 0),
+        workflows_total=int(row.workflows_total or 0),
+        workflows_published=int(row.workflows_published or 0),
+        workflows_paused=int(row.workflows_paused or 0),
+        connections_total=int(row.connections_total or 0),
         runs_by_status=runs_by_status,
-        runs_30d_succeeded=succeeded_30,
-        runs_30d_failed=failed_30,
-        ai_tokens_month=int(ai_tokens or 0),
-        ai_cost_usd_month=float(ai_cost or 0),
-        storage_bytes=int(
-            db.scalar(
-                select(func.coalesce(func.sum(Document.size_bytes), 0)).where(
-                    Document.tenant_id == tenant_id
-                )
-            )
-            or 0
-        ),
+        runs_30d_succeeded=int(row.runs_30d_succeeded or 0),
+        runs_30d_failed=int(row.runs_30d_failed or 0),
+        ai_tokens_month=int(row.ai_tokens_month or 0),
+        ai_cost_usd_month=float(row.ai_cost_usd_month or 0),
+        storage_bytes=int(row.storage_bytes or 0),
     )
 
 
@@ -306,19 +355,43 @@ def company_detail(db: Session, tenant_id: uuid.UUID) -> S.CompanyDetail:
         suspended_reason=tenant.suspended_reason,
         deleted_reason=tenant.deleted_reason,
         monthly_ai_cost_cap_usd=float(tenant.monthly_ai_cost_cap_usd or 0),
-        subscription=(
-            S.SubscriptionSummary(
-                plan=sub.plan.value,
-                status=sub.status.value,
-                current_period_end=sub.current_period_end,
-                cancel_at_period_end=bool(sub.cancel_at_period_end),
-                has_stripe_subscription=bool(sub.stripe_subscription_id),
-            )
-            if sub is not None
-            else None
-        ),
+        subscription=build_subscription_summary(sub) if sub is not None else None,
         purge_eligible_at=purge_at,
         stats=company_stats(db, tenant_id),
+    )
+
+
+def list_company_connections(
+    db: Session, tenant_id: uuid.UUID, *, page: int, page_size: int
+) -> S.Paginated[S.CompanyConnectionOut]:
+    get_tenant_or_404(db, tenant_id)
+    total = int(
+        db.scalar(select(func.count()).where(Connection.tenant_id == tenant_id)) or 0
+    )
+    rows = db.scalars(
+        select(Connection)
+        .where(Connection.tenant_id == tenant_id)
+        .order_by(Connection.created_at.desc(), Connection.id)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+    return S.Paginated[S.CompanyConnectionOut](
+        items=[
+            S.CompanyConnectionOut(
+                id=c.id,
+                provider=c.provider,
+                display_name=c.display_name,
+                external_account_id=c.external_account_id,
+                department_id=c.department_id,
+                status=c.status.value,
+                last_health_check_at=c.last_health_check_at,
+                last_error=sanitize_text(c.last_error),
+            )
+            for c in rows
+        ],
+        total=total,
+        page=page,
+        page_size=page_size,
     )
 
 
@@ -514,7 +587,6 @@ def delete_storage_objects(
     tenant_id: uuid.UUID,
     http_client: httpx.Client | None = None,
 ) -> tuple[int, int]:
-    """Best-effort bulk delete of Supabase Storage objects strictly under `<tenant_id>/`."""
     safe = safe_storage_paths(paths, tenant_id)
     deleted = failed = 0
     for i in range(0, len(safe), 100):
@@ -534,7 +606,6 @@ def purge_company(
     tenant_id: uuid.UUID,
     body: S.PurgeRequest,
 ) -> tuple[S.PurgeResult, list[str]]:
-    """Validate gates and delete all tenant rows atomically. Returns (result, storage_paths)."""
     action = "superadmin.company_purged"
     tenant = db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
     if tenant is None:
@@ -569,7 +640,13 @@ def purge_company(
         select(func.count()).where(
             Subscription.tenant_id == tenant_id,
             Subscription.stripe_subscription_id.is_not(None),
-            Subscription.status.in_([SubscriptionStatus.ACTIVE, SubscriptionStatus.PAST_DUE]),
+            Subscription.status.in_(
+                [
+                    SubscriptionStatus.ACTIVE,
+                    SubscriptionStatus.TRIALING,
+                    SubscriptionStatus.PAST_DUE,
+                ]
+            ),
         )
     )
     if live_paid:

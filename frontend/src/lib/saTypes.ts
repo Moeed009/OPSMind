@@ -1,4 +1,3 @@
-// Mirrors backend/app/schemas/superadmin.py and backend/app/api/superadmin/auth.py (explicit whitelists).
 
 export interface SaAdmin {
   id: string;
@@ -74,6 +73,8 @@ export interface CompanySummary {
   id: string;
   name: string;
   slug: string;
+  owner_name?: string | null;
+  owner_email?: string | null;
   region: string;
   plan: string;
   status: string;
@@ -88,9 +89,31 @@ export interface CompanySummary {
 export interface SubscriptionSummary {
   plan: string;
   status: string;
+  amount_minor?: number | null;
+  currency?: string | null;
+  billing_interval?: string | null;
+  started_at?: string | null;
+  current_period_start?: string | null;
   current_period_end: string | null;
+  next_billing_at?: string | null;
+  ended_at?: string | null;
+  trial_start?: string | null;
+  trial_end?: string | null;
   cancel_at_period_end: boolean;
+  stripe_customer_id?: string | null;
+  stripe_subscription_id?: string | null;
   has_stripe_subscription: boolean;
+}
+
+export interface CompanyConnection {
+  id: string;
+  provider: string;
+  display_name: string | null;
+  external_account_id: string | null;
+  department_id: string | null;
+  status: string;
+  last_health_check_at: string | null;
+  last_error: string | null;
 }
 
 export interface CompanyStats {
@@ -197,38 +220,64 @@ export interface Overview {
   storage_bytes: number;
 }
 
-export interface RunTrendPoint {
-  day: string;
-  succeeded: number;
-  failed: number;
-  other: number;
+export interface BillingOverview {
+  stripe_mode: 'test' | 'unconfigured' | 'live_blocked';
+  test_mode_enforced: boolean;
+  total_companies: number;
+  active_subscriptions: number;
+  trialing_subscriptions: number;
+  past_due_subscriptions: number;
+  canceled_subscriptions: number;
+  no_subscription_companies: number;
+  total_subscription_value_minor: number;
+  currency: string;
 }
 
-export interface FailedRun {
-  run_id: string;
+export interface CompanyBillingRow {
   tenant_id: string;
-  tenant_name: string;
-  workflow_id: string | null;
+  company_name: string;
+  company_slug: string;
+  company_status: string;
+  owner_email: string | null;
+  subscription: SubscriptionSummary | null;
+}
+
+export interface BillingInvoice {
+  id: string;
+  stripe_invoice_id: string;
+  stripe_subscription_id: string | null;
+  number: string | null;
   status: string;
-  error: string | null;
-  finished_at: string | null;
-  created_at: string;
+  currency: string;
+  amount_due: number;
+  amount_paid: number;
+  amount_refunded: number;
+  period_start: string | null;
+  period_end: string | null;
+  invoiced_at: string;
+  paid_at: string | null;
+  hosted_invoice_url: string | null;
 }
 
-export interface CompanyRunBreakdown {
+export interface CompanyBillingDetail {
+  stripe_mode: 'test' | 'unconfigured' | 'live_blocked';
+  test_mode_enforced: boolean;
   tenant_id: string;
-  tenant_name: string;
-  total: number;
-  succeeded: number;
-  failed: number;
+  company_name: string;
+  company_slug: string;
+  company_status: string;
+  owner_name: string | null;
+  owner_email: string | null;
+  current_subscription: SubscriptionSummary | null;
+  subscription_history: SubscriptionSummary[];
+  invoices: BillingInvoice[];
 }
 
-export interface WorkflowsMonitoring {
-  days: number;
-  executions_by_status: Record<string, number>;
-  trend: RunTrendPoint[];
-  recent_failed: FailedRun[];
-  by_company: CompanyRunBreakdown[];
+export interface BillingSyncResult {
+  tenant_id: string;
+  subscriptions_synced: number;
+  invoices_synced: number;
+  stripe_customer_id: string | null;
 }
 
 export interface AiUsageRow {
@@ -334,7 +383,6 @@ export type OpsTarget =
   | { kind: 'runs'; id: string; action: 'cancel' }
   | { kind: 'workflows'; id: string; action: 'pause' | 'resume' }
   | { kind: 'connections'; id: string; action: 'poll' }
-  | { kind: 'storage-cleanup'; id: string; action: 'retry' }
   | { kind: 'ai-control'; id: AiMode; action: 'set' };
 
 export type AiMode = 'default' | 'groq_first' | 'gemini_first' | 'groq_only' | 'gemini_only' | 'all_off';
@@ -347,16 +395,6 @@ export interface AiControl {
   default_fallback: string;
   groq_configured: boolean;
   gemini_configured: boolean;
-}
-
-export interface StorageJob {
-  id: string;
-  former_tenant_id: string;
-  status: string;
-  attempts: number;
-  next_attempt_at: string;
-  last_error: string | null;
-  created_at: string;
 }
 
 export interface Probe {
@@ -382,26 +420,4 @@ export interface SecurityLog {
   target_id: string | null;
   ip_address: string | null;
   details: Record<string, unknown>;
-}
-
-export interface PlatformAlert {
-  id: string;
-  kind: string;
-  severity: string;
-  status: string;
-  tenant_id: string | null;
-  tenant_name: string | null;
-  details: Record<string, unknown>;
-  first_seen_at: string;
-  last_seen_at: string;
-  resolved_at: string | null;
-  acknowledged_at: string | null;
-}
-
-export interface AlertSummary {
-  critical: number;
-  warning: number;
-  acknowledged: number;
-  critical_kinds: string[];
-  infra_checked: boolean;
 }

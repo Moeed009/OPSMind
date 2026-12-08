@@ -1,4 +1,3 @@
-"""Connections API: OAuth connect flow, listing, health, manual poll and revoke."""
 import logging
 from functools import lru_cache
 from typing import Annotated, Any
@@ -102,7 +101,6 @@ def _audit(action: str, tenant_id: str, user_id: str | None, payload: dict) -> N
 
 @lru_cache
 def _build_service() -> ConnectionService:
-    """Build the process-wide ConnectionService from settings (raises RuntimeError if unconfigured)."""
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from app.connectors.sql_repo import SqlConnectionRepo, SqlOAuthStateStore
@@ -401,7 +399,6 @@ async def direct_connect(
     tc: TenantCtx,
     service: Service,
 ) -> ConnectionView:
-    """Connect service directly with API Key, Personal Access Token, or Bot Token."""
     if not payload.department_id or not payload.department_id.strip():
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -427,7 +424,6 @@ def execute_composio_tool(
     payload: ComposioExecuteRequest,
     tc: TenantCtx,
 ) -> dict[str, Any]:
-    """Execute an allowlisted Composio tool via ActionDispatcher with approval, idempotency, and audit controls."""
     import uuid
 
     from app.services import composio_service
@@ -488,7 +484,6 @@ async def finish_oauth(
     composio_provider: Annotated[str | None, Query()] = None,
     connectedAccountId: Annotated[str | None, Query()] = None,
 ):
-    """Provider redirect target. Supports both Composio session callback and direct OAuth callback."""
     import urllib.parse
 
     from app.services import composio_service
@@ -542,8 +537,6 @@ async def finish_oauth(
             tk_state = await run_in_threadpool(
                 composio_service.get_toolkit_connection_state, scoped_uid, verified_provider
             )
-            # F3-17: only an account Composio itself reports as active for this scoped user may be
-            # recorded; the callback query string (connectedAccountId) is attacker-controllable.
             acct_id = tk_state.get("connected_account_id")
             if not tk_state.get("is_active") or not acct_id:
                 raise InvalidOAuthState("Composio did not confirm an active connected account.")
@@ -572,7 +565,6 @@ async def finish_oauth(
             return view
         except Exception as exc:
             logger.exception("Composio OAuth completion failed: %s", exc)
-            # F3-23: never reflect internal exception text into the redirect URL.
             err_msg = (
                 str(exc)
                 if isinstance(exc, InvalidOAuthState) and str(exc)
@@ -625,7 +617,6 @@ async def get_connection(connection_id: str, tc: TenantCtx, service: Service) ->
         raise _http_error(exc) from exc
 
 def _poll_composio_managed(tenant_id: str, connection_id: str) -> dict:
-    """Poll a Composio-managed connection and run any triggered workflows inline."""
     import uuid
 
     from app.db.rls import set_rls_context
@@ -678,9 +669,6 @@ async def poll_connection(connection_id: str, tc: TenantCtx, service: Service) -
     try:
         result = await service.poll(actor, connection_id)
     except ManagedByComposio:
-        # Composio-managed connection: poll through Composio only. There is deliberately
-        # no fallback to the direct-OAuth poller, which would mark the connection
-        # NEEDS_REAUTH and pause its workflows.
         return await run_in_threadpool(_poll_composio_managed, actor.tenant_id, connection_id)
     except ConnectorError as exc:
         raise _http_error(exc) from exc

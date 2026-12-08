@@ -18,10 +18,6 @@ class PublicKeyResponse(BaseModel):
 class PasswordResetRequest(BaseModel):
     email: EmailStr
 
-class PasswordResetConfirmRequest(BaseModel):
-    access_token: str = Field(min_length=20)
-    new_password: str = Field(min_length=12, max_length=128)
-
 class AuthUserResponse(BaseModel):
     id: str
     email: EmailStr
@@ -41,10 +37,3 @@ class SignupResponse(BaseModel):
     confirmation_required: bool
     user: AuthUserResponse
 
-class OAuthUrlResponse(BaseModel):
-    url: str
-
-class OAuthSessionRequest(BaseModel):
-    access_token: str | None = None
-    refresh_token: str | None = None
-    code: str | None = None

@@ -1,4 +1,3 @@
-"""Super Admin E2a: run cancellation, platform workflow pause/resume, and forced connector polls."""
 from __future__ import annotations
 
 import uuid
@@ -69,7 +68,6 @@ APPROVAL_THEN_AGENT = {
 
 
 class _FakeAi:
-    """Records executed nodes and optionally runs a hook while a node is executing."""
 
     def __init__(self, hooks: dict | None = None) -> None:
         self.nodes: list[str] = []
@@ -176,9 +174,6 @@ def _request_only(co: dict, run_id: uuid.UUID, *, age: timedelta = timedelta()) 
         )
 
 
-# ---------------------------------------------------------------- cancel
-
-
 @pytest.mark.parametrize("checkpointed", [True, False], ids=["celery", "inline"])
 def test_cancel_stops_a_running_run_before_its_next_node(sa_env, co, checkpointed) -> None:
     _define(co, THREE_AGENTS)
@@ -194,7 +189,6 @@ def test_cancel_stops_a_running_run_before_its_next_node(sa_env, co, checkpointe
         worker = pool.submit(_execute, co, run_id, ai, checkpointed=checkpointed)
         assert in_a1.wait(timeout=15)
         try:
-            # The executor holds the run row lock here; the API call must not wait for it.
             r = pool.submit(_cancel, sa_env, run_id).result(timeout=10)
         finally:
             responded.set()
@@ -245,7 +239,7 @@ def test_cancel_takes_effect_at_once_when_nobody_is_executing(sa_env, co, status
     assert r.json()["state"] == "cancelled"
     assert _run(run_id).status == RunStatus.CANCELLED
     ai = _FakeAi()
-    assert _execute(co, run_id, ai) == RunStatus.CANCELLED  # redelivered task is a no-op
+    assert _execute(co, run_id, ai) == RunStatus.CANCELLED
     assert ai.nodes == []
 
 
@@ -331,8 +325,8 @@ def test_beat_settles_parked_runs_and_only_stale_running_runs(co) -> None:
 
     assert _run(parked).status == RunStatus.CANCELLED
     assert _approval_status(approval_id) == WorkflowApprovalStatus.EXPIRED
-    assert _run(fresh).status == RunStatus.RUNNING  # a live worker will stop it itself
-    assert _run(stale).status == RunStatus.CANCELLED  # longer than any task may live
+    assert _run(fresh).status == RunStatus.RUNNING
+    assert _run(stale).status == RunStatus.CANCELLED
     assert _run(untouched).status == RunStatus.RUNNING
 
 
@@ -389,9 +383,6 @@ def test_tenant_role_sees_only_its_own_requests_and_never_the_reason(sa_env, co)
             db.execute(text(statement))
 
 
-# ---------------------------------------------------------------- pause / resume
-
-
 def _version(co: dict) -> WorkflowVersion:
     with get_platform_session_factory()() as db:
         return db.get(WorkflowVersion, co["ver_id"])
@@ -429,7 +420,6 @@ def test_platform_pause_holds_the_workflow_and_the_company_cannot_resume_it(sa_e
     _define(co, THREE_AGENTS)
     _pause(sa_env, co)
     assert _version(co).status == WorkflowVersionStatus.PAUSED
-    # The admin's own words stay in the platform log; the company sees a generic reason.
     assert REASON["reason"] not in (_version(co).pause_reason or "")
     with pytest.raises(HTTPException) as exc:
         _tenant_call(co, dept_wf.resume_department_workflow)
@@ -570,9 +560,6 @@ def test_pause_rejects_a_workflow_that_is_not_active(sa_env, co) -> None:
     assert _hold(co) is None
 
 
-# ---------------------------------------------------------------- force poll
-
-
 def _connection(co: dict, **fields) -> None:
     with get_platform_session_factory()() as db, db.begin():
         conn = db.get(Connection, co["conn_id"])
@@ -615,7 +602,6 @@ def test_force_poll_enqueues_after_audit_and_enforces_the_cooldown(sa_env, co) -
     assert second.status_code == 429
     assert int(second.headers["retry-after"]) >= 1
     task.assert_called_once()
-    # A refused attempt must not extend the cooldown or let the next one through early.
     with patch(_ENQUEUE) as task:
         assert _poll(sa_env, co["conn_id"]).status_code == 429
     task.assert_not_called()
@@ -656,9 +642,6 @@ def test_force_poll_refuses_connections_that_must_not_be_polled(sa_env, co, case
         assert _poll(sa_env, cid).status_code == expected
     task.assert_not_called()
     assert _outcomes(_POLL, cid) == ["failed"]
-
-
-# ---------------------------------------------------------------- lists
 
 
 def test_run_list_defaults_to_active_runs_and_filters(sa_env, co) -> None:

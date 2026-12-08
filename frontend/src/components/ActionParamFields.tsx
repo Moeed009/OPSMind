@@ -8,7 +8,6 @@ import {
 } from '../lib/actionParams';
 import { Input, Textarea } from './kit';
 
-/** Mount with a key per node and action, so the insert target resets with the selection. */
 export function ActionParamFields({
   action,
   params,

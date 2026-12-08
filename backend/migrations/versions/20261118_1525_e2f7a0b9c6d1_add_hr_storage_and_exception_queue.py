@@ -1,9 +1,3 @@
-"""add storage_path/gmail metadata to hr_candidate_documents and hr_ingestion_exceptions table
-
-Revision ID: e2f7a0b9c6d1
-Revises: d1e6f9a8b5c0
-Create Date: 2026-11-18 15:25:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa

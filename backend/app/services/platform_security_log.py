@@ -38,11 +38,6 @@ def record_platform_security_event(
     user_agent: str | None = None,
     details: dict[str, Any] | None = None,
 ) -> None:
-    """Write an append-only row to `platform_security_logs`.
-
-    When `db` is None, commits in its own short transaction so failed auth attempts
-    are persisted even when the caller raises an HTTPException.
-    """
     entry = PlatformSecurityLog(
         actor_admin_id=actor_admin_id,
         actor_email=actor_email.strip().lower()[:320] if actor_email else None,

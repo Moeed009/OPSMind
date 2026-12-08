@@ -1,9 +1,3 @@
-"""add hr_candidate_documents table with tenant isolation and RLS
-
-Revision ID: d1e6f9a8b5c0
-Revises: c0d5e8f7a4b9
-Create Date: 2026-11-18 15:10:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa

@@ -29,7 +29,6 @@ export default function PlatformMfaSetupPage() {
       setCopiedField(field);
       setTimeout(() => setCopiedField((prev) => (prev === field ? null : prev)), 2000);
     } catch {
-      // Clipboard unavailable in restricted context
     }
   }
 

@@ -17,8 +17,8 @@ def get_engine() -> Engine:
         database_url,
         pool_pre_ping=True,
         pool_recycle=180,
-        pool_size=5,
-        max_overflow=5,
+        pool_size=10,
+        max_overflow=10,
         connect_args={
             "prepare_threshold": None,
             "keepalives": 1,

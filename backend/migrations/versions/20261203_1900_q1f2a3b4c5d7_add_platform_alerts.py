@@ -1,9 +1,3 @@
-"""Add platform alerts and heartbeats (Super Admin E3a).
-
-Revision ID: q1f2a3b4c5d7
-Revises: p0e1f2a3b4c6
-Create Date: 2026-12-03 19:00:00.000000
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -57,7 +51,6 @@ def upgrade() -> None:
             name=op.f("fk_platform_alerts_acknowledged_by_platform_admins"),
             ondelete="SET NULL",
         ),
-        # A company's alerts go with it when it is permanently deleted.
         sa.ForeignKeyConstraint(
             ["subject_tenant_id"],
             ["tenants.id"],
@@ -79,7 +72,6 @@ def upgrade() -> None:
     op.create_index(
         op.f("ix_platform_alerts_subject_tenant_id"), "platform_alerts", ["subject_tenant_id"]
     )
-    # The monitor scans all companies every minute.
     op.create_index(
         "ix_runs_in_progress",
         "runs",

@@ -5,7 +5,7 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 import app.db.models  # noqa: F401
 from app.db.base import Base
 
-EXEMPT_PARENTS = {"tenants", "users", "platform_admins"}
+EXEMPT_PARENTS = {"tenants", "users", "platform_admins", "billing_invoices"}
 DIALECT = postgresql.dialect()
 
 

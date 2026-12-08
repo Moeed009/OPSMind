@@ -1,9 +1,3 @@
-"""F-07b Hybrid Retrieval tests: Gemini 384-d embeddings, PII redaction, retry/429, RRF fusion, pgvector scoping, and backfill dry-run.
-
-All DB tests run on the isolated local `opsmind_test` DB inside rolled-back transactions
-under the non-superuser `opsmind_app` role (`NOBYPASSRLS`) and use mocked HTTP transports
-(zero real outbound network calls).
-"""
 from __future__ import annotations
 
 import json
@@ -60,7 +54,6 @@ from scripts.backfill_embeddings import run_backfill
 
 @pytest.fixture()
 def app_role_db():
-    """Rolled-back session connected as `opsmind_app` (NOBYPASSRLS)."""
     engine = get_engine()
     conn = engine.connect()
     outer_tx = conn.begin()
@@ -74,7 +67,6 @@ def app_role_db():
 
 
 def _make_basis_vector(axis: int, *, secondary_axis: int | None = None, secondary_weight: float = 0.0) -> list[float]:
-    """Create a deterministic 384-d L2-normalized vector pointed along `axis` (with optional secondary component)."""
     raw = [0.0] * EMBEDDING_DIMENSIONS
     raw[axis % EMBEDDING_DIMENSIONS] = 1.0
     if secondary_axis is not None:
@@ -136,7 +128,6 @@ def test_embedding_l2_normalization_and_task_types() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         captured_requests.append({"url": str(request.url), "body": body})
-        # Return an unnormalized 384-d vector (values 1..384)
         raw_vals = [float(i + 1) for i in range(EMBEDDING_DIMENSIONS)]
         if "batchEmbedContents" in str(request.url):
             reqs = body["requests"]
@@ -166,7 +157,6 @@ def test_embedding_l2_normalization_and_task_types() -> None:
     q_norm = math.sqrt(sum(v * v for v in q_vec))
     assert math.isclose(q_norm, 1.0, rel_tol=1e-6)
 
-    # Confirm Gemini API taskType and outputDimensionality=384
     assert len(captured_requests) == 2
     batch_item = captured_requests[0]["body"]["requests"][0]
     assert batch_item["taskType"] == "RETRIEVAL_DOCUMENT"
@@ -232,7 +222,6 @@ def test_embedding_retry_on_429_and_graceful_fallback_when_key_missing() -> None
     assert vec is not None
     assert calls == 3
 
-    # Missing key -> returns None without making any HTTP call
     unconfigured = GeminiEmbeddingService(api_key="", http_client=client)
     assert unconfigured.is_configured() is False
     assert unconfigured.embed_text("Any query") is None
@@ -241,8 +230,6 @@ def test_embedding_retry_on_429_and_graceful_fallback_when_key_missing() -> None
 
 
 def test_semantic_match_via_vector_when_zero_keywords_overlap(app_role_db: Session) -> None:
-    """A query with different wording ('automobile mileage stipends') matches a chunk about
-    'personal vehicle fuel reimbursement' via pgvector cosine similarity even with 0 FTS matches."""
     _user, tenant, support, _finance, _ops = _seed_tenant_and_depts(app_role_db)
 
     semantic_vec = _make_basis_vector(10)
@@ -276,7 +263,6 @@ def test_semantic_match_via_vector_when_zero_keywords_overlap(app_role_db: Sessi
     chunk2.embedding_model = GEMINI_EMBEDDING_MODEL
     app_role_db.flush()
 
-    # Query shares ZERO stemmed words with doc1 ("automobile", "stipend", "commute")
     query_vec = _make_basis_vector(10, secondary_axis=11, secondary_weight=0.1)
     results = search_knowledge_chunks(
         app_role_db,
@@ -291,10 +277,8 @@ def test_semantic_match_via_vector_when_zero_keywords_overlap(app_role_db: Sessi
 
 
 def test_rrf_fusion_boosts_chunk_matching_both_fts_and_vector(app_role_db: Session) -> None:
-    """A chunk present in both FTS and vector lists achieves a higher RRF score than single-list matches."""
     _user, tenant, support, _finance, _ops = _seed_tenant_and_depts(app_role_db)
 
-    # Doc A: matches FTS only (no embedding / orthogonal embedding)
     doc_fts_only = upsert_knowledge_document(
         app_role_db,
         tenant_id=tenant.id,
@@ -304,7 +288,6 @@ def test_rrf_fusion_boosts_chunk_matching_both_fts_and_vector(app_role_db: Sessi
         content="Chargeback dispute workflow: chargeback evidence and chargeback response deadlines.",
         source=DocumentSource.UPLOAD,
     )
-    # Doc B: matches BOTH FTS ("chargeback dispute") AND vector (axis 42)
     doc_both = upsert_knowledge_document(
         app_role_db,
         tenant_id=tenant.id,
@@ -314,7 +297,6 @@ def test_rrf_fusion_boosts_chunk_matching_both_fts_and_vector(app_role_db: Sessi
         content="Standard chargeback dispute resolution playbook for cardholder claims.",
         source=DocumentSource.UPLOAD,
     )
-    # Doc C: matches Vector only (axis 42, different words)
     doc_vec_only = upsert_knowledge_document(
         app_role_db,
         tenant_id=tenant.id,
@@ -330,9 +312,9 @@ def test_rrf_fusion_boosts_chunk_matching_both_fts_and_vector(app_role_db: Sessi
     ch_vec = app_role_db.scalar(select(DocChunk).where(DocChunk.document_id == doc_vec_only.id))
     assert ch_fts and ch_both and ch_vec
 
-    ch_fts.embedding = _make_basis_vector(99)  # orthogonal to query (sim = 0.0 < 0.35)
+    ch_fts.embedding = _make_basis_vector(99)
     ch_both.embedding = _make_basis_vector(42, secondary_axis=43, secondary_weight=0.15)
-    ch_vec.embedding = _make_basis_vector(42)  # rank #1 in vector list
+    ch_vec.embedding = _make_basis_vector(42)
     app_role_db.flush()
 
     results = search_knowledge_chunks(
@@ -344,14 +326,11 @@ def test_rrf_fusion_boosts_chunk_matching_both_fts_and_vector(app_role_db: Sessi
         top_k=5,
     )
     assert len(results) == 3
-    # Doc B appears in BOTH FTS (#2) and Vector (#2) -> RRF = 1/62 + 1/62 = 0.032258 > 1/61 = 0.016393
     assert results[0].title == "Hybrid Chargeback Playbook"
     assert results[0].rank > results[1].rank
 
 
 def test_vector_similarity_threshold_and_unknown_question_zero_matches(app_role_db: Session) -> None:
-    """Vector candidates below `retrieval_vector_min_similarity` (0.35) are rejected, so unknown
-    questions like 'What is the Mars relocation allowance?' still return 0 matches and trigger Policy Q&A escalation."""
     _user, tenant, _support, _finance, ops = _seed_tenant_and_depts(app_role_db)
 
     doc = upsert_knowledge_document(
@@ -365,13 +344,11 @@ def test_vector_similarity_threshold_and_unknown_question_zero_matches(app_role_
     )
     ch = app_role_db.scalar(select(DocChunk).where(DocChunk.document_id == doc.id))
     assert ch is not None
-    # Give the chunk an embedding with low cosine similarity (~0.20 < 0.35) to the Mars query embedding
     ch.embedding = _make_basis_vector(1, secondary_axis=2, secondary_weight=4.8)
     ch.embedding_model = GEMINI_EMBEDDING_MODEL
     app_role_db.flush()
 
     mars_query_vec = _make_basis_vector(1)
-    # Cosine similarity between (1, 0, ...) and normalize((1, 4.8, ...)) is 1 / sqrt(1 + 23.04) = 0.204 < 0.35
     matches = search_knowledge_chunks(
         app_role_db,
         tenant_id=tenant.id,
@@ -382,7 +359,6 @@ def test_vector_similarity_threshold_and_unknown_question_zero_matches(app_role_
     )
     assert matches == []
 
-    # Verify full Policy Q&A workflow still escalates with "I don't know" + WAITING_APPROVAL
     qa_tpl = next(t for t in SEED_TEMPLATES if t["key"] == "ops_policy_qa")
     wf = Workflow(
         id=uuid.uuid4(),
@@ -443,8 +419,6 @@ def test_vector_similarity_threshold_and_unknown_question_zero_matches(app_role_
 
 
 def test_vector_search_enforces_tenant_rls_and_department_scoping(app_role_db: Session) -> None:
-    """Even if another tenant or another department's private chunk has an identical vector (cosine sim = 1.0),
-    it must never be returned."""
     role_row = app_role_db.execute(
         text("SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
     ).first()
@@ -453,7 +427,6 @@ def test_vector_search_enforces_tenant_rls_and_department_scoping(app_role_db: S
     _u_a, tenant_a, support_a, finance_a, _ops_a = _seed_tenant_and_depts(app_role_db)
     target_vec = _make_basis_vector(77)
 
-    # Finance private doc in Tenant A with exact matching vector
     fin_doc = upsert_knowledge_document(
         app_role_db,
         tenant_id=tenant_a.id,
@@ -463,7 +436,6 @@ def test_vector_search_enforces_tenant_rls_and_department_scoping(app_role_db: S
         content="Executive bonus pool distribution formula.",
         source=DocumentSource.UPLOAD,
     )
-    # Company shared doc in Tenant A with matching vector
     shared_doc = upsert_knowledge_document(
         app_role_db,
         tenant_id=tenant_a.id,
@@ -480,7 +452,6 @@ def test_vector_search_enforces_tenant_rls_and_department_scoping(app_role_db: S
         ch.embedding_model = GEMINI_EMBEDDING_MODEL
     app_role_db.flush()
 
-    # Seed Tenant B with an identical vector
     _u_b, tenant_b, support_b, _fin_b, _ops_b = _seed_tenant_and_depts(app_role_db)
     b_doc = upsert_knowledge_document(
         app_role_db,
@@ -497,7 +468,6 @@ def test_vector_search_enforces_tenant_rls_and_department_scoping(app_role_db: S
     ch_b.embedding_model = GEMINI_EMBEDDING_MODEL
     app_role_db.flush()
 
-    # Switch RLS context back to Tenant A and query as Support department
     set_rls_context(app_role_db, tenant_id=tenant_a.id)
     res_support = search_knowledge_chunks(
         app_role_db,
@@ -512,7 +482,6 @@ def test_vector_search_enforces_tenant_rls_and_department_scoping(app_role_db: S
     assert "Finance Private Payroll Vector Doc" not in titles
     assert "Tenant B Secret Vector Doc" not in titles
 
-    # With include_company_shared=False, Support gets 0 results
     res_strict = search_knowledge_chunks(
         app_role_db,
         tenant_id=tenant_a.id,
@@ -528,12 +497,9 @@ def test_ingestion_computes_embeddings_and_survives_embedding_api_failure(
     app_role_db: Session,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """1) When Gemini succeeds, `create_knowledge_document` and `upsert_knowledge_document` store 384-d embeddings + model.
-    2) When Gemini returns 500, document ingestion STILL succeeds (`DocumentStatus.READY`) with `embedding=None` and FTS works."""
     user, tenant, support, _finance, _ops = _seed_tenant_and_depts(app_role_db)
     tc = TenantContext(user=user, tenant_id=tenant.id, role=Role.OWNER, db=app_role_db)
 
-    # Case 1: Mock Gemini returning 200 with a valid 384-d vector
     from app.core.config import get_settings
 
     settings = get_settings()
@@ -570,7 +536,6 @@ def test_ingestion_computes_embeddings_and_survives_embedding_api_failure(
         assert len(chunk_ok.embedding) == 384
         assert chunk_ok.embedding_model == GEMINI_EMBEDDING_MODEL
 
-        # Case 2: Mock Gemini returning 503 Service Unavailable -> ingestion must NOT fail
         fail_client = httpx.Client(
             transport=httpx.MockTransport(
                 lambda _req: httpx.Response(503, json={"error": {"message": "Service unavailable"}})
@@ -593,7 +558,6 @@ def test_ingestion_computes_embeddings_and_survives_embedding_api_failure(
         assert chunk_null.embedding is None
         assert chunk_null.embedding_model is None
 
-        # FTS retrieval still finds the chunk even though embedding is NULL and query embedding fails
         fts_hits = search_knowledge_chunks(
             app_role_db,
             tenant_id=tenant.id,
@@ -606,7 +570,6 @@ def test_ingestion_computes_embeddings_and_survives_embedding_api_failure(
 
 
 def test_backfill_dry_run_makes_zero_writes_and_zero_gemini_calls(app_role_db: Session) -> None:
-    """`run_backfill(..., apply=False)` accurately counts NULL embeddings without calling Gemini or mutating rows."""
     _user, tenant, support, _finance, _ops = _seed_tenant_and_depts(app_role_db)
 
     doc = upsert_knowledge_document(
@@ -644,7 +607,6 @@ def test_backfill_dry_run_makes_zero_writes_and_zero_gemini_calls(app_role_db: S
     assert report.total_missing == 1
     assert report.updated_chunks == 0
 
-    # Verify --apply without matching --confirm-count aborts safely
     with pytest.raises(RuntimeError, match="requires --confirm-count 1"):
         run_backfill(
             "",
@@ -661,7 +623,6 @@ def test_backfill_dry_run_makes_zero_writes_and_zero_gemini_calls(app_role_db: S
 
 
 def test_hermetic_network_guard_blocks_real_outbound_http() -> None:
-    """Verify the transport-level network guard in `conftest.py` immediately raises on real outbound HTTP."""
     with httpx.Client() as client, pytest.raises(RuntimeError, match="HERMETIC NETWORK GUARD"):
         client.get("https://generativelanguage.googleapis.com/v1beta/models")
 
@@ -670,8 +631,6 @@ def test_knowledge_file_upload_saves_to_supabase_knowledge_docs_bucket_and_index
     app_role_db: Session,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify `POST /knowledge/upload` extracts text (.docx / .txt), uploads the raw file to
-    Supabase Storage bucket `knowledge-docs`, saves `storage_path`, indexes chunks, and deletes from Storage."""
     import io
 
     from docx import Document as DocxDocument
@@ -698,7 +657,6 @@ def test_knowledge_file_upload_saves_to_supabase_knowledge_docs_bucket_and_index
     mock_storage_client = httpx.Client(transport=httpx.MockTransport(storage_handler))
     set_default_storage_http_client(mock_storage_client)
     try:
-        # Build an in-memory .docx file
         buf = io.BytesIO()
         doc_obj = DocxDocument()
         doc_obj.add_paragraph("Enterprise SLA escalation rule: critical P1 incidents require response within 15 minutes.")
@@ -706,7 +664,6 @@ def test_knowledge_file_upload_saves_to_supabase_knowledge_docs_bucket_and_index
         docx_bytes = buf.getvalue()
 
         upload_file = UploadFile(filename="enterprise_sla_policy.docx", file=io.BytesIO(docx_bytes))
-        # Plain (sync) handler since F3-02: FastAPI runs it in the threadpool.
         created = upload_knowledge_document_file(
             tc=tc,
             file=upload_file,
@@ -724,7 +681,6 @@ def test_knowledge_file_upload_saves_to_supabase_knowledge_docs_bucket_and_index
         assert storage_requests[0][0] == "POST"
         assert "/storage/v1/object/knowledge-docs/" in storage_requests[0][1]
 
-        # Retrieve the uploaded DOCX content via FTS
         hits = search_knowledge_chunks(
             app_role_db,
             tenant_id=tenant.id,
@@ -734,7 +690,6 @@ def test_knowledge_file_upload_saves_to_supabase_knowledge_docs_bucket_and_index
         assert len(hits) == 1
         assert hits[0].title == "enterprise sla policy"
 
-        # Delete the document and confirm Storage DELETE was issued to knowledge-docs bucket
         delete_knowledge_document(created.id, tc=tc)
         assert len(storage_requests) == 2
         assert storage_requests[1][0] == "DELETE"

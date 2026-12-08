@@ -1,4 +1,3 @@
-"""Phase 2 tests: department workflow storage, lifecycle, versioning, connector readiness, RBAC, and tenant isolation."""
 from __future__ import annotations
 
 import uuid
@@ -204,7 +203,6 @@ def test_lifecycle_transitions_and_connector_readiness(db_session: Session):
     )
     assert wf.status == "in_review"
 
-    # Cross-department connector does NOT satisfy activation
     db_session.add(
         Connection(
             tenant_id=t1.id,
@@ -229,7 +227,6 @@ def test_lifecycle_transitions_and_connector_readiness(db_session: Session):
     assert exc_conn.value.status_code == 422
     assert "gmail" in str(exc_conn.value.detail)
 
-    # Connect gmail in THIS department -> activation succeeds
     db_session.add(
         Connection(
             tenant_id=t1.id,
@@ -319,7 +316,6 @@ def test_versioning_keeps_active_running_while_editing_draft(db_session: Session
     assert wf.version == 1
     assert wf.active_version == 1
 
-    # Editing active workflow creates draft v2 while v1 stays active
     v2 = update_department_workflow(
         db_session,
         tenant_id=t1.id,
@@ -333,7 +329,6 @@ def test_versioning_keeps_active_running_while_editing_draft(db_session: Session
     assert v2.version == 2
     assert v2.active_version == 1
 
-    # v1 can still be run manually while v2 is a draft
     run = run_department_workflow_now(
         db_session,
         tenant_id=t1.id,
@@ -400,18 +395,15 @@ def test_rbac_and_tenant_isolation(db_session: Session):
         payload=DeptWorkflowCreate(name="RBAC Flow", definition=_sample_def()),
     )
 
-    # Unassigned plain member -> 403 on everything
     with pytest.raises(HTTPException) as exc_unassigned:
         list_department_workflows(db_session, tenant_id=t1.id, user_id=unassigned.id, tenant_role=Role.BUILDER, department_id=dept.id)
     assert exc_unassigned.value.status_code == 403
 
-    # Viewer -> read ok, write 403
     assert len(list_department_workflows(db_session, tenant_id=t1.id, user_id=viewer.id, tenant_role=Role.VIEWER, department_id=dept.id)) == 1
     with pytest.raises(HTTPException) as exc_viewer:
         create_department_workflow(db_session, tenant_id=t1.id, user_id=viewer.id, tenant_role=Role.VIEWER, department_id=dept.id, payload=DeptWorkflowCreate(name="No", definition=_sample_def()))
     assert exc_viewer.value.status_code == 403
 
-    # Builder -> cannot review, activate, pause, delete
     submit_workflow_for_review(db_session, tenant_id=t1.id, user_id=builder.id, tenant_role=Role.BUILDER, department_id=dept.id, workflow_id=wf.id)
     for fn in (
         lambda: review_workflow(db_session, tenant_id=t1.id, user_id=builder.id, tenant_role=Role.BUILDER, department_id=dept.id, workflow_id=wf.id, payload=DeptWorkflowReviewDecision(decision="approve")),
@@ -422,17 +414,14 @@ def test_rbac_and_tenant_isolation(db_session: Session):
             fn()
         assert exc_b.value.status_code == 403
 
-    # Reviewer -> cannot create or activate
     with pytest.raises(HTTPException) as exc_rev:
         activate_department_workflow(db_session, tenant_id=t1.id, user_id=reviewer.id, tenant_role=Role.VIEWER, department_id=dept.id, workflow_id=wf.id)
     assert exc_rev.value.status_code == 403
 
-    # Tenant isolation -> tenant 2 gets 404
     set_rls_context(db_session, user_id=other_owner.id, tenant_id=t2.id)
     with pytest.raises(HTTPException) as exc_iso:
         get_department_workflow(db_session, tenant_id=t2.id, user_id=other_owner.id, tenant_role=Role.OWNER, department_id=dept.id, workflow_id=wf.id)
     assert exc_iso.value.status_code == 404
 
-    # Owner can delete
     set_rls_context(db_session, user_id=owner.id, tenant_id=t1.id)
     delete_department_workflow(db_session, tenant_id=t1.id, user_id=owner.id, tenant_role=Role.OWNER, department_id=dept.id, workflow_id=wf.id)

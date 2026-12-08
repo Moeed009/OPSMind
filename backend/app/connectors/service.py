@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import secrets
@@ -37,7 +36,6 @@ class Actor:
 
 @dataclass
 class ConnectionView:
-    """Safe projection for API responses. Never contains credentials."""
     id: str
     provider: str
     external_account_id: str | None
@@ -48,13 +46,13 @@ class ConnectionView:
 
 class AdminRepo(ConnectionRepo, Protocol):
     async def find_by_account(self, tenant_id: str, provider: str, account_id: str) -> str | None:
-        """Existing connection id for UNIQUE (tenant_id, provider, external_account_id)."""
+        pass
 
     async def upsert_credentials(
         self, connection_id: str, tenant_id: str, provider: str, account_id: str,
         ciphertext: str, key_id: str, department_id: str | None = None,
     ) -> None:
-        """INSERT or UPDATE: status=CONNECTED, last_error=NULL. Must NOT touch sync_cursor."""
+        pass
 
     async def get_for_tenant(self, tenant_id: str, connection_id: str) -> ConnectionState | None: ...
 
@@ -63,10 +61,10 @@ class AdminRepo(ConnectionRepo, Protocol):
     async def list_for_tenant(self, tenant_id: str) -> list[ConnectionView]: ...
 
     async def mark_revoked(self, connection_id: str, tenant_id: str | None = None) -> None:
-        """status=REVOKED, credentials_ciphertext=NULL, credentials_key_id=NULL. Row is kept."""
+        pass
 
     async def delete(self, connection_id: str, tenant_id: str | None = None) -> None:
-        """Permanently delete connection row."""
+        pass
 
 AuditFn = Callable[[str, str, str | None, dict], None]                                         
 
@@ -91,7 +89,6 @@ class ConnectionService:
     async def issue_composio_state(
         self, actor: Actor, provider: str, department_id: str | None = None
     ) -> str:
-        """Issue a signed, single-use OAuth state bound to tenant, user, provider, and department."""
         actor.require(CONNECTIONS_MANAGE)
         nonce = secrets.token_urlsafe(32)
         exp = self.clock() + STATE_TTL_SECONDS
@@ -115,11 +112,6 @@ class ConnectionService:
         )
 
     async def verify_composio_state(self, state: str) -> tuple[str, str, str, str | None]:
-        """Verify and atomically consume a Composio OAuth state.
-
-        Returns (tenant_id, user_id, provider, department_id) derived strictly from the
-        signed state and server-side state store.
-        """
         claims = verify_state(state, secret=self.secret, clock=self.clock)
         tid = claims.get("tid")
         if tid and hasattr(self.store, "hint_tenant"):
@@ -134,11 +126,6 @@ class ConnectionService:
     async def _resolve_account_conflict(
         self, tenant_id: str, provider: str, account_id: str, department_id: str | None
     ) -> str | None:
-        """Return existing connection_id if this account is already connected in the SAME department.
-
-        Different departments within the same tenant are allowed to connect the same external
-        account (e.g. a shared Gmail inbox) as separate, department-isolated connection records.
-        """
         if hasattr(self.repo, "get_account_binding"):
             try:
                 binding = await self.repo.get_account_binding(
@@ -161,7 +148,6 @@ class ConnectionService:
             return await self.repo.find_by_account(tenant_id, provider, account_id)
 
     async def finish_oauth(self, code: str, state: str) -> ConnectionView:
-        """Callback entry. No Actor: identity comes from the server-side state row."""
         claims = verify_state(state, secret=self.secret, clock=self.clock)
         provider = claims["provider"]
         department_id = claims.get("did")
@@ -199,7 +185,6 @@ class ConnectionService:
         credentials: dict,
         department_id: str | None = None,
     ) -> ConnectionView:
-        """Direct connection via API key or pre-issued token without OAuth redirection."""
         actor.require(CONNECTIONS_MANAGE)
         clean_account_id = (account_id or "").strip()
         if not clean_account_id:
@@ -286,7 +271,6 @@ class ConnectionService:
                     tenant_id=state.tenant_id, connection_id=state.id, keyring=self.keyring))
                 access = tokens.access_token or ""
                 if access.startswith("composio_managed:"):
-                    # F3-16: also revoke the account at Composio, not just our local row.
                     import asyncio
 
                     from app.services import composio_service

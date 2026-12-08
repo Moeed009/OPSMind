@@ -14,6 +14,9 @@ GLOBAL_TABLES = {
     "storage_cleanup_jobs",
     "platform_alerts",
     "platform_heartbeats",
+    "platform_settings",
+    "platform_announcements",
+    "platform_metric_snapshots",
 }
 
 

@@ -1,5 +1,3 @@
-"""F2-03: paused (and published) versions are immutable; edits become a new DRAFT, and resume
-re-publishes only the reviewed definition."""
 from __future__ import annotations
 
 import uuid
@@ -81,16 +79,16 @@ def test_editing_paused_version_creates_draft_and_resume_keeps_reviewed_definiti
         (2, WorkflowVersionStatus.DRAFT),
     ]
     db.refresh(paused)
-    assert [n["id"] for n in paused.definition["nodes"]] == ["ret_1"]  # reviewed definition untouched
+    assert [n["id"] for n in paused.definition["nodes"]] == ["ret_1"]
 
     out = resume_department_workflow(db, **kw)
     db.refresh(paused)
     assert paused.status == WorkflowVersionStatus.PUBLISHED
-    assert [n["id"] for n in paused.definition["nodes"]] == ["ret_1"]  # the unreviewed edit was NOT published
+    assert [n["id"] for n in paused.definition["nodes"]] == ["ret_1"]
     assert out is not None
 
 
-def test_stale_expected_updated_at_is_rejected_with_409(db: Session):  # F4-03
+def test_stale_expected_updated_at_is_rejected_with_409(db: Session):
     from datetime import timedelta
 
     from fastapi import HTTPException

@@ -188,11 +188,9 @@ export function useUpdateDeptWorkflow(deptId: string, wfId: string) {
       name?: string;
       description?: string;
       definition?: DeptWorkflowDefinition;
-      /** F4-03: the updated_at the editor loaded; the API returns 409 if someone saved since. */
       expected_updated_at?: string;
     }) => api<DeptWorkflowOut>(`/departments/${deptId}/workflows/${wfId}`, { method: 'PATCH', body }),
     onSuccess: (saved) => {
-      // Keep the concurrency token fresh immediately so a quick second save isn't a false 409.
       qc.setQueryData(['dept-workflow', deptId, wfId], saved);
       void qc.invalidateQueries({ queryKey: ['dept-workflow', deptId, wfId] });
       void qc.invalidateQueries({ queryKey: ['dept-workflows', deptId] });

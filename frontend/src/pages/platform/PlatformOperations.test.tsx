@@ -9,7 +9,7 @@ import PlatformShell from '../../components/platform/PlatformShell';
 import { ToastProvider, TooltipProvider } from '../../components/ui';
 import { ApiError } from '../../lib/api';
 import { ThemeProvider } from '../../lib/theme';
-import type { AiControl, OpsConnection, OpsRun, OpsWorkflow, StorageJob } from '../../lib/saTypes';
+import type { AiControl, OpsConnection, OpsRun, OpsWorkflow } from '../../lib/saTypes';
 import PlatformOperationsPage from './PlatformOperationsPage';
 
 const saApiMock = vi.hoisted(() => vi.fn());
@@ -68,7 +68,6 @@ function setup(
     runs?: OpsRun[];
     workflows?: OpsWorkflow[];
     connections?: OpsConnection[];
-    'storage-cleanup'?: StorageJob[];
   },
   aiControl: AiControl = ai(),
   ui: ReactNode = <PlatformOperationsPage />,
@@ -222,28 +221,6 @@ describe('PlatformOperationsPage', () => {
     await waitFor(() =>
       expect(postCalls()[0]?.[1].body).toEqual({ mode: 'groq_only', reason: 'Gemini outage' }),
     );
-  });
-
-  it('retries only storage jobs that gave up', async () => {
-    const job: StorageJob = {
-      id: 'j1',
-      former_tenant_id: 'gone-1',
-      status: 'dead',
-      attempts: 8,
-      next_attempt_at: '2026-01-15T10:00:00Z',
-      last_error: 'http_500',
-      created_at: '2026-01-15T10:00:00Z',
-    };
-    const user = setup({ 'storage-cleanup': [job, { ...job, id: 'j2', status: 'pending', attempts: 1 }] });
-    posts['/ops/storage-cleanup/j1/retry'] = () => ({ ...job, status: 'pending' });
-    await user.click(screen.getByRole('tab', { name: 'Storage' }));
-    const buttons = await screen.findAllByRole('button', { name: 'Retry' });
-    expect(buttons.length).toBe(1);
-    await user.click(buttons[0]);
-    const dialog = await screen.findByRole('dialog');
-    await user.type(within(dialog).getByLabelText('Reason'), 'Storage is back');
-    await user.click(within(dialog).getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(postCalls()[0]?.[0]).toBe('/ops/storage-cleanup/j1/retry'));
   });
 
   it.each([

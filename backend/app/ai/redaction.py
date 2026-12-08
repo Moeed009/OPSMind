@@ -49,7 +49,6 @@ def _mask_phone(match: re.Match[str]) -> str:
 
 
 def redact_text(text: str) -> str:
-    """Mask secrets, payment data, emails and phone numbers without truncating."""
     text = _SECRET_RE.sub("[REDACTED_SECRET]", text)
     text = _IBAN_RE.sub("[REDACTED_IBAN]", text)
     text = _CARD_RE.sub(_mask_card, text)
@@ -59,7 +58,6 @@ def redact_text(text: str) -> str:
 
 
 def redact_payload(raw: Any) -> Any:
-    """Recursively redact a JSON-like payload, preserving its structure for the model."""
     if isinstance(raw, str):
         return redact_text(raw)
     if isinstance(raw, dict):
@@ -74,7 +72,6 @@ def redact_payload(raw: Any) -> Any:
 
 
 def redact_preview(raw: Any, *, max_chars: int = 300) -> str:
-    """Truncate and redact emails, phone numbers, and secret patterns for safe DB logging."""
     if raw is None:
         return ""
     text = json.dumps(redact_payload(raw), default=str, ensure_ascii=False) if not isinstance(raw, str) else redact_text(raw)
@@ -84,7 +81,6 @@ def redact_preview(raw: Any, *, max_chars: int = 300) -> str:
 
 
 def build_delimited_user_content(input_data: Any, *, max_chars: int) -> str:
-    """Wrap untrusted user/email/document content in explicit delimiters and truncate."""
     raw = input_data if isinstance(input_data, str) else json.dumps(input_data, default=str, ensure_ascii=False)
     if len(raw) > max_chars:
         raw = raw[:max_chars]

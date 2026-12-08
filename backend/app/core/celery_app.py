@@ -16,8 +16,6 @@ celery_app = Celery(
     backend=settings.redis_url,
     include=["app.workflows.tasks"],
 )
-# The current app is thread-local: without this, @shared_task calls from FastAPI worker threads
-# resolve to Celery's unconfigured default app and never reach Redis.
 celery_app.set_default()
 
 celery_app.conf.update(
@@ -44,7 +42,6 @@ celery_app.conf.update(
         "platform-monitor": {
             "task": "opsmind.platform_monitor",
             "schedule": 60.0,
-            # A backlog of old checks is worthless.
             "options": {"expires": 55},
         },
         "process-storage-cleanup": {

@@ -238,7 +238,6 @@ describe('Phase 6 Department Workflows Frontend', () => {
       updated_at: '2026-11-17T00:00:00Z',
     };
 
-    // Viewer: read-only
     mockUseActiveTenant.mockReturnValue({ active: { id: 't-1', role: 'viewer' } });
     mockUseDepartmentDashboard.mockReturnValue({
       isLoading: false,
@@ -249,7 +248,6 @@ describe('Phase 6 Department Workflows Frontend', () => {
     expect(screen.queryByRole('button', { name: /Save Draft/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /Submit for Review/i })).toBeNull();
 
-    // Builder on draft: sees Save Draft & Submit for Review, not Activate
     cleanup();
     mockUseActiveTenant.mockReturnValue({ active: { id: 't-1', role: 'builder' } });
     mockUseDepartmentDashboard.mockReturnValue({
@@ -261,7 +259,6 @@ describe('Phase 6 Department Workflows Frontend', () => {
     expect(screen.getByRole('button', { name: /Submit for Review/i })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^Activate$/i })).toBeNull();
 
-    // Admin on in_review: sees Activate
     cleanup();
     mockUseActiveTenant.mockReturnValue({ active: { id: 't-1', role: 'admin' } });
     mockUseDepartmentDashboard.mockReturnValue({

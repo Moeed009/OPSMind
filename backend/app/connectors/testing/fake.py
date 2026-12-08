@@ -1,4 +1,3 @@
-"""FakeConnector: same flow as a real OAuth provider, no network, deterministic tokens."""
 from __future__ import annotations
 
 import hashlib

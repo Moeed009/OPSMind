@@ -13,3 +13,4 @@ frontend/.certs/
 node_modules/
 dist/
 audit/
+celerybeat-schedule*

@@ -1,7 +1,3 @@
-"""Regression tests for the Sprint 0 audit fixes (P0/P1 items).
-
-These use in-memory fakes and mocks, so they exercise the decision logic without network calls.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -24,10 +20,6 @@ from app.connectors.testing.memory_repo import InMemoryConnectionRepo
 from app.db.enums import Plan, SubscriptionStatus
 from app.services import billing as billing_svc
 from app.workflows.actions import ActionDispatcher
-
-# ---------------------------------------------------------------------------
-# F3-14: Composio-managed connections must never go through the direct-OAuth poller
-# ---------------------------------------------------------------------------
 
 
 def _keyring() -> crypto.KeyRing:
@@ -63,7 +55,7 @@ def test_poll_connection_refuses_composio_token_without_touching_status() -> Non
         )
     )
     connector = FakeConnector()
-    connector.reject_refresh = True  # the old path would end in NEEDS_REAUTH
+    connector.reject_refresh = True
 
     with pytest.raises(ManagedByComposio):
         asyncio.run(poll_connection(repo, connector, keyring, conn_id))
@@ -71,7 +63,7 @@ def test_poll_connection_refuses_composio_token_without_touching_status() -> Non
     assert repo.conns[conn_id].status == ConnectionStatus.CONNECTED
     assert repo.last_error.get(conn_id) is None
     assert repo.events == {}
-    assert conn_id not in repo.locked  # lock released
+    assert conn_id not in repo.locked
 
 
 def test_poll_connector_task_routes_composio_rows_to_composio_path() -> None:
@@ -114,11 +106,6 @@ def test_poll_connector_task_routes_composio_rows_to_composio_path() -> None:
         owner_engine.dispose()
 
 
-# ---------------------------------------------------------------------------
-# F3-15 resolved by removal: Stripe is no longer a connector (billing is unaffected)
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "slug", ["STRIPE_CREATE_REFUND", "STRIPE_CREATE_PAYOUT", "STRIPE_LIST_CHARGES", "stripe_retrieve_customer"]
 )
@@ -159,7 +146,6 @@ def test_stripe_connector_and_actions_are_gone() -> None:
     assert "stripe" not in PROVIDER_TO_TOOLKIT
     assert not [k for k in ACTION_REGISTRY if k.startswith("stripe.")]
 
-    # A leftover stripe.* node in an old workflow version fails as not_available and never dispatches.
     with patch("app.workflows.actions.ActionDispatcher.dispatch") as dispatch:
         res = execute_registered_action(
             MagicMock(),
@@ -176,11 +162,6 @@ def test_stripe_connector_and_actions_are_gone() -> None:
     dispatch.assert_not_called()
     assert res.success is False
     assert "not_available" in (res.error or "")
-
-
-# ---------------------------------------------------------------------------
-# F1-02: background execute must queue only (no synchronous fallback run)
-# ---------------------------------------------------------------------------
 
 
 def test_background_execute_returns_202_and_never_runs_inline() -> None:
@@ -226,16 +207,11 @@ def test_background_execute_broker_down_is_503_not_sync_run() -> None:
     assert exc_info.value.status_code == 503
 
 
-# ---------------------------------------------------------------------------
-# F3-03 / F3-08: billing must not grant a paid plan for inactive subscriptions
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
         ("active", SubscriptionStatus.ACTIVE),
-        ("trialing", SubscriptionStatus.ACTIVE),
+        ("trialing", SubscriptionStatus.TRIALING),
         ("past_due", SubscriptionStatus.PAST_DUE),
         ("unpaid", SubscriptionStatus.INCOMPLETE),
         ("paused", SubscriptionStatus.INCOMPLETE),
@@ -299,11 +275,6 @@ def test_verify_session_active_subscription_syncs_plan() -> None:
     assert kwargs["stripe_subscription_id"] == "sub_1"
 
 
-# ---------------------------------------------------------------------------
-# F3-01 / F3-06: AI spend is metered and budget checks fail closed
-# ---------------------------------------------------------------------------
-
-
 def test_ai_free_tier_mode_defaults_off() -> None:
     from app.core.config import Settings
 
@@ -339,7 +310,7 @@ def _ai_service_and_node():
 def test_budget_check_error_fails_closed() -> None:
     svc, ctx, node = _ai_service_and_node()
     db = MagicMock()
-    db.scalar.side_effect = ["default", 0, 0]  # AI mode, then token counts
+    db.scalar.side_effect = ["default", 0, 0]
     with (
         patch("app.ai.services.dept_ai_service.UsageTracker.check_budget", side_effect=RuntimeError("db down")),
         pytest.raises(AIProviderUnavailableError),
@@ -350,15 +321,9 @@ def test_budget_check_error_fails_closed() -> None:
 def test_token_limit_raises_usage_limit_error() -> None:
     svc, ctx, node = _ai_service_and_node()
     db = MagicMock()
-    db.scalar.side_effect = ["default", 10**12]  # AI mode, then the daily token count
+    db.scalar.side_effect = ["default", 10**12]
     with pytest.raises(AIUsageLimitExceededError):
         asyncio.run(svc.run(db, ctx, "summarize", "hello", node))
-
-
-# ---------------------------------------------------------------------------
-# F3-14 runtime: 10 beat poll cycles against the real test DB leave a Composio-managed
-# connection HEALTHY, dedupe its events, and never take the direct-OAuth path.
-# ---------------------------------------------------------------------------
 
 
 def test_ten_beat_poll_cycles_keep_composio_connection_healthy_on_real_db(monkeypatch) -> None:
@@ -372,7 +337,6 @@ def test_ten_beat_poll_cycles_keep_composio_connection_healthy_on_real_db(monkey
     from app.db.models import Connection, Event, Tenant
     from app.workflows import tasks as wf_tasks
 
-    # The poll task builds the real ConnectionService, which needs an OAuth state secret.
     monkeypatch.setenv("OAUTH_STATE_SECRET", "sprint0-runtime-test-secret-32-bytes!!")
     get_settings.cache_clear()
     connectors_api._build_service.cache_clear()
@@ -424,7 +388,7 @@ def test_ten_beat_poll_cycles_keep_composio_connection_healthy_on_real_db(monkey
         assert all(r.get("managed_by") == "composio" for r in results)
         assert results[0]["inserted_events"] == 2
         assert all(r["inserted_events"] == 0 for r in results[1:])
-        enqueue.assert_not_called()  # no active workflow subscribes to these events
+        enqueue.assert_not_called()
 
         with Session(owner_engine) as s:
             conn = s.get(Connection, conn_id)
@@ -442,11 +406,6 @@ def test_ten_beat_poll_cycles_keep_composio_connection_healthy_on_real_db(monkey
         monkeypatch.delenv("OAUTH_STATE_SECRET", raising=False)
         get_settings.cache_clear()
         connectors_api._build_service.cache_clear()
-
-
-# ---------------------------------------------------------------------------
-# F1-06 / F1-07 / F1-05: production configuration fails fast and hides API docs
-# ---------------------------------------------------------------------------
 
 
 def test_production_settings_require_core_secrets() -> None:

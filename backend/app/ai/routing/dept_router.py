@@ -15,7 +15,6 @@ from app.core.config import get_settings
 
 
 class DepartmentAIRouter:
-    """Routes AI calls across Groq (primary) and Gemini (fallback) with per-provider rate limiting."""
 
     def __init__(
         self,
@@ -73,7 +72,7 @@ class DepartmentAIRouter:
             and model_override
             and model_override not in _allowed_models(candidates[0])
         ):
-            model_override = None  # likely chosen for the provider the platform switched off
+            model_override = None
         configured = [
             name
             for name in candidates

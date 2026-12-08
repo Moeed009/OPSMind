@@ -1,8 +1,5 @@
-"""Shared platform constants: FK-safe tenant deletion order and active connector providers."""
 from __future__ import annotations
 
-# Strict child-to-parent topological order covering EVERY table in Base.metadata
-# that carries a `tenant_id` column (verified by test_superadmin_phase1.py).
 TENANT_SCOPED_DELETE_ORDER: tuple[tuple[str, str], ...] = (
     ("run_cancel_requests", "tenant_id"),
     ("workflow_approvals", "tenant_id"),
@@ -28,6 +25,9 @@ TENANT_SCOPED_DELETE_ORDER: tuple[tuple[str, str], ...] = (
     ("invitations", "tenant_id"),
     ("email_settings", "tenant_id"),
     ("api_keys", "tenant_id"),
+    ("billing_refunds", "tenant_id"),
+    ("billing_invoices", "tenant_id"),
+    ("tenant_limit_overrides", "tenant_id"),
     ("subscriptions", "tenant_id"),
     ("stripe_webhook_events", "tenant_id"),
     ("audit_logs", "tenant_id"),

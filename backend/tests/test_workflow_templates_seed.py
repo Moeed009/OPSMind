@@ -1,4 +1,3 @@
-"""Phase 5 tests: 12 workflow templates seed idempotency, WorkflowDefinition validation, use-template, RBAC, and connector readiness."""
 from __future__ import annotations
 
 import uuid
@@ -113,7 +112,6 @@ def test_list_templates_readiness_use_template_rbac_and_isolation(db_session: Se
     assign_members_to_department(db_session, tenant_id=t1.id, actor_id=owner.id, actor_role=Role.OWNER, department_id=support_dept.id, user_ids=[builder.id], role=DepartmentRole.BUILDER)
     assign_members_to_department(db_session, tenant_id=t1.id, actor_id=owner.id, actor_role=Role.OWNER, department_id=support_dept.id, user_ids=[viewer.id], role=DepartmentRole.VIEWER)
 
-    # Connect gmail ONLY in sales_dept -> support_dept should still show ready=False
     db_session.add(
         Connection(
             tenant_id=t1.id,
@@ -133,7 +131,6 @@ def test_list_templates_readiness_use_template_rbac_and_isolation(db_session: Se
     assert all(t.department_type == "support" for t in support_tpls)
     assert all(t.ready is False for t in support_tpls)
 
-    # Connect gmail + hubspot + slack in support_dept -> ready=True
     for prov in ("gmail", "hubspot", "slack"):
         db_session.add(
             Connection(
@@ -149,19 +146,16 @@ def test_list_templates_readiness_use_template_rbac_and_isolation(db_session: Se
     support_tpls_ready = list_department_workflow_templates(support_dept.id, viewer_tc)
     assert all(t.ready is True for t in support_tpls_ready)
 
-    # Viewer cannot use template (403)
     with pytest.raises(HTTPException) as exc_v:
         use_department_workflow_template(support_dept.id, "support_reply", viewer_tc)
     assert exc_v.value.status_code == 403
 
-    # Builder creates a DRAFT workflow copy with template_key
     builder_tc = TenantContext(user=builder, tenant_id=t1.id, role=Role.BUILDER, db=db_session)
     wf = use_department_workflow_template(support_dept.id, "support_reply", builder_tc)
     assert wf.status == "draft"
     assert wf.template_key == "support_reply"
     assert wf.department_id == support_dept.id
 
-    # Tenant isolation
     set_rls_context(db_session, user_id=other_owner.id, tenant_id=t2.id)
     other_tc = TenantContext(user=other_owner, tenant_id=t2.id, role=Role.OWNER, db=db_session)
     with pytest.raises(HTTPException) as exc_iso:

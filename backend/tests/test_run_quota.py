@@ -1,4 +1,3 @@
-"""F2-01 / F2-11: the monthly run quota is enforced at run creation, under a per-tenant lock."""
 from __future__ import annotations
 
 import uuid
@@ -74,15 +73,14 @@ def test_under_limit_and_unlimited_plans_allow_runs(engine):
     try:
         with Session(engine) as db, db.begin():
             assert run_quota_available(db, free_tid) is True
-            enforce_run_quota(db, free_tid)  # no exception
-            assert run_quota_available(db, pro_tid) is True  # pro = unlimited
+            enforce_run_quota(db, free_tid)
+            assert run_quota_available(db, pro_tid) is True
     finally:
         _cleanup(engine, free_tid)
         _cleanup(engine, pro_tid)
 
 
 def test_run_now_and_replay_are_blocked_when_quota_is_used(engine, monkeypatch):
-    """The interactive entry points call enforce_run_quota before creating a Run."""
     from app.services import department_workflows as dw
     from app.workflows import dept_executor
 

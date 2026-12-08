@@ -222,7 +222,6 @@ export default function SettingsPage() {
   const { active } = useActiveTenant();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  // Stripe returns through a full page load, so the cancel notice is known at mount.
   const [banner, setBanner] = useState<{ kind: 'success' | 'error'; text: string } | null>(() =>
     searchParams.get('billing') === 'canceled'
       ? { kind: 'error', text: 'Stripe checkout was canceled. No charges were made.' }

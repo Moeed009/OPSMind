@@ -23,7 +23,6 @@ function PlatformMessage({ title, message, action }: { title: string; message: s
   );
 }
 
-/** Everything under /platform except the login page requires a valid Super Admin session. */
 export function RequireSuperAdmin() {
   const location = useLocation();
   const me = useSaMe();
@@ -60,7 +59,6 @@ export function RequireSuperAdmin() {
   return <Outlet />;
 }
 
-/** The login page: an already signed-in admin is sent straight to the console. */
 export function PlatformPublicOnly() {
   const location = useLocation();
   const me = useSaMe();

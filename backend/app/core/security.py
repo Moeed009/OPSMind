@@ -23,11 +23,11 @@ SESSION_START_TTL_SECONDS = 60 * 60 * 24 * 30
 
 
 class AuthError(Exception):
-    """Token missing, invalid, expired or signed with an unsupported algorithm."""
+    pass
 
 
 class RecoveryTokenError(AuthError):
-    """Token is a valid JWT but is not a fresh password-recovery session."""
+    pass
 
 
 @dataclass(frozen=True)
@@ -44,7 +44,6 @@ def _jwks_client(jwks_url: str) -> PyJWKClient:
 
 
 def decode_token_claims(token: str) -> dict[str, Any]:
-    """Verify a Supabase JWT (signature, expiry, audience, issuer) and return raw claims."""
     settings = get_settings()
     base_url = settings.supabase_url.rstrip("/")
     try:
@@ -101,7 +100,6 @@ def encode_session_start_cookie(
     auth_time: float,
     secret: str,
 ) -> str:
-    """Sign an HttpOnly cookie binding a tenant session to its original authentication timestamp."""
     key = _derive_session_start_key(secret)
     now = int(time.time())
     payload = {
@@ -121,7 +119,6 @@ def decode_session_start_cookie(
     expected_user_id: uuid.UUID | str,
     secret: str,
 ) -> float | None:
-    """Verify the signed session-start cookie and return its original auth_time, or None if invalid."""
     if not token or not secret:
         return None
     try:
@@ -151,7 +148,6 @@ def is_session_revoked(
     issued_at: float | None,
     auth_time: float | None = None,
 ) -> bool:
-    """Return True if a session or token predates `users.sessions_revoked_at`."""
     if sessions_revoked_at is None:
         return False
     cutoff = sessions_revoked_at.timestamp()
@@ -163,7 +159,6 @@ def is_session_revoked(
 
 
 def decode_token(token: str) -> AuthUser:
-    """Verify a Supabase access token (signature, expiry, audience, issuer) and return its user."""
     claims = decode_token_claims(token)
     user_id = uuid.UUID(str(claims["sub"]))
     email = claims.get("email")
@@ -197,7 +192,6 @@ def _extract_amr_methods(amr_claim: Any) -> set[str]:
 
 
 def decode_recovery_token(token: str, *, max_age_seconds: int = 900) -> AuthUser:
-    """Verify that a JWT is a genuine, recently-issued Supabase recovery session token."""
     claims = decode_token_claims(token)
     methods = _extract_amr_methods(claims.get("amr"))
     if not (methods & RECOVERY_AMR_METHODS) or (methods & DISALLOWED_RECOVERY_AMR_METHODS):

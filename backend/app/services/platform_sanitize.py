@@ -18,7 +18,6 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 
 def sanitize_text(value: str | None, *, max_len: int = 300) -> str | None:
-    """Redact credential-looking substrings and truncate. Returns None for empty input."""
     if value is None:
         return None
     text = str(value).replace("\x00", "").strip()
@@ -32,5 +31,4 @@ def sanitize_text(value: str | None, *, max_len: int = 300) -> str | None:
 
 
 def escape_like(term: str) -> str:
-    """Escape LIKE/ILIKE wildcards so user input is matched literally (use with escape='\\\\')."""
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

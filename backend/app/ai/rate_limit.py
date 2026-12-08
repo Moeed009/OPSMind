@@ -1,4 +1,3 @@
-"""Per-provider and per-user Redis rate limiters with in-memory fallback for tests."""
 from __future__ import annotations
 
 import threading
@@ -9,7 +8,6 @@ from app.ai.exceptions import AIRateLimitError
 
 
 class RedisRateLimiter:
-    """Fixed-minute sliding/window counter backed by Redis (falls back to in-memory)."""
 
     def __init__(self, redis_client=None) -> None:
         self._redis = redis_client

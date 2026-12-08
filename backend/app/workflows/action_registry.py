@@ -1,4 +1,3 @@
-"""Action registry mapping workflow action keys to department-scoped connector implementations."""
 from __future__ import annotations
 
 import uuid

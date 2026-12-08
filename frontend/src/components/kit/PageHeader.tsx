@@ -11,8 +11,9 @@ export function PageHeader({ title, description, badge, actions }: PageHeaderPro
   return (
     <div className="flex flex-col gap-4 pb-1 sm:flex-row sm:items-start sm:justify-between">
       <div className="min-w-0">
+        <span aria-hidden="true" className="mb-3 block h-[3px] w-8 rounded-full bg-[var(--signal)]" />
         <div className="flex items-center gap-2.5 flex-wrap">
-          <h1 className="text-[22px] font-semibold leading-tight text-[var(--text)]">
+          <h1 className="font-display text-[26px] font-bold leading-[1.1] tracking-[-0.025em] text-[var(--text)]">
             {title}
           </h1>
           {badge}

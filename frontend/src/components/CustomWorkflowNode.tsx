@@ -43,7 +43,7 @@ export const CustomWorkflowNode = memo(({ data, selected }: NodeProps) => {
 
   return (
     <div
-      className={`relative w-60 select-none rounded-[var(--radius-xl)] border bg-[var(--surface)] transition-[border-color,box-shadow] duration-150 ${
+      className={`relative w-60 select-none rounded-[var(--radius-lg)] border bg-[var(--surface)] transition-[border-color,box-shadow] duration-150 ${
         highlighted
           ? 'border-[var(--primary)] shadow-[var(--shadow-md)] ring-[3px] ring-[var(--primary-glow)]'
           : issueCount > 0
@@ -80,7 +80,7 @@ export const CustomWorkflowNode = memo(({ data, selected }: NodeProps) => {
               </span>
             )}
           </div>
-          <div className="truncate text-[13px] font-semibold text-[var(--text)]">
+          <div className="truncate font-display text-[13.5px] font-semibold text-[var(--text)]">
             {String(data.label || 'Step')}
           </div>
           {subtitle && (

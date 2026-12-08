@@ -1,4 +1,3 @@
-/** Form fields for each workflow action, keyed by the parameter names the backend dispatcher reads. */
 export type ActionFieldKind = 'text' | 'textarea' | 'list' | 'emails';
 
 export interface ActionField {
@@ -7,7 +6,6 @@ export interface ActionField {
   kind: ActionFieldKind;
   hint?: string;
   placeholder?: string;
-  /** Older or alternative names for the same value, replaced by `key` on edit. */
   aliases?: string[];
 }
 
@@ -109,7 +107,6 @@ function scalarText(value: unknown): string | null {
   return null;
 }
 
-/** Text for the input, or null when the stored value is too structured to edit as text. */
 export function readActionField(params: ActionParams, field: ActionField): string | null {
   const value = rawValue(params, field);
   if (value === undefined) return '';
@@ -117,7 +114,6 @@ export function readActionField(params: ActionParams, field: ActionField): strin
   if (field.kind !== 'list' && field.kind !== 'emails') return null;
   const parts: string[] = [];
   for (const item of value) {
-    // Only { email } objects round-trip; anything richer would lose data on edit.
     const isEmailOnly =
       field.kind === 'emails' &&
       typeof item === 'object' &&
@@ -145,14 +141,11 @@ export function writeActionField(
   return next;
 }
 
-/** Trims list entries once the user leaves the field, so typing a comma or space is never blocked. */
 export function tidyListText(field: ActionField, value: string): string {
   const parts = value.split(',').map((part) => part.trim());
-  // Blank cells are meaningful in a row; blank attendees are not.
   return (field.kind === 'emails' ? parts.filter(Boolean) : parts).join(',');
 }
 
-/** Drops the previous action's fields that the next one does not use (HubSpot forwards every param). */
 export function paramsForAction(
   params: ActionParams,
   from: string | undefined,

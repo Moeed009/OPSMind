@@ -1,4 +1,3 @@
-"""Provider name -> Connector subclass registry, populated via @register("provider")."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -28,5 +27,3 @@ def get_connector_class(provider: str) -> type:
 def list_providers() -> list[str]:
     return sorted(_REGISTRY)
 
-def _clear_for_tests() -> None:
-    _REGISTRY.clear()

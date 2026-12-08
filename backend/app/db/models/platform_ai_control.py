@@ -8,7 +8,6 @@ from app.db.base import Base
 
 
 class PlatformAiControl(Base):
-    """Single row holding the platform-wide AI provider mode. `opsmind_app` may read only `mode`."""
 
     __tablename__ = "platform_ai_control"
     __table_args__ = (

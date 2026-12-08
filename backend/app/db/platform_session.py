@@ -1,4 +1,3 @@
-"""Dedicated platform-level SQLAlchemy engine & session factory (usable ONLY via require_super_admin)."""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -20,8 +19,8 @@ def get_platform_engine() -> Engine:
         database_url,
         pool_pre_ping=True,
         pool_recycle=180,
-        pool_size=3,
-        max_overflow=3,
+        pool_size=6,
+        max_overflow=6,
         connect_args={
             "prepare_threshold": None,
             "keepalives": 1,

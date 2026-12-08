@@ -1,9 +1,3 @@
-"""add superadmin rls bypass policies
-
-Revision ID: d49e2b38f582
-Revises: c38f1a29d471
-Create Date: 2026-11-05 16:15:00.000000
-"""
 from collections.abc import Sequence
 from alembic import op
 

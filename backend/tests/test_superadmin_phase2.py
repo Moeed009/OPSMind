@@ -1,33 +1,3 @@
-"""Phase 2 Super Admin backend API tests (companies, purge, users, monitoring, health, security logs).
-
-Phase 2 review: requirement -> test map
----------------------------------------
-Purge is blocked (and deletes nothing) when:
-  * retention window not elapsed        test_purge_blocked_within_retention_window           -> 409
-  * wrong confirm_slug                  test_purge_blocked_on_wrong_confirm_slug             -> 422 (*)
-  * wrong confirmation_phrase           test_purge_blocked_on_wrong_confirmation_phrase      -> 422 (*)
-  * tenant not soft-deleted             test_purge_blocked_when_company_is_not_soft_deleted  -> 409
-  * active / trialing / past_due sub    test_purge_blocked_for_live_paid_subscription        -> 409
-  (*) a wrong confirmation is a validation failure; the service answers 422, not 409.
-Super Admin cannot be targeted / promoted via user management:
-  * disable, enable, revoke-sessions, detail     test_superadmin_cannot_be_targeted_via_user_management
-  * role changes / promotion                     test_superadmin_user_router_exposes_no_role_mutation_routes,
-                                                 test_superadmin_role_change_requests_are_not_routable,
-                                                 test_tenant_role_enums_cannot_express_superadmin
-revoke-sessions then /auth/refresh fails:
-  test_refresh_succeeds_before_sessions_are_revoked_control, test_revoke_sessions_marks_user_and_signs_out_in_supabase,
-  test_refresh_fails_after_sessions_are_revoked, test_refresh_after_revoke_clears_session_cookies
-Secret-leak scan on every Super Admin response:
-  test_superadmin_success_responses_do_not_leak_secrets, test_superadmin_error_responses_do_not_leak_secrets,
-  test_leak_sweep_covers_every_superadmin_route (fails if a route has no scenario),
-  test_leak_scanner_detects_planted_secrets (the scanner itself must fire)
-Purging tenant A leaves tenant B intact:
-  test_purge_leaves_other_tenant_fully_intact (row counts + content checksums of every tenant table),
-  test_purge_removes_every_tenant_scoped_row_of_target_tenant, test_purge_deletes_only_target_tenant_storage_objects
-Tenant-status gates fail closed (missing / suspended / soft_deleted, each with an ACTIVE control):
-  test_tenant_is_active_gate_fails_closed, test_poll_connector_task_*, test_run_worker_*, test_execute_workflow_task_*,
-  test_poll_all_connectors_beat_*, test_knowledge_sync_task_*, test_scheduler_*, test_run_entry_point_*
-"""
 from __future__ import annotations
 
 import base64
@@ -76,9 +46,7 @@ from app.db.models import (
     DepartmentMember,
     Document,
     Membership,
-    PlatformAlert,
     Run,
-    StorageCleanupJob,
     Subscription,
     Tenant,
     UsageRecord,
@@ -144,7 +112,6 @@ def _assert_no_secrets(payload: object, *, path: str = "$") -> None:
 
 @pytest.fixture
 def sa_env():
-    """Provision an isolated Super Admin row + clean test data before/after each test."""
     eng = create_engine(get_settings().database_url, pool_pre_ping=True)
     sa_id = uuid.uuid4()
     sa_uid = uuid.uuid4()
@@ -379,9 +346,6 @@ def _seed_company(
         "slug": slug,
     }
 
-# ---------------------------------------------------------------------------
-# Shared helpers: tenant JWT, route table, run/snapshot/purge helpers
-# ---------------------------------------------------------------------------
 
 TENANT_JWT_SECRET = "tenant-test-jwt-secret-min-32-bytes!"
 BLOCKED_STATUSES = (TenantStatus.SUSPENDED, TenantStatus.SOFT_DELETED)
@@ -399,7 +363,6 @@ def _status_id(value: TenantStatus) -> str:
 
 @pytest.fixture
 def tenant_jwt_secret():
-    """Make the app accept HS256 tenant JWTs signed with TENANT_JWT_SECRET (restored afterwards)."""
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("SUPABASE_JWT_SECRET", TENANT_JWT_SECRET)
         get_settings.cache_clear()
@@ -412,7 +375,6 @@ def _client() -> TestClient:
 
 
 def _flat_routes(router, prefix: str = ""):
-    """Flatten FastAPI's lazily nested routers into (full_path, methods)."""
     for route in router.routes:
         if isinstance(route, APIRoute):
             yield prefix + route.path, route.methods - {"HEAD", "OPTIONS"}
@@ -432,7 +394,6 @@ def _concrete(path_template: str) -> str:
 
 
 def _tenant_for_scenario(sa_env: dict, scenario: str) -> uuid.UUID:
-    """Return a tenant id for 'missing' (random, never inserted) or a seeded tenant in that status."""
     if scenario == "missing":
         return uuid.uuid4()
     return _seed_company(
@@ -497,10 +458,6 @@ def _tenant_table_names(engine) -> list[str]:
 
 
 def _tenant_snapshot(engine, tenant_id: uuid.UUID) -> dict[str, tuple[int, str]]:
-    """{table: (row_count, content_checksum)} for every tenant-scoped table plus the tenants row.
-
-    The checksum covers full row contents, so it detects modified rows as well as deleted ones.
-    """
     snapshot: dict[str, tuple[int, str]] = {}
     with engine.connect() as conn:
         for table in _tenant_table_names(engine):
@@ -533,7 +490,6 @@ def _user_row(engine, user_id: uuid.UUID) -> tuple | None:
 
 
 def _soft_delete(client: TestClient, sa_env: dict, c: dict, *, aged_hours: float | None = 48) -> None:
-    """Soft-delete a company through the API; optionally back-date deleted_at past the retention window."""
     r = client.post(
         f"/superadmin/companies/{c['tid']}/soft-delete",
         json={"reason": "Closing"},
@@ -569,10 +525,6 @@ def _purge(
         headers=sa_env["headers"],
     )
 
-
-# ---------------------------------------------------------------------------
-# Super Admin access control
-# ---------------------------------------------------------------------------
 
 _SA_PUBLIC_AUTH_ROUTES = frozenset(
     {
@@ -618,11 +570,6 @@ def test_superadmin_route_rejects_every_tenant_role_with_403(
         if r.status_code != 403:
             failures.append(f"{role.value} -> {r.status_code}")
     assert not failures, f"{method} {template}: expected 403 for all tenant roles, got {failures}"
-
-
-# ---------------------------------------------------------------------------
-# Companies: listing, scoping, lifecycle
-# ---------------------------------------------------------------------------
 
 
 def test_companies_search_escapes_ilike_wildcards(sa_env) -> None:
@@ -769,24 +716,15 @@ def test_company_restore_returns_soft_deleted_company_to_active(sa_env) -> None:
         assert conn.scalar(text("SELECT deleted_at FROM tenants WHERE id = :i"), {"i": c1["tid"]}) is None
 
 
-# ---------------------------------------------------------------------------
-# Tenant-status gates (item 1 and 3 of the Phase 2 review)
-#
-# Every gate is tested for: blocked (suspended, soft_deleted), MISSING tenant (fail closed), and an
-# ACTIVE control, so a gate that is always-closed (or always-open) cannot pass.
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("scenario", "expected_active"),
     [("active", True), ("suspended", False), ("soft_deleted", False), ("missing", False)],
 )
 def test_tenant_is_active_gate_fails_closed(sa_env, scenario: str, expected_active: bool) -> None:
     tid = _tenant_for_scenario(sa_env, scenario)
-    with get_session_factory()() as db, db.begin():  # the app/worker role, under RLS
+    with get_session_factory()() as db, db.begin():
         set_rls_context(db, tenant_id=tid)
         visible_status = db.scalar(select(Tenant.status).where(Tenant.id == tid))
-        # The row must be visible to the worker role; otherwise "False" would just mean "hidden by RLS".
         assert (visible_status is None) == (scenario == "missing")
         assert tenant_is_active(db, tid) is expected_active
 
@@ -896,7 +834,7 @@ def test_execute_workflow_task_refuses_blocked_or_missing_tenant(sa_env, scenari
         with pytest.raises(ValueError, match="suspended or deleted"):
             _run_execute_workflow_task(tid, wf_id)
 
-    assert _run_count(tid) == before  # no Run row was created either
+    assert _run_count(tid) == before
 
 
 def _mark_connections_healthy(sa_env: dict, tenant_id: uuid.UUID) -> None:
@@ -970,9 +908,6 @@ def test_knowledge_sync_task_skips_missing_suspended_and_soft_deleted_tenant(sa_
     assert res == {"connection_id": str(conn_id), "skipped": "tenant_not_active"}
 
 
-# Every API endpoint that can start or resume a run, or execute an external action. All of them must
-# sit behind get_tenant_context (which rejects non-active tenants). Webhooks are not listed: the only
-# inbound webhook is Stripe billing, which never starts a run.
 RUN_ENTRY_POINTS = [
     pytest.param("/departments/{did}/workflows/{wf}/run-now", {}, id="dept-run-now"),
     pytest.param("/departments/{did}/approvals/{aid}/decide", {"decision": "approve"}, id="dept-approval-decide"),
@@ -989,12 +924,6 @@ RUN_ENTRY_POINTS = [
 
 
 def _call_entry_point(secret: str, c: dict, path_template: str, body, *, real_ids: bool):
-    """Call one run entry point as the company's owner.
-
-    real_ids=True points at the company's real workflow/department, so ONLY the tenant gate can stop
-    the request (blocked cases). real_ids=False uses unknown ids so an allowed request ends in a clean
-    404/400 instead of executing the seeded (deliberately minimal) workflow (control cases).
-    """
     token = _make_tenant_jwt(user_id=c["uid"], email=str(c["email"]), secret=secret)
     path = path_template.format(
         did=c["did"],
@@ -1022,8 +951,6 @@ def test_run_entry_point_passes_tenant_gate_for_active_tenant_control(
 
     r = _call_entry_point(tenant_jwt_secret, c, path_template, body, real_ids=False)
 
-    # Not the tenant gate, and not an auth failure (a 401 would make this control vacuous). The request
-    # may still end in 404/400/403/503 further down (unknown entity, unconfigured connector, ...).
     assert "Workspace access is blocked" not in r.text, r.text
     assert r.status_code != 401, r.text
 
@@ -1040,11 +967,6 @@ def test_run_entry_point_is_blocked_for_non_active_tenant(
     assert r.status_code == 403, r.text
     assert "Workspace access is blocked" in r.json()["detail"]
     assert status_val.value in r.json()["detail"]
-
-
-# ---------------------------------------------------------------------------
-# Permanent delete: every gate blocks, and a blocked purge deletes nothing
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("status_val", [TenantStatus.ACTIVE, TenantStatus.SUSPENDED], ids=_status_id)
@@ -1074,8 +996,6 @@ def test_purge_blocked_within_retention_window(sa_env, hours_early: int | None) 
     assert _tenant_snapshot(sa_env["engine"], c["tid"]) == before
 
 
-# NOTE: a wrong confirmation is a request-validation failure and the service answers 422 (not 409).
-# State conflicts (not soft-deleted, retention, live subscription) answer 409.
 @pytest.mark.parametrize("wrong", ["wrong-slug", "UPPERCASE-OF-REAL"], ids=["different-slug", "case-mismatch"])
 def test_purge_blocked_on_wrong_confirm_slug(sa_env, wrong: str) -> None:
     client = _client()
@@ -1113,7 +1033,6 @@ def test_purge_blocked_on_wrong_confirmation_phrase(sa_env, phrase_kind: str) ->
 @pytest.mark.parametrize("stripe_status", ["active", "trialing", "past_due"])
 def test_purge_blocked_for_live_paid_subscription(sa_env, stripe_status: str) -> None:
     client = _client()
-    # Seed through the same Stripe-status mapping the webhook uses ("trialing" is stored as ACTIVE).
     stored = billing_svc.map_stripe_status(stripe_status)
     c = _seed_company(
         sa_env,
@@ -1144,13 +1063,7 @@ def test_purge_not_blocked_by_canceled_subscription_control(sa_env) -> None:
     assert r.status_code == 200, r.text
 
 
-# ---------------------------------------------------------------------------
-# Permanent delete: success, and tenant isolation (tenant A purged, tenant B untouched)
-# ---------------------------------------------------------------------------
-
-
 def _purge_two_companies(sa_env: dict) -> tuple[dict, dict, TestClient, MagicMock, object]:
-    """Seed target A and survivor B, soft-delete+age A, snapshot B, then purge A (storage mocked)."""
     client = _client()
     a = _seed_company(sa_env, name="Purge Me", slug=f"purge-{uuid.uuid4().hex[:6]}")
     b = _seed_company(sa_env, name="Keep Me", slug=f"keep-{uuid.uuid4().hex[:6]}", plan=Plan.PRO)
@@ -1202,13 +1115,13 @@ def test_purge_leaves_other_tenant_fully_intact(sa_env) -> None:
     _soft_delete(client, sa_env, a)
     b_before = _tenant_snapshot(sa_env["engine"], b["tid"])
     b_user_before = _user_row(sa_env["engine"], b["uid"])
-    assert b_before["tenants"][0] == 1 and sum(count for count, _ in b_before.values()) > 10  # B has real data
+    assert b_before["tenants"][0] == 1 and sum(count for count, _ in b_before.values()) > 10
 
     with patch("app.services.platform_companies.delete_storage_objects", return_value=(1, 0)):
         r = _purge(client, sa_env, a)
     assert r.status_code == 200, r.text
 
-    assert _tenant_snapshot(sa_env["engine"], b["tid"]) == b_before  # every table: same rows, same contents
+    assert _tenant_snapshot(sa_env["engine"], b["tid"]) == b_before
     assert _user_row(sa_env["engine"], b["uid"]) == b_user_before
 
 
@@ -1221,10 +1134,6 @@ def test_purged_company_is_gone_from_superadmin_api(sa_env) -> None:
     assert a["slug"] not in {item["slug"] for item in listed}
     assert b["slug"] in {item["slug"] for item in listed}
 
-
-# ---------------------------------------------------------------------------
-# User management: the Super Admin cannot be targeted or promoted
-# ---------------------------------------------------------------------------
 
 _SA_TARGET_ACTIONS = [
     pytest.param("GET", "", id="detail"),
@@ -1249,7 +1158,7 @@ def test_superadmin_cannot_be_targeted_via_user_management(sa_env, method: str, 
         )
 
     assert r.status_code == 403, r.text
-    supabase.assert_not_called()  # the guard fires before any Supabase side effect (ban / sign-out)
+    supabase.assert_not_called()
 
 
 def test_superadmin_user_router_exposes_no_role_mutation_routes() -> None:
@@ -1293,11 +1202,6 @@ def test_tenant_role_enums_cannot_express_superadmin() -> None:
     assert {r.value for r in DepartmentRole}.isdisjoint(reserved)
 
 
-# ---------------------------------------------------------------------------
-# User management: listing, disable/enable
-# ---------------------------------------------------------------------------
-
-
 def test_users_list_filters_by_company_role_and_active(sa_env) -> None:
     c = _seed_company(sa_env, name="Users Co", slug=f"users-{uuid.uuid4().hex[:6]}")
 
@@ -1333,7 +1237,7 @@ def test_user_disable_bans_in_supabase_and_marks_inactive(sa_env) -> None:
     assert r.json()["is_active"] is False
     supabase.return_value.admin_set_ban.assert_called_once_with(c["uid"], banned=True)
     row = _user_row(sa_env["engine"], c["uid"])
-    assert row[2] is False and row[3] is not None  # is_active False, sessions_revoked_at set
+    assert row[2] is False and row[3] is not None
 
 
 def test_user_enable_unbans_in_supabase_and_marks_active(sa_env) -> None:
@@ -1354,14 +1258,8 @@ def test_user_enable_unbans_in_supabase_and_marks_active(sa_env) -> None:
     assert _user_row(sa_env["engine"], c["uid"])[2] is True
 
 
-# ---------------------------------------------------------------------------
-# revoke-sessions -> /auth/refresh
-# ---------------------------------------------------------------------------
-
-
 @pytest.fixture
 def tenant_login(sa_env, tenant_jwt_secret):
-    """A tenant user logged in through the real /auth/login (Supabase mocked); cookies held by the client."""
     auth_rate_limiter.reset_memory()
     c = _seed_company(sa_env, name="Revoke Co", slug=f"rev-{uuid.uuid4().hex[:6]}")
     client = TestClient(create_app(), headers={"X-Requested-With": "XMLHttpRequest"})
@@ -1407,7 +1305,6 @@ def _revoke_sessions(sa_env: dict, uid: uuid.UUID):
 
 
 def test_refresh_succeeds_before_sessions_are_revoked_control(tenant_login) -> None:
-    """Control: proves the refresh cookie is really sent, so the post-revoke 401 cannot be a missing cookie."""
     r = tenant_login.client.post("/auth/refresh")
     assert r.status_code == 200, r.text
 
@@ -1431,7 +1328,6 @@ def test_refresh_fails_after_sessions_are_revoked(sa_env, tenant_login) -> None:
     r = tenant_login.client.post("/auth/refresh")
 
     assert r.status_code == 401
-    # The revocation branch, not "no refresh cookie" and not an upstream failure:
     assert r.json()["detail"] == "Session has been revoked. Please log in again."
 
 
@@ -1447,11 +1343,6 @@ def test_refresh_after_revoke_clears_session_cookies(sa_env, tenant_login) -> No
     assert "max-age=0" in cleared or "expires=" in cleared
 
 
-# ---------------------------------------------------------------------------
-# Monitoring, system health, security logs (functional behaviour; leak scans are below)
-# ---------------------------------------------------------------------------
-
-
 def test_monitoring_overview_counts_companies_and_storage(sa_env) -> None:
     _seed_company(sa_env, name="Overview Co", slug=f"ov-{uuid.uuid4().hex[:6]}")
 
@@ -1460,18 +1351,6 @@ def test_monitoring_overview_counts_companies_and_storage(sa_env) -> None:
     assert r.status_code == 200
     assert r.json()["companies_total"] >= 1
     assert r.json()["storage_bytes"] >= 4096
-
-
-def test_monitoring_workflows_lists_failed_run_with_redacted_error(sa_env) -> None:
-    _seed_company(sa_env, name="WF Monitor Co", slug=f"wfm-{uuid.uuid4().hex[:6]}")
-
-    r = _client().get("/superadmin/workflows?days=30", headers=sa_env["headers"])
-
-    assert r.status_code == 200
-    failed = r.json()["recent_failed"]
-    assert failed
-    assert "[redacted]" in (failed[0]["error"] or "")
-    assert "secret-leak-sentinel" not in (failed[0]["error"] or "")
 
 
 def test_monitoring_ai_usage_aggregates_tokens_providers_and_errors(sa_env) -> None:
@@ -1533,21 +1412,12 @@ def test_monitoring_security_logs_are_paginated(sa_env) -> None:
     assert "items" in r.json()
 
 
-# ---------------------------------------------------------------------------
-# Secret-leak scan: EVERY Super Admin response (success and error), enforced by a route-coverage check
-#
-# _seed_company plants sentinels in data the API reads: connection ciphertext + last_error, a failed
-# run's error text. If any route echoes them (in a body, a non-cookie header, or hex/base64 form),
-# its scenario below fails. test_leak_sweep_covers_every_superadmin_route fails if a route is added
-# without a scenario.
-# ---------------------------------------------------------------------------
-
 _LEAK_SENTINEL = b"secret-leak-sentinel"
 
 
 def _leak_needles() -> tuple[str, ...]:
     needles = [_LEAK_SENTINEL.decode(), _LEAK_SENTINEL.hex(), "sk_live_SENTINEL", "eyJhbGci"]
-    for pad, start in ((0, 0), (1, 2), (2, 3)):  # base64 of the sentinel at each 3-byte alignment
+    for pad, start in ((0, 0), (1, 2), (2, 3)):
         needles.append(base64.b64encode(b"\x00" * pad + _LEAK_SENTINEL).decode()[start:-4])
     return tuple(needles)
 
@@ -1557,7 +1427,7 @@ def _assert_response_has_no_secrets(resp, *, where: str) -> None:
     for needle in needles:
         assert needle not in resp.text, f"{where}: body leaked a secret marker ({needle[:14]}...)"
     for name, value in resp.headers.items():
-        if name.lower() == "set-cookie":  # session cookies legitimately carry tokens
+        if name.lower() == "set-cookie":
             continue
         for needle in needles:
             assert needle not in value, f"{where}: header '{name}' leaked a secret marker ({needle[:14]}...)"
@@ -1582,7 +1452,6 @@ def _assert_response_has_no_secrets(resp, *, where: str) -> None:
     ],
 )
 def test_leak_scanner_detects_planted_secrets(planted: dict) -> None:
-    """The scanner must fire; otherwise every 'no leak' result below would be meaningless."""
     with pytest.raises(AssertionError):
         _assert_response_has_no_secrets(httpx.Response(200, json=planted), where="planted")
 
@@ -1593,7 +1462,7 @@ def test_leak_scanner_ignores_set_cookie_and_clean_payloads() -> None:
         json={"admin": {"email": "a@b.io"}, "expires_in": 900},
         headers={"set-cookie": "opsmind_sa_access=eyJhbGciOi.payload.sig; HttpOnly"},
     )
-    _assert_response_has_no_secrets(clean, where="clean")  # must not raise
+    _assert_response_has_no_secrets(clean, where="clean")
 
 
 @dataclass(frozen=True)
@@ -1619,7 +1488,6 @@ def _get(template: str, query: str = "", expected: int = 200) -> Callable[[_Swee
 
 
 def _post_steps(*steps: tuple[str, dict | None, int]) -> Callable[[_Sweep], list]:
-    """Run several company-scoped POSTs in order; each step is (suffix, json, expected_status)."""
 
     def run(s: _Sweep):
         out = []
@@ -1716,7 +1584,6 @@ def _run_auth_mfa_flow(s: _Sweep):
         json={"code": compute_totp(secret, step + 1)},
         headers={"X-Requested-With": "XMLHttpRequest"},
     )
-    # Use a recovery code for verify? No, step + 1 succeeded; bump last_totp_step back by 1 to test regen
     with s.sa_env["engine"].begin() as conn:
         conn.execute(
             text("UPDATE platform_admins SET mfa_last_totp_step = :st WHERE id = :id"),
@@ -1790,7 +1657,6 @@ def _run_ops_actions(s: _Sweep):
             ("cancel-again", post(f"runs/{s.c['run_ok_id']}/cancel"), 409),
             ("pause", post(f"workflows/{s.c['wf_id']}/pause"), 200),
             ("pause-again", post(f"workflows/{s.c['wf_id']}/pause"), 409),
-            # The seeded definition is invalid; the refusal must not quote it.
             ("resume-refused", post(f"workflows/{s.c['wf_id']}/resume"), 409),
             ("poll", post(f"connections/{s.c['conn_id']}/poll"), 202),
             ("poll-again", post(f"connections/{s.c['conn_id']}/poll"), 429),
@@ -1813,76 +1679,20 @@ def _run_ops_ai(s: _Sweep):
         s.client.post(url, json={"mode": "default", "reason": "Reset"}, headers=headers)
 
 
-def _run_ops_storage(s: _Sweep):
-    job_id = uuid.uuid4()
-    with get_platform_session_factory()() as db, db.begin():
-        db.add(
-            StorageCleanupJob(
-                id=job_id, former_tenant_id=s.c["tid"], path=f"{s.c['tid']}/secret-file-name.pdf",
-                status="dead", next_attempt_at=datetime.now(UTC),
-            )
+def _run_billing_sync(s: _Sweep):
+    with patch("app.services.platform_billing.billing_svc.require_stripe_test_mode", return_value="sk_test_mock"):
+        r = s.client.post(
+            f"/superadmin/billing/companies/{s.c['tid']}/sync",
+            headers=s.sa_env["headers"],
         )
-    url, headers = "/superadmin/ops/storage-cleanup", s.sa_env["headers"]
-    try:
-        out = [
-            ("list", s.client.get(f"{url}?status=dead", headers=headers), 200),
-            ("retry", s.client.post(f"{url}/{job_id}/retry", json={"reason": "Leak sweep"}, headers=headers), 200),
-        ]
-        assert all(str(job_id) in r.text and "secret-file-name" not in r.text for _, r, _ in out)
-        return out
-    finally:
-        with get_platform_session_factory()() as db, db.begin():
-            db.delete(db.get(StorageCleanupJob, job_id))
-
-
-def _run_alerts(s: _Sweep):
-    alert_id = uuid.uuid4()
-    now = datetime.now(UTC)
-    with get_platform_session_factory()() as db, db.begin():
-        db.add(
-            PlatformAlert(
-                id=alert_id, kind="run_queued_stuck", dedupe_key=f"run_queued_stuck:{s.c['tid']}", severity="warning",
-                subject_tenant_id=s.c["tid"], details={"count": 1, "run_ids": [str(s.c["run_ok_id"])]},
-                first_seen_at=now, last_seen_at=now,
-            )
-        )
-    url, headers = "/superadmin/alerts", s.sa_env["headers"]
-    redis = MagicMock(llen=MagicMock(return_value=0))
-    with patch("app.api.health.get_redis_client", return_value=redis):
-        summary = s.client.get(f"{url}/summary", headers=headers)
-    try:
-        return [
-            ("list", s.client.get(f"{url}?kind=run_queued_stuck", headers=headers), 200),
-            ("summary", summary, 200),
-            ("ack", s.client.post(f"{url}/{alert_id}/acknowledge", json={"reason": "Leak sweep"}, headers=headers), 200),
-        ]
-    finally:
-        with get_platform_session_factory()() as db, db.begin():
-            db.delete(db.get(PlatformAlert, alert_id))
+    return [("billing-sync", r, 200)]
 
 
 _LEAK_SCENARIOS = [
     _LeakScenario(
-        "alerts",
-        (
-            ("GET", "/superadmin/alerts"),
-            ("GET", "/superadmin/alerts/summary"),
-            ("POST", "/superadmin/alerts/{alert_id}/acknowledge"),
-        ),
-        _run_alerts,
-    ),
-    _LeakScenario(
         "ops-ai-control",
         (("GET", "/superadmin/ops/ai-control"), ("POST", "/superadmin/ops/ai-control")),
         _run_ops_ai,
-    ),
-    _LeakScenario(
-        "ops-storage",
-        (
-            ("GET", "/superadmin/ops/storage-cleanup"),
-            ("POST", "/superadmin/ops/storage-cleanup/{job_id}/retry"),
-        ),
-        _run_ops_storage,
     ),
     _LeakScenario(
         "ops-lists",
@@ -1929,6 +1739,8 @@ _LEAK_SCENARIOS = [
                   _get("/superadmin/companies/{tenant_id}/members")),
     _LeakScenario("company-departments", (("GET", "/superadmin/companies/{tenant_id}/departments"),),
                   _get("/superadmin/companies/{tenant_id}/departments")),
+    _LeakScenario("company-connections", (("GET", "/superadmin/companies/{tenant_id}/connections"),),
+                  _get("/superadmin/companies/{tenant_id}/connections")),
     _LeakScenario("company-stats", (("GET", "/superadmin/companies/{tenant_id}/stats"),),
                   _get("/superadmin/companies/{tenant_id}/stats")),
     _LeakScenario(
@@ -1958,7 +1770,10 @@ _LEAK_SCENARIOS = [
         _run_user_actions,
     ),
     _LeakScenario("overview", (("GET", "/superadmin/overview"),), _get("/superadmin/overview")),
-    _LeakScenario("workflows", (("GET", "/superadmin/workflows"),), _get("/superadmin/workflows", "?days=30")),
+    _LeakScenario("billing-overview", (("GET", "/superadmin/billing/overview"),), _get("/superadmin/billing/overview")),
+    _LeakScenario("billing-subscriptions", (("GET", "/superadmin/billing/subscriptions"),), _get("/superadmin/billing/subscriptions")),
+    _LeakScenario("billing-company-detail", (("GET", "/superadmin/billing/companies/{tenant_id}"),), _get("/superadmin/billing/companies/{tenant_id}")),
+    _LeakScenario("billing-company-sync", (("POST", "/superadmin/billing/companies/{tenant_id}/sync"),), _run_billing_sync),
     _LeakScenario("ai-usage", (("GET", "/superadmin/ai-usage"),), _get("/superadmin/ai-usage", "?days=30")),
     _LeakScenario("integrations", (("GET", "/superadmin/integrations"),), _get("/superadmin/integrations")),
     _LeakScenario("system-health", (("GET", "/superadmin/system-health"),), _run_system_health),

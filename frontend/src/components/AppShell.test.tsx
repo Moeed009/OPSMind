@@ -87,7 +87,6 @@ describe('AppShell & Design System', () => {
     expect(document.documentElement.classList.contains('dark')).toBe(false);
     expect(window.localStorage.getItem('opsmind_theme')).toBe('light');
 
-    // Re-mounting reads persisted light theme
     cleanup();
     renderShell('/');
     expect(document.documentElement.classList.contains('dark')).toBe(false);

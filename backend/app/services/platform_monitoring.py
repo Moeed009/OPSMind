@@ -1,4 +1,3 @@
-"""Platform Super Admin monitoring, AI usage, integration health, system probes, and security logs."""
 from __future__ import annotations
 
 import time
@@ -53,174 +52,69 @@ def get_overview(db: Session) -> S.OverviewOut:
         st: int(n)
         for st, n in db.execute(select(Tenant.status, func.count()).group_by(Tenant.status)).all()
     }
-    users_total = int(db.scalar(select(func.count(User.id))) or 0)
-    users_active = int(db.scalar(select(func.count(User.id)).where(User.is_active.is_(True))) or 0)
-    departments_total = int(db.scalar(select(func.count(Department.id))) or 0)
-    workflows_total = int(
-        db.scalar(select(func.count(Workflow.id)).where(Workflow.archived_at.is_(None))) or 0
-    )
-    workflows_published = int(
-        db.scalar(
-            select(func.count(func.distinct(WorkflowVersion.workflow_id))).where(
-                WorkflowVersion.status == WorkflowVersionStatus.PUBLISHED
-            )
-        )
-        or 0
-    )
-
-    runs_succeeded = int(
-        db.scalar(select(func.count(Run.id)).where(Run.status.in_(SUCCESS_RUN_STATUSES))) or 0
-    )
-    runs_failed = int(
-        db.scalar(select(func.count(Run.id)).where(Run.status == RunStatus.FAILED)) or 0
-    )
-    runs_succeeded_30d = int(
-        db.scalar(
-            select(func.count(Run.id)).where(
-                Run.created_at >= since_30, Run.status.in_(SUCCESS_RUN_STATUSES)
-            )
-        )
-        or 0
-    )
-    runs_failed_30d = int(
-        db.scalar(
-            select(func.count(Run.id)).where(
-                Run.created_at >= since_30, Run.status == RunStatus.FAILED
-            )
-        )
-        or 0
-    )
-
-    ai_tokens_month, ai_cost_month = db.execute(
+    row = db.execute(
         select(
-            func.coalesce(func.sum(UsageRecord.total_tokens), 0),
-            func.coalesce(func.sum(UsageRecord.cost_usd), 0),
-        ).where(UsageRecord.metric == UsageMetric.AI_TOKENS, UsageRecord.occurred_at >= m_start)
+            select(func.count(User.id)).scalar_subquery().label("users_total"),
+            select(func.count(User.id))
+            .where(User.is_active.is_(True))
+            .scalar_subquery()
+            .label("users_active"),
+            select(func.count(Department.id)).scalar_subquery().label("departments_total"),
+            select(func.count(Workflow.id))
+            .where(Workflow.archived_at.is_(None))
+            .scalar_subquery()
+            .label("workflows_total"),
+            select(func.count(func.distinct(WorkflowVersion.workflow_id)))
+            .where(WorkflowVersion.status == WorkflowVersionStatus.PUBLISHED)
+            .scalar_subquery()
+            .label("workflows_published"),
+            select(func.count(Run.id))
+            .where(Run.status.in_(SUCCESS_RUN_STATUSES))
+            .scalar_subquery()
+            .label("runs_succeeded"),
+            select(func.count(Run.id))
+            .where(Run.status == RunStatus.FAILED)
+            .scalar_subquery()
+            .label("runs_failed"),
+            select(func.count(Run.id))
+            .where(Run.created_at >= since_30, Run.status.in_(SUCCESS_RUN_STATUSES))
+            .scalar_subquery()
+            .label("runs_succeeded_30d"),
+            select(func.count(Run.id))
+            .where(Run.created_at >= since_30, Run.status == RunStatus.FAILED)
+            .scalar_subquery()
+            .label("runs_failed_30d"),
+            select(func.coalesce(func.sum(UsageRecord.total_tokens), 0))
+            .where(UsageRecord.metric == UsageMetric.AI_TOKENS, UsageRecord.occurred_at >= m_start)
+            .scalar_subquery()
+            .label("ai_tokens_month"),
+            select(func.coalesce(func.sum(UsageRecord.cost_usd), 0))
+            .where(UsageRecord.metric == UsageMetric.AI_TOKENS, UsageRecord.occurred_at >= m_start)
+            .scalar_subquery()
+            .label("ai_cost_month"),
+            select(func.coalesce(func.sum(Document.size_bytes), 0))
+            .scalar_subquery()
+            .label("storage_bytes"),
+        )
     ).one()
-    storage_bytes = int(
-        db.scalar(select(func.coalesce(func.sum(Document.size_bytes), 0))) or 0
-    )
 
     return S.OverviewOut(
         companies_total=sum(company_counts.values()),
         companies_active=company_counts.get(TenantStatus.ACTIVE, 0),
         companies_suspended=company_counts.get(TenantStatus.SUSPENDED, 0),
         companies_soft_deleted=company_counts.get(TenantStatus.SOFT_DELETED, 0),
-        users_total=users_total,
-        users_active=users_active,
-        departments_total=departments_total,
-        workflows_total=workflows_total,
-        workflows_published=workflows_published,
-        runs_succeeded=runs_succeeded,
-        runs_failed=runs_failed,
-        runs_succeeded_30d=runs_succeeded_30d,
-        runs_failed_30d=runs_failed_30d,
-        ai_tokens_month=int(ai_tokens_month or 0),
-        ai_cost_usd_month=float(ai_cost_month or 0),
-        storage_bytes=storage_bytes,
-    )
-
-
-def get_workflows_monitoring(db: Session, *, days: int) -> S.WorkflowsMonitoringOut:
-    since = datetime.now(UTC) - timedelta(days=days)
-    executions_by_status = {
-        st.value: int(n)
-        for st, n in db.execute(
-            select(Run.status, func.count()).where(Run.created_at >= since).group_by(Run.status)
-        ).all()
-    }
-
-    day_col = func.date_trunc("day", Run.created_at).label("day")
-    trend_rows = db.execute(
-        select(
-            day_col,
-            func.sum(case((Run.status.in_(SUCCESS_RUN_STATUSES), 1), else_=0)).label("succeeded"),
-            func.sum(case((Run.status == RunStatus.FAILED, 1), else_=0)).label("failed"),
-            func.sum(
-                case(
-                    (
-                        ~Run.status.in_([*SUCCESS_RUN_STATUSES, RunStatus.FAILED]),
-                        1,
-                    ),
-                    else_=0,
-                )
-            ).label("other"),
-        )
-        .where(Run.created_at >= since)
-        .group_by(day_col)
-        .order_by(day_col.asc())
-    ).all()
-    trend = [
-        S.RunTrendPoint(
-            day=r.day.date().isoformat(),
-            succeeded=int(r.succeeded or 0),
-            failed=int(r.failed or 0),
-            other=int(r.other or 0),
-        )
-        for r in trend_rows
-    ]
-
-    failed_rows = db.execute(
-        select(
-            Run.id,
-            Run.tenant_id,
-            Tenant.name.label("tenant_name"),
-            Run.workflow_id,
-            Run.status,
-            Run.error,
-            Run.finished_at,
-            Run.created_at,
-        )
-        .join(Tenant, Tenant.id == Run.tenant_id)
-        .where(Run.created_at >= since, Run.status == RunStatus.FAILED)
-        .order_by(Run.created_at.desc())
-        .limit(25)
-    ).all()
-    recent_failed = [
-        S.FailedRunOut(
-            run_id=r.id,
-            tenant_id=r.tenant_id,
-            tenant_name=r.tenant_name,
-            workflow_id=r.workflow_id,
-            status=r.status.value,
-            error=sanitize_text(r.error, max_len=240),
-            finished_at=r.finished_at,
-            created_at=r.created_at,
-        )
-        for r in failed_rows
-    ]
-
-    comp_rows = db.execute(
-        select(
-            Run.tenant_id,
-            Tenant.name.label("tenant_name"),
-            func.count(Run.id).label("total"),
-            func.sum(case((Run.status.in_(SUCCESS_RUN_STATUSES), 1), else_=0)).label("succeeded"),
-            func.sum(case((Run.status == RunStatus.FAILED, 1), else_=0)).label("failed"),
-        )
-        .join(Tenant, Tenant.id == Run.tenant_id)
-        .where(Run.created_at >= since)
-        .group_by(Run.tenant_id, Tenant.name)
-        .order_by(func.count(Run.id).desc())
-        .limit(25)
-    ).all()
-    by_company = [
-        S.CompanyRunBreakdown(
-            tenant_id=r.tenant_id,
-            tenant_name=r.tenant_name,
-            total=int(r.total or 0),
-            succeeded=int(r.succeeded or 0),
-            failed=int(r.failed or 0),
-        )
-        for r in comp_rows
-    ]
-
-    return S.WorkflowsMonitoringOut(
-        days=days,
-        executions_by_status=executions_by_status,
-        trend=trend,
-        recent_failed=recent_failed,
-        by_company=by_company,
+        users_total=int(row.users_total or 0),
+        users_active=int(row.users_active or 0),
+        departments_total=int(row.departments_total or 0),
+        workflows_total=int(row.workflows_total or 0),
+        workflows_published=int(row.workflows_published or 0),
+        runs_succeeded=int(row.runs_succeeded or 0),
+        runs_failed=int(row.runs_failed or 0),
+        runs_succeeded_30d=int(row.runs_succeeded_30d or 0),
+        runs_failed_30d=int(row.runs_failed_30d or 0),
+        ai_tokens_month=int(row.ai_tokens_month or 0),
+        ai_cost_usd_month=float(row.ai_cost_month or 0),
+        storage_bytes=int(row.storage_bytes or 0),
     )
 
 
@@ -369,7 +263,6 @@ def get_ai_usage(db: Session, *, days: int) -> S.AiUsageOut:
 
 
 def get_integrations_health(db: Session) -> S.IntegrationsOut:
-    # Explicitly select ONLY safe metadata columns — NEVER select credentials_ciphertext or sync_cursor.
     agg_rows = db.execute(
         select(
             Connection.provider,

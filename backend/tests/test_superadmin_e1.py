@@ -1,4 +1,3 @@
-"""Super Admin Enhancement E1 (A1-A7) TDD test suite."""
 from __future__ import annotations
 
 import uuid
@@ -95,11 +94,6 @@ def e1_env():
     auth_rate_limiter.reset_memory()
 
 
-# ---------------------------------------------------------------------------
-# A1: platform_admins blocks email UPDATE and TRUNCATE at DB level
-# ---------------------------------------------------------------------------
-
-
 def test_a1_platform_admins_blocks_email_update_and_truncate(e1_env) -> None:
     eng = e1_env["engine"]
     with pytest.raises(ProgrammingError):
@@ -113,25 +107,17 @@ def test_a1_platform_admins_blocks_email_update_and_truncate(e1_env) -> None:
             conn.execute(text("TRUNCATE TABLE platform_admins CASCADE"))
 
 
-# ---------------------------------------------------------------------------
-# A2: /superadmin/auth/refresh rejections & 503 + provision_superadmin failures logged
-# ---------------------------------------------------------------------------
-
-
 def test_a2_refresh_rejections_and_503_write_platform_security_logs(e1_env) -> None:
     settings = get_settings()
     client = TestClient(create_app(), headers={"X-Requested-With": "XMLHttpRequest"})
 
-    # 1. Missing refresh cookie -> 401 + logged
     r_missing = client.post("/superadmin/auth/refresh")
     assert r_missing.status_code == 401
 
-    # 2. Invalid refresh cookie -> 401 + logged
     client.cookies.set(settings.superadmin_refresh_cookie_name, "not-a-valid-jwt")
     r_bad = client.post("/superadmin/auth/refresh")
     assert r_bad.status_code == 401
 
-    # 3. Valid refresh cookie but Supabase 503 outage -> 503 + logged
     from app.core.superadmin_security import hash_jti
 
     rt_sid = uuid.uuid4()
@@ -173,7 +159,6 @@ def test_a2_refresh_rejections_and_503_write_platform_security_logs(e1_env) -> N
 
 def test_a2_provision_superadmin_logs_tenant_conflict_without_secrets(e1_env) -> None:
     eng = e1_env["engine"]
-    # Clear existing platform_admin so we hit the tenant-users conflict branch
     with eng.begin() as conn:
         conn.execute(text("ALTER TABLE platform_admins DISABLE TRIGGER trg_protect_platform_admin"))
         conn.execute(text("DELETE FROM platform_admins"))
@@ -211,11 +196,6 @@ def test_a2_provision_superadmin_logs_tenant_conflict_without_secrets(e1_env) ->
     assert secret_pw not in str(log.details)
 
 
-# ---------------------------------------------------------------------------
-# A3: Rate-limit /superadmin/auth/refresh
-# ---------------------------------------------------------------------------
-
-
 def test_a3_superadmin_refresh_is_rate_limited_and_logged(e1_env, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SUPERADMIN_REFRESH_RATE_LIMIT_PER_MINUTE", "2")
     get_settings.cache_clear()
@@ -240,11 +220,6 @@ def test_a3_superadmin_refresh_is_rate_limited_and_logged(e1_env, monkeypatch: p
         get_settings.cache_clear()
 
 
-# ---------------------------------------------------------------------------
-# A4: Anti-lockout login rate limiting (IP+email composite + separate per-IP)
-# ---------------------------------------------------------------------------
-
-
 def test_a4_attacker_ip_cannot_lock_out_real_admin_ip(e1_env, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SUPERADMIN_LOGIN_RATE_LIMIT_PER_MINUTE", "2")
     get_settings.cache_clear()
@@ -261,10 +236,8 @@ def test_a4_attacker_ip_cannot_lock_out_real_admin_ip(e1_env, monkeypatch: pytes
             ):
                 assert client.post("/superadmin/auth/login", json={"email": e1_env["sa_email"], "password": "bad"}).status_code == 401
                 assert client.post("/superadmin/auth/login", json={"email": e1_env["sa_email"], "password": "bad"}).status_code == 401
-                # 3rd attempt from attacker IP for sa_email is rate-limited
                 assert client.post("/superadmin/auth/login", json={"email": e1_env["sa_email"], "password": "bad"}).status_code == 429
 
-            # Real admin from a different IP with the SAME email is NOT locked out!
             mock_supa.return_value.login.side_effect = None
             mock_supa.is_user_banned.return_value = False
             mock_supa.return_value.login.return_value = {
@@ -283,11 +256,6 @@ def test_a4_attacker_ip_cannot_lock_out_real_admin_ip(e1_env, monkeypatch: pytes
             assert r_admin.status_code == 200
     finally:
         get_settings.cache_clear()
-
-
-# ---------------------------------------------------------------------------
-# A5: Security Logs target_id filter & partial outcome
-# ---------------------------------------------------------------------------
 
 
 def test_a5_security_logs_filters_by_target_id_and_partial_outcome(e1_env) -> None:
@@ -327,11 +295,6 @@ def test_a5_security_logs_filters_by_target_id_and_partial_outcome(e1_env) -> No
     assert len(items) == 1
     assert items[0]["target_id"] == target_a
     assert items[0]["outcome"] == "partial"
-
-
-# ---------------------------------------------------------------------------
-# A6: Fail-closed tenant gate in reembed_missing_chunks_task, execute_department_run, WorkflowEngine.start_run
-# ---------------------------------------------------------------------------
 
 
 def test_a6_reembed_missing_chunks_skips_inactive_tenants(e1_env) -> None:
@@ -413,11 +376,6 @@ def test_a6_inline_executors_fail_closed_for_inactive_tenant(e1_env) -> None:
     with get_platform_session_factory()() as db, db.begin():
         with pytest.raises(ValueError, match="not active"):
             WorkflowEngine.start_run(db, tid, wf_id, {})
-
-
-# ---------------------------------------------------------------------------
-# A7: Production fail-closed rate limiter (503) when Redis unavailable
-# ---------------------------------------------------------------------------
 
 
 def test_a7_superadmin_auth_fails_closed_503_in_production_when_redis_down(

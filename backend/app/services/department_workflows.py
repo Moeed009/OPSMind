@@ -1,4 +1,3 @@
-"""Department-scoped workflow storage, versioning, connector readiness, lifecycle, and RBAC."""
 from __future__ import annotations
 
 import uuid
@@ -39,9 +38,7 @@ _REVIEW_ROLES = {Role.OWNER, Role.ADMIN, Role.REVIEWER}
 _ADMIN_ROLES = {Role.OWNER, Role.ADMIN}
 
 
-
 def _audited(action: str):
-    """F2-13: write an AuditLog row after a workflow lifecycle mutation succeeds."""
     import functools
 
     def deco(fn):
@@ -125,7 +122,6 @@ def _require_dept_role(
             status.HTTP_403_FORBIDDEN,
             "Your role does not allow this action in this department",
         )
-    # F2-07: the archived/inactive lock applies to every role, company admins included.
     if require_active_dept and dept.status != DepartmentStatus.ACTIVE:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -203,7 +199,6 @@ def _to_out(wf: Workflow, latest: WorkflowVersion, active_ver: WorkflowVersion |
 
 
 def _concurrency_token(wf: Workflow, latest: WorkflowVersion):
-    """F4-03: changes whenever the workflow row or its latest version (definition) changes."""
     stamps = [s for s in (wf.updated_at, getattr(latest, "updated_at", None)) if s is not None]
     return max(stamps) if stamps else wf.updated_at
 
@@ -413,7 +408,7 @@ def create_department_workflow(
     )
     db.add(wf)
     try:
-        with db.begin_nested():  # F2-16: only undo this insert/update, not the request transaction
+        with db.begin_nested():
             db.flush()
     except IntegrityError as exc:
         raise HTTPException(
@@ -477,7 +472,6 @@ def update_department_workflow(
         if expected.tzinfo is None:
             expected = expected.replace(tzinfo=UTC)
         if current is not None and current > expected:
-            # F4-03: someone else saved since this editor loaded the workflow; don't overwrite.
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 "This workflow was changed by someone else. Reload to see the latest version before saving.",
@@ -489,7 +483,7 @@ def update_department_workflow(
         wf.description = payload.description
 
     try:
-        with db.begin_nested():  # F2-16: only undo this insert/update, not the request transaction
+        with db.begin_nested():
             db.flush()
     except IntegrityError as exc:
         raise HTTPException(
@@ -499,8 +493,6 @@ def update_department_workflow(
 
     if payload.definition is not None:
         def_dict = payload.definition.model_dump(mode="json")
-        # Published and paused versions are immutable (F2-03): an edit always becomes a new DRAFT
-        # that must pass review and the eval gate. Resume can only re-publish the reviewed version.
         if latest.status in (WorkflowVersionStatus.PUBLISHED, WorkflowVersionStatus.PAUSED):
             new_ver = WorkflowVersion(
                 tenant_id=tenant_id,
@@ -704,7 +696,6 @@ def run_workflow_evaluation(
     department_id: uuid.UUID,
     workflow_id: uuid.UUID,
 ) -> dict[str, Any]:
-    """Run the structural readiness gate (deterministic, 0 tokens) against the latest version and persist EvalResult."""
     from decimal import Decimal
 
     from app.db.models.eval_result import EvalResult

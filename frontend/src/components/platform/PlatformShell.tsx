@@ -1,7 +1,7 @@
 import {
   Activity,
-  BellRing,
   Building2,
+  CreditCard,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -13,13 +13,12 @@ import {
   Sparkles,
   Sun,
   Users,
-  Workflow,
 } from 'lucide-react';
 import { useEffect, type ComponentType } from 'react';
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { PLATFORM_LOGIN } from '../../lib/saApi';
-import { AI_MODE_LABELS, alertLabel } from '../../lib/saFormat';
-import { useAiControl, useAlertSummary, useSaLogout, useSaMe } from '../../lib/saHooks';
+import { AI_MODE_LABELS } from '../../lib/saFormat';
+import { useAiControl, useSaLogout, useSaMe } from '../../lib/saHooks';
 import { useTheme } from '../../lib/themeContext';
 import { Alert, Badge, Button } from '../ui';
 
@@ -32,10 +31,9 @@ interface NavItem {
 
 const PLATFORM_NAV: readonly NavItem[] = [
   { to: '/platform', label: 'Overview', icon: LayoutDashboard, end: true },
-  { to: '/platform/alerts', label: 'Alerts', icon: BellRing },
   { to: '/platform/companies', label: 'Companies', icon: Building2 },
+  { to: '/platform/billing', label: 'Billing', icon: CreditCard },
   { to: '/platform/users', label: 'Users', icon: Users },
-  { to: '/platform/workflows', label: 'Workflows', icon: Workflow },
   { to: '/platform/operations', label: 'Operations', icon: OctagonPause },
   { to: '/platform/ai-usage', label: 'AI usage', icon: Sparkles },
   { to: '/platform/integrations', label: 'Integrations', icon: Plug },
@@ -43,6 +41,14 @@ const PLATFORM_NAV: readonly NavItem[] = [
   { to: '/platform/security-logs', label: 'Security logs', icon: ScrollText },
   { to: '/platform/security', label: 'Security', icon: KeyRound },
 ];
+
+function railNavClass({ isActive }: { isActive: boolean }): string {
+  return `flex items-center gap-2.5 whitespace-nowrap rounded-[var(--radius-md)] px-3 py-2 text-sm font-medium transition-colors ${
+    isActive
+      ? 'bg-[var(--rail-hover)] text-[var(--rail-text)] shadow-[inset_2px_0_0_var(--signal)]'
+      : 'text-[var(--rail-muted)] hover:bg-[var(--rail-hover)] hover:text-[var(--rail-text)]'
+  }`;
+}
 
 function navClass({ isActive }: { isActive: boolean }): string {
   return `flex items-center gap-2.5 whitespace-nowrap rounded-[var(--radius-md)] px-3 py-2 text-sm font-medium transition-colors ${
@@ -52,23 +58,11 @@ function navClass({ isActive }: { isActive: boolean }): string {
   }`;
 }
 
-function OpenAlertCount({ to, count }: { to: string; count: number }) {
-  if (to !== '/platform/alerts' || count === 0) return null;
-  return (
-    <Badge variant="danger" size="xs">
-      {count}
-      <span className="sr-only"> open</span>
-    </Badge>
-  );
-}
-
 export default function PlatformShell() {
   const navigate = useNavigate();
   const me = useSaMe();
   const logout = useSaLogout();
   const ai = useAiControl();
-  const alerts = useAlertSummary().data;
-  const openAlerts = alerts ? alerts.critical + alerts.warning : 0;
   const aiMode = ai.data?.mode ?? 'default';
   const { theme, toggleTheme } = useTheme();
 
@@ -88,24 +82,23 @@ export default function PlatformShell() {
 
   return (
     <div className="flex min-h-screen w-full bg-[var(--bg)] text-[var(--text)]">
-      <aside className="hidden w-56 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] md:flex">
-        <div className="flex h-14 items-center gap-2.5 border-b border-[var(--border)] px-4">
-          <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-lg)] bg-[var(--warning-soft)] text-[var(--warning)]">
+      <aside className="console-rail sticky top-0 hidden h-screen w-56 shrink-0 flex-col md:flex">
+        <div className="flex h-14 items-center gap-2.5 border-b border-[var(--rail-line)] px-4">
+          <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] bg-[var(--signal)] text-white shadow-[inset_0_-2px_0_rgba(0,0,0,0.25)]">
             <ShieldCheck className="h-4 w-4" />
           </div>
           <div className="min-w-0">
-            <span className="block text-sm font-bold tracking-tight">OpsMind</span>
-            <span className="block text-[10px] font-medium uppercase tracking-wider text-[var(--warning)]">
+            <span className="block font-display text-[15px] font-bold tracking-tight">OpsMind</span>
+            <span className="block font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-[#ff9a7d]">
               Platform admin
             </span>
           </div>
         </div>
-        <nav aria-label="Platform" className="flex-1 space-y-1 p-3">
+        <nav aria-label="Platform" className="flex-1 space-y-0.5 overflow-y-auto p-3">
           {PLATFORM_NAV.map(({ to, label, icon: Icon, end }) => (
-            <NavLink key={to} to={to} end={end} className={navClass}>
+            <NavLink key={to} to={to} end={end} className={railNavClass}>
               <Icon className="h-4 w-4 shrink-0" />
               {label}
-              <OpenAlertCount to={to} count={openAlerts} />
             </NavLink>
           ))}
         </nav>
@@ -147,22 +140,11 @@ export default function PlatformShell() {
               <NavLink key={to} to={to} end={end} className={navClass}>
                 <Icon className="h-4 w-4 shrink-0" />
                 {label}
-                <OpenAlertCount to={to} count={openAlerts} />
               </NavLink>
             ))}
           </nav>
         </header>
-        <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6">
-          {alerts && alerts.critical > 0 && (
-            <div className="mb-4">
-              <Alert kind="error">
-                Critical: {alerts.critical_kinds.map(alertLabel).join('; ')}.{' '}
-                <Link to="/platform/alerts" className="underline">
-                  Open Alerts
-                </Link>
-              </Alert>
-            </div>
-          )}
+        <main className="reveal-page mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6">
           {aiMode !== 'default' && (
             <div className="mb-4">
               <Alert kind={aiMode === 'all_off' ? 'error' : 'warning'}>

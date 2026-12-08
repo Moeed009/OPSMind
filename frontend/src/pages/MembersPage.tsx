@@ -53,13 +53,11 @@ import {
   useToast,
 } from '../components/kit';
 
-type AssignableRole = 'admin' | 'builder' | 'reviewer' | 'viewer';
+type AssignableRole = 'admin' | 'viewer';
 
 const INVITE_ROLES: { value: AssignableRole; label: string }[] = [
-  { value: 'viewer', label: 'Viewer' },
-  { value: 'reviewer', label: 'Reviewer' },
-  { value: 'builder', label: 'Builder' },
-  { value: 'admin', label: 'Admin' },
+  { value: 'viewer', label: 'Member — Assign department roles after joining' },
+  { value: 'admin', label: 'Admin — Full company & department access' },
 ];
 
 const DEPT_ROLES: { value: DepartmentRole; label: string }[] = [
@@ -69,8 +67,12 @@ const DEPT_ROLES: { value: DepartmentRole; label: string }[] = [
   { value: 'admin', label: 'Admin' },
 ];
 
-const REVIEWER_TOOLTIP =
-  'Reviewers approve, edit or reject AI actions in department approvals.';
+const COMPANY_ROLE_TOOLTIP =
+  'Company roles are Admin (full workspace access) or Member (access is granted per department via Admin, Builder, Reviewer, or Viewer roles).';
+
+function companyRoleLabel(role: Role): string {
+  return role === 'viewer' ? 'Member' : role;
+}
 
 function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString();
@@ -100,7 +102,7 @@ export function MembersPage() {
 
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteRole, setInviteRole] = useState<AssignableRole>('builder');
+  const [inviteRole, setInviteRole] = useState<AssignableRole>('viewer');
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [inviteBanner, setInviteBanner] = useState<InvitationCreated | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -118,9 +120,7 @@ export function MembersPage() {
   const invitations = invitationsQuery.data ?? [];
   const departments = departmentsQuery.data ?? [];
 
-  const assignableTenantRoles: Role[] = isOwner
-    ? ['admin', 'builder', 'reviewer', 'viewer']
-    : ['builder', 'reviewer', 'viewer'];
+  const assignableTenantRoles: Role[] = isOwner ? ['admin', 'viewer'] : ['viewer'];
 
   function openAssignDialog(member: Member) {
     setAssignMember(member);
@@ -170,14 +170,14 @@ export function MembersPage() {
       });
       setInviteBanner(created);
       setInviteEmail('');
-      setInviteRole('builder');
+      setInviteRole('viewer');
       setInviteOpen(false);
       setActiveTab('invitations');
       const isFailed = created.email_sent === false && created.email_status === 'failed';
       toast({
         variant: isFailed ? 'warning' : 'success',
         title: created.email_sent ? 'Invitation email sent' : 'Invitation created',
-        description: `Invited ${created.email} as ${created.role}.`,
+        description: `Invited ${created.email} as ${companyRoleLabel(created.role)}.`,
       });
     } catch (err) {
       setInviteError(getErrorMessage(err));
@@ -366,10 +366,10 @@ export function MembersPage() {
                       <TableHead>
                         <span className="inline-flex items-center gap-1">
                           Company role
-                          <Tooltip content={REVIEWER_TOOLTIP}>
+                          <Tooltip content={COMPANY_ROLE_TOOLTIP}>
                             <button
                               type="button"
-                              aria-label="About reviewer role"
+                              aria-label="About company roles"
                               className="text-[var(--text-subtle)] hover:text-[var(--text)]"
                             >
                               <HelpCircle className="h-3.5 w-3.5" />
@@ -414,14 +414,17 @@ export function MembersPage() {
                                 disabled={changeRole.isPending}
                                 className="h-8 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-2 text-[13px] capitalize text-[var(--text)] hover:border-[var(--border-hover)] focus:border-[var(--primary)] focus:outline-none focus:ring-[3px] focus:ring-[var(--primary-glow)]"
                               >
-                                {assignableTenantRoles.map((r) => (
+                                {(assignableTenantRoles.includes(m.role)
+                                  ? assignableTenantRoles
+                                  : [m.role, ...assignableTenantRoles]
+                                ).map((r) => (
                                   <option key={r} value={r}>
-                                    {r}
+                                    {companyRoleLabel(r)}
                                   </option>
                                 ))}
                               </select>
                             ) : (
-                              <RoleBadge role={m.role} />
+                              <RoleBadge role={m.role} scope="company" />
                             )}
                           </TableCell>
                           <TableCell>
@@ -496,7 +499,7 @@ export function MembersPage() {
                             </p>
                             <p className="truncate text-xs text-[var(--text-muted)]">{m.email}</p>
                           </div>
-                          <RoleBadge role={m.role} />
+                          <RoleBadge role={m.role} scope="company" />
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           {m.departments && m.departments.length > 0 ? (
@@ -524,9 +527,12 @@ export function MembersPage() {
                                 disabled={changeRole.isPending}
                                 className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text)]"
                               >
-                                {assignableTenantRoles.map((r) => (
+                                {(assignableTenantRoles.includes(m.role)
+                                  ? assignableTenantRoles
+                                  : [m.role, ...assignableTenantRoles]
+                                ).map((r) => (
                                   <option key={r} value={r}>
-                                    {r}
+                                    {companyRoleLabel(r)}
                                   </option>
                                 ))}
                               </select>
@@ -612,7 +618,7 @@ export function MembersPage() {
                             {inv.email}
                           </TableCell>
                           <TableCell>
-                            <RoleBadge role={inv.role} />
+                            <RoleBadge role={inv.role} scope="company" />
                           </TableCell>
                           <TableCell className="whitespace-nowrap text-[13px] text-[var(--text-muted)]">
                             {formatDate(inv.expires_at)}
@@ -648,7 +654,7 @@ export function MembersPage() {
                               Expires {formatDate(inv.expires_at)}
                             </p>
                           </div>
-                          <RoleBadge role={inv.role} />
+                          <RoleBadge role={inv.role} scope="company" />
                         </div>
                         {canManage && (
                           <div className="flex items-center justify-end pt-1">
@@ -697,10 +703,10 @@ export function MembersPage() {
               >
                 Company role
               </label>
-              <Tooltip content={REVIEWER_TOOLTIP}>
+              <Tooltip content={COMPANY_ROLE_TOOLTIP}>
                 <button
                   type="button"
-                  aria-label="About reviewer role"
+                  aria-label="About company roles"
                   className="text-[var(--text-subtle)] hover:text-[var(--text)]"
                 >
                   <HelpCircle className="h-3.5 w-3.5" />
@@ -764,10 +770,10 @@ export function MembersPage() {
               >
                 Department role
               </label>
-              <Tooltip content={REVIEWER_TOOLTIP}>
+              <Tooltip content={COMPANY_ROLE_TOOLTIP}>
                 <button
                   type="button"
-                  aria-label="About reviewer role"
+                  aria-label="About company roles"
                   className="text-[var(--text-subtle)] hover:text-[var(--text)]"
                 >
                   <HelpCircle className="h-3.5 w-3.5" />

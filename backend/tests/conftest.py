@@ -1,12 +1,3 @@
-"""Hard pytest safety guard and isolated test-DB wiring.
-
-At pytest session start (before any test runs or touches a database):
-- Requires TEST_DATABASE_URL and TEST_APP_DATABASE_URL (NEVER falls back to DATABASE_URL).
-- Host MUST be localhost or 127.0.0.1.
-- Database name MUST be 'opsmind_test'.
-- Must NOT match the real DATABASE_URL / APP_DATABASE_URL in backend/.env.
-If any check fails, pytest aborts immediately with a clear error message.
-"""
 from __future__ import annotations
 
 import os
@@ -18,14 +9,10 @@ import pytest
 ALLOWED_TEST_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1"})
 REQUIRED_TEST_DB_NAME = "opsmind_test"
 
-# Throwaway test-only AES-256 key (base64 of b"opsmind-test-only-32-byte-key-01")
 TEST_ENCRYPTION_KEY_ID = "test-v1"
 TEST_ENCRYPTION_KEYS_JSON = '{"test-v1":"b3BzbWluZC10ZXN0LW9ubHktMzItYnl0ZS1rZXktMDE="}'
 TEST_SUPERADMIN_JWT_SECRET = "opsmind-test-only-superadmin-jwt-secret-32bytes!"
 
-# All external provider / OAuth / SMTP / third-party secret env vars that must be
-# force-blanked in tests so `.env` values never leak into `get_settings()` or trigger
-# real outbound network calls during test runs.
 HERMETIC_BLANK_ENV_VARS: tuple[str, ...] = (
     "GROQ_API_KEY",
     "GEMINI_API_KEY",
@@ -67,7 +54,6 @@ def _parse_db_target(url: str) -> tuple[str, int, str]:
 
 
 def _read_dotenv_urls() -> tuple[str, str]:
-    """Read real DATABASE_URL and APP_DATABASE_URL from backend/.env without logging values."""
     env_path = pathlib.Path(__file__).resolve().parent.parent / ".env"
     if not env_path.exists():
         return ("", "")
@@ -94,7 +80,6 @@ def assert_safe_test_db_urls(
     real_db_url: str = "",
     real_app_db_url: str = "",
 ) -> None:
-    """Enforce that test DB URLs are explicitly provided, local-only, and target opsmind_test."""
     if not (test_db_url or "").strip() or not (test_app_db_url or "").strip():
         raise RuntimeError(
             "REFUSING TO RUN TESTS: TEST_DATABASE_URL and TEST_APP_DATABASE_URL must both be set "
@@ -176,19 +161,12 @@ def pytest_configure(config: pytest.Config) -> None:  # noqa: ARG001
     ):
         platform_session_mod.get_platform_session_factory.cache_clear()
 
-    # Reset global `ai_service` singleton so it never retains keys loaded before pytest_configure
     global_ai_service.api_key = ""
     global_ai_service.registry = ProviderRegistry(gemini_api_key="", groq_api_key="")
 
 
 @pytest.fixture(autouse=True)
 def _hermetic_ai_providers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ensure DepartmentAiService defaults to deterministic in-memory FakeProvider in tests.
-
-    Tests that explicitly pass `DepartmentAiService(providers=...)` or instantiate
-    `GroqHttpProvider`/`GeminiHttpProvider` directly with a mock `httpx.AsyncClient`
-    are unaffected.
-    """
     from app.ai.providers.dept_providers import FakeProvider
     from app.ai.services import dept_ai_service as dept_ai_mod
 
@@ -207,12 +185,6 @@ def _hermetic_ai_providers(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _block_outbound_http_transport(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hard transport-level network guard: fail immediately if any test attempts a real outbound HTTP request.
-
-    In-memory transports (`httpx.MockTransport`, `httpx.ASGITransport`, FastAPI `TestClient`)
-    use their own transport classes and are unaffected. Only real socket transports
-    (`httpx.HTTPTransport` and `httpx.AsyncHTTPTransport`) are intercepted.
-    """
     import httpx
 
     orig_sync_handle = httpx.HTTPTransport.handle_request

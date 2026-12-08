@@ -1,31 +1,3 @@
-"""Clean up leftover HR/Marketing departments and re-type mislabeled departments.
-
-Revision ID: e5f6a7b8c9d0
-Revises: d4e5f6a7b8c9
-Create Date: 2026-11-19 18:00:00.000000
-
-NOTE: DO NOT APPLY until operator confirms.
-1. Matches strictly by `department_type = 'operations'` AND exact `template_key` / `code`
-   (NEVER by fuzzy `LOWER(name) LIKE '%...%'`), so unrelated departments such as
-   "Sales Ops" (`code='sales-ops'`) or "Marketing Analytics" (`code='marketing-analytics'`)
-   are never touched.
-2. Logs pre-flight affected row counts (`RAISE NOTICE`) before making any writes and
-   ABORTS (`RAISE EXCEPTION`) if the number of rows to delete exceeds 1 or the number
-   of rows to re-type exceeds 3 (matching the read-only audit cap).
-3. Leftover HR/Marketing rows (`code` or `template_key` in `('hr', 'marketing')`,
-   `department_type = 'operations'`) with zero execution history are deleted in
-   FK-safe order (wiping connection credentials first); any with execution history
-   are archived with published workflows paused.
-4. Mislabeled active departments (`department_type = 'operations'` with exact
-   `template_key` or `code` in `('support', 'finance', 'sales', 'legal')`) are
-   re-typed to their canonical approved `department_type` without altering `name`
-   or `code`.
-
-IRREVERSIBLE DATA CHANGE:
-`downgrade()` is a no-op. It CANNOT restore deleted HR/Marketing departments or
-their dependents, and it CANNOT restore previous `department_type` values for
-re-typed departments.
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -250,7 +222,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Irreversible data cleanup migration:
-    # Downgrade CANNOT restore deleted HR/Marketing departments/dependents or
-    # previous department_type values for re-typed departments.
     pass

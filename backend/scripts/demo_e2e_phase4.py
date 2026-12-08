@@ -1,4 +1,3 @@
-"""End-to-end local demonstration of Phase 4: schedule trigger -> AI -> approval -> action (FakeProvider, rolled back cleanly)."""
 from __future__ import annotations
 
 import json
@@ -77,12 +76,10 @@ def main() -> None:
         submit_workflow_for_review(db, tenant_id=t.id, user_id=owner.id, tenant_role=Role.OWNER, department_id=dept.id, workflow_id=wf.id)
         activate_department_workflow(db, tenant_id=t.id, user_id=owner.id, tenant_role=Role.OWNER, department_id=dept.id, workflow_id=wf.id)
 
-        # 1. Schedule trigger enqueues run at 09:00 Asia/Karachi (04:00 UTC)
         runs = enqueue_due_scheduled_runs(db, now_utc=datetime(2026, 11, 17, 4, 0, tzinfo=UTC), grace_minutes=15)
         run = next(r for r in runs if r.workflow_id == wf.id)
         print(f"1) Scheduled run queued: id={run.id} scheduled_for={run.scheduled_for.isoformat()} status={run.status.value}")
 
-        # 2. Executor runs AI node then pauses at Approval node
         action_registry.ActionDispatcher.dispatch = staticmethod(
             lambda **kw: ActionResult(success=True, action_type=kw["action_type"], external_ref="demo_msg_1", response_data={"sent": True})
         )
@@ -90,7 +87,6 @@ def main() -> None:
         execute_department_run(db, run.id, ai_service=ai_svc)
         print(f"2) After AI + Approval gate: run.status={run.status.value}")
 
-        # 3. Reviewer approves -> Executor resumes and runs Action node
         approval = db.scalar(select(WorkflowApproval).where(WorkflowApproval.run_id == run.id))
         assert approval is not None
         decide_workflow_approval(db, tenant_id=t.id, user_id=reviewer.id, tenant_role=Role.VIEWER, department_id=dept.id, approval_id=approval.id, decision="approve", comment="Approved!", ai_service=ai_svc)

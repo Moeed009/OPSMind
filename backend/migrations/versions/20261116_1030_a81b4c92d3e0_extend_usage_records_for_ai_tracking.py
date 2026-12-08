@@ -1,9 +1,3 @@
-"""extend usage_records with AI task telemetry columns
-
-Revision ID: a81b4c92d3e0
-Revises: f62c3a95d7b1
-Create Date: 2026-11-16 10:30:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa

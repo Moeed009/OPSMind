@@ -1,4 +1,3 @@
-"""Tenant-isolated AI usage tracker and concurrent budget limit enforcer."""
 from __future__ import annotations
 
 import logging
@@ -36,7 +35,6 @@ def _get_tenant_lock(tenant_id: uuid.UUID | str) -> threading.Lock:
 
 
 class UsageTracker:
-    """Tracks AI token/cost telemetry per tenant and enforces monthly budget caps safely under concurrency."""
 
     @classmethod
     def set_in_memory_cap(cls, tenant_id: uuid.UUID | str, cap_usd: Decimal | float | str) -> None:
@@ -58,7 +56,6 @@ class UsageTracker:
 
     @classmethod
     def get_monthly_spend(cls, db: Session | None, tenant_id: uuid.UUID) -> tuple[Decimal, Decimal]:
-        """Returns (current_month_spend_usd, monthly_cap_usd) for the tenant."""
         settings = get_settings()
         default_cap = Decimal(str(settings.ai_default_monthly_budget_usd))
         key = str(tenant_id)
@@ -66,8 +63,6 @@ class UsageTracker:
         if db is None:
             return _IN_MEMORY_SPEND.get(key, Decimal("0.000000")), _IN_MEMORY_CAP.get(key, default_cap)
 
-        # F3-04: plain read. A FOR UPDATE here was held until the run committed, i.e. across the
-        # whole LLM call, serializing every AI call and Stripe webhook for the tenant.
         tenant = db.scalar(select(Tenant).where(Tenant.id == tenant_id))
         cap = (
             Decimal(str(tenant.monthly_ai_cost_cap_usd))

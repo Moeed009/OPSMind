@@ -45,7 +45,6 @@ def get_current_user(
 CurrentUser = Annotated[AuthUser, Depends(get_current_user)]
 
 def get_user_db(user: CurrentUser) -> Iterator[Session]:
-    """One transaction per request, with the RLS user context already set."""
     with get_session_factory()() as session, session.begin():
         set_rls_context(session, user_id=user.id)
         yield session

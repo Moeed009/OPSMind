@@ -41,8 +41,6 @@ class Connection(UUIDPrimaryKeyMixin, TimestampMixin, TenantScopedMixin, Base):
             name="provider",
         ),
         Index("ix_connections_tenant_id_department_id", "tenant_id", "department_id"),
-        # F1-11: NULL department_id is "distinct" in the unique key above, so enforce one live
-        # company-wide connection per account with a partial unique index.
         Index(
             "uq_connections_company_wide_account",
             "tenant_id",

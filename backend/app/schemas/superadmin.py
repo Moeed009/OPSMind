@@ -1,4 +1,3 @@
-"""Explicit Pydantic response/request whitelists for the platform Super Admin API."""
 from __future__ import annotations
 
 import uuid
@@ -21,11 +20,12 @@ class Paginated[T](_Out):
     page_size: int
 
 
-# ---------------------------------------------------------------- companies
 class CompanySummary(_Out):
     id: uuid.UUID
     name: str
     slug: str
+    owner_name: str | None = None
+    owner_email: str | None = None
     region: str
     plan: str
     status: str
@@ -40,9 +40,31 @@ class CompanySummary(_Out):
 class SubscriptionSummary(_Out):
     plan: str
     status: str
+    amount_minor: int | None = None
+    currency: str | None = None
+    billing_interval: str | None = None
+    started_at: datetime | None = None
+    current_period_start: datetime | None = None
     current_period_end: datetime | None = None
+    next_billing_at: datetime | None = None
+    ended_at: datetime | None = None
+    trial_start: datetime | None = None
+    trial_end: datetime | None = None
     cancel_at_period_end: bool = False
+    stripe_customer_id: str | None = None
+    stripe_subscription_id: str | None = None
     has_stripe_subscription: bool = False
+
+
+class CompanyConnectionOut(_Out):
+    id: uuid.UUID
+    provider: str
+    display_name: str | None = None
+    external_account_id: str | None = None
+    department_id: uuid.UUID | None = None
+    status: str
+    last_health_check_at: datetime | None = None
+    last_error: str | None = None
 
 
 class CompanyStats(_Out):
@@ -121,7 +143,6 @@ class PurgeResult(_Out):
     storage_objects_failed: int = 0
 
 
-# -------------------------------------------------------------------- users
 class UserMembershipOut(_Out):
     tenant_id: uuid.UUID
     tenant_name: str
@@ -144,12 +165,6 @@ class UserActionRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
 
 
-# --------------------------------------------------------------- monitoring
-class CountPair(_Out):
-    total: int = 0
-    active: int = 0
-
-
 class OverviewOut(_Out):
     companies_total: int
     companies_active: int
@@ -167,40 +182,6 @@ class OverviewOut(_Out):
     ai_tokens_month: int
     ai_cost_usd_month: float
     storage_bytes: int
-
-
-class RunTrendPoint(_Out):
-    day: str
-    succeeded: int
-    failed: int
-    other: int
-
-
-class FailedRunOut(_Out):
-    run_id: uuid.UUID
-    tenant_id: uuid.UUID
-    tenant_name: str
-    workflow_id: uuid.UUID | None = None
-    status: str
-    error: str | None = None
-    finished_at: datetime | None = None
-    created_at: datetime
-
-
-class CompanyRunBreakdown(_Out):
-    tenant_id: uuid.UUID
-    tenant_name: str
-    total: int
-    succeeded: int
-    failed: int
-
-
-class WorkflowsMonitoringOut(_Out):
-    days: int
-    executions_by_status: dict[str, int]
-    trend: list[RunTrendPoint]
-    recent_failed: list[FailedRunOut]
-    by_company: list[CompanyRunBreakdown]
 
 
 class AiUsageRow(_Out):
@@ -292,7 +273,6 @@ class SecurityLogOut(_Out):
     details: dict
 
 
-# ---------------------------------------------------------------- operations
 class OpsRunOut(_Out):
     run_id: uuid.UUID
     tenant_id: uuid.UUID
@@ -359,19 +339,6 @@ class AiControlOut(_Out):
     gemini_configured: bool
 
 
-class StorageJobOut(_Out):
-    """Never includes the file path."""
-
-    id: uuid.UUID
-    former_tenant_id: uuid.UUID
-    status: str
-    attempts: int
-    next_attempt_at: datetime
-    last_error: str | None = None
-    created_at: datetime
-
-
-# ---------------------------------------------------------------- alerts
 class AlertOut(_Out):
     id: uuid.UUID
     kind: str
@@ -392,3 +359,63 @@ class AlertSummaryOut(_Out):
     acknowledged: int
     critical_kinds: list[str]
     infra_checked: bool
+
+
+class BillingOverviewOut(_Out):
+    stripe_mode: Literal["test", "unconfigured", "live_blocked"]
+    test_mode_enforced: bool = True
+    total_companies: int
+    active_subscriptions: int
+    trialing_subscriptions: int
+    past_due_subscriptions: int
+    canceled_subscriptions: int
+    no_subscription_companies: int
+    total_subscription_value_minor: int
+    currency: str = "usd"
+
+
+class CompanyBillingRowOut(_Out):
+    tenant_id: uuid.UUID
+    company_name: str
+    company_slug: str
+    company_status: str
+    owner_email: str | None = None
+    subscription: SubscriptionSummary | None = None
+
+
+class BillingInvoiceOut(_Out):
+    id: uuid.UUID
+    stripe_invoice_id: str
+    stripe_subscription_id: str | None = None
+    number: str | None = None
+    status: str
+    currency: str
+    amount_due: int
+    amount_paid: int
+    amount_refunded: int = 0
+    period_start: datetime | None = None
+    period_end: datetime | None = None
+    invoiced_at: datetime
+    paid_at: datetime | None = None
+    hosted_invoice_url: str | None = None
+
+
+class CompanyBillingDetailOut(_Out):
+    stripe_mode: Literal["test", "unconfigured", "live_blocked"]
+    test_mode_enforced: bool = True
+    tenant_id: uuid.UUID
+    company_name: str
+    company_slug: str
+    company_status: str
+    owner_name: str | None = None
+    owner_email: str | None = None
+    current_subscription: SubscriptionSummary | None = None
+    subscription_history: list[SubscriptionSummary] = Field(default_factory=list)
+    invoices: list[BillingInvoiceOut] = Field(default_factory=list)
+
+
+class BillingSyncResultOut(_Out):
+    tenant_id: uuid.UUID
+    subscriptions_synced: int
+    invoices_synced: int
+    stripe_customer_id: str | None = None

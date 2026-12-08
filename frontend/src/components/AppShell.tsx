@@ -92,7 +92,7 @@ function NavRow({
         collapsed ? 'justify-center' : 'px-2.5'
       } ${
         active
-          ? 'bg-[var(--surface)] font-medium text-[var(--text)] shadow-[var(--shadow-sm)] ring-1 ring-[var(--border)]'
+          ? 'bg-[var(--surface)] font-medium text-[var(--text)] shadow-[inset_2px_0_0_var(--signal),var(--shadow-xs)] ring-1 ring-[var(--border)]'
           : 'text-[var(--text-muted)] hover:bg-[color-mix(in_srgb,var(--text)_5%,transparent)] hover:text-[var(--text)]'
       }`}
     >
@@ -144,7 +144,7 @@ function SidebarNav({
       {NAV_GROUPS.map((group) => (
         <div key={group.label}>
           {!collapsed && (
-            <p className="px-2.5 pb-1.5 text-xs font-medium text-[var(--text-subtle)]">{group.label}</p>
+            <p className="px-2.5 pb-1.5 font-mono text-[10.5px] font-medium uppercase tracking-[0.1em] text-[var(--text-subtle)]">{group.label}</p>
           )}
           <ul className="space-y-0.5">
             {group.items
@@ -228,7 +228,6 @@ export default function AppShell() {
 
   const displayName = me?.full_name || me?.email || 'User';
 
-  // Full-bleed studio layout for workflow canvas pages
   const isCanvasRoute = /^\/departments\/[^/]+\/workflows\/[^/]+/.test(location.pathname);
 
   const commandPages = NAV_GROUPS.flatMap((group) => group.items).filter(
@@ -348,7 +347,7 @@ export default function AppShell() {
                         </p>
                         <p className="truncate text-xs text-[var(--text-muted)]">{me?.email}</p>
                       </div>
-                      {active && <RoleBadge role={active.role} />}
+                      {active && <RoleBadge role={active.role} scope="company" />}
                     </div>
                     <DropdownMenu.Separator className="my-1 h-px bg-[var(--border)]" />
                     {isAdminOrOwner && (
@@ -401,7 +400,11 @@ export default function AppShell() {
                 <Avatar name={displayName} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[13px] font-medium text-[var(--text)]">{displayName}</p>
-                  {active && <p className="text-xs capitalize text-[var(--text-muted)]">{active.role}</p>}
+                  {active && (
+                    <p className="text-xs capitalize text-[var(--text-muted)]">
+                      {active.role === 'viewer' ? 'Member' : active.role}
+                    </p>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -421,7 +424,7 @@ export default function AppShell() {
           className={
             isCanvasRoute
               ? 'flex w-full min-w-0 flex-1 flex-col'
-              : 'ws-fade mx-auto w-full min-w-0 max-w-[1240px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8'
+              : 'reveal-page mx-auto w-full min-w-0 max-w-[1240px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8'
           }
         >
           <Outlet />

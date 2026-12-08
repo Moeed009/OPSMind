@@ -1,8 +1,3 @@
-"""F1-04 / F2-04 / F2-06 regressions for run execution integrity.
-
-DB-backed with committed data and separate sessions (like a real Celery worker), because the
-original bugs only appear when a transaction is rolled back and the task is retried.
-"""
 from __future__ import annotations
 
 import uuid
@@ -79,7 +74,6 @@ def _cleanup(engine, tenant_id):
 
 
 def _worker_attempt(engine, tenant_id, run_id):
-    """One Celery attempt: checkpoint commits per step; an exception rolls back the rest."""
     with Session(engine, expire_on_commit=False) as db:
         set_rls_context(db, tenant_id=tenant_id)
 
@@ -112,14 +106,13 @@ def test_celery_retry_resumes_after_committed_steps_without_repeating_actions(en
         with patch("app.workflows.dept_executor.execute_registered_action", side_effect=fake_action):
             with pytest.raises(ConnectionError):
                 _worker_attempt(engine, tenant_id, run_id)
-            # act_1 was committed by the checkpoint; the run is still claimable.
             with Session(engine) as db:
                 assert db.get(Run, run_id).status == RunStatus.RUNNING
                 assert [s.node_id for s in db.scalars(select(RunStep).where(RunStep.run_id == run_id))] == ["act_1"]
 
             assert _worker_attempt(engine, tenant_id, run_id) == RunStatus.SUCCEEDED
 
-        assert calls == ["act_1", "act_2", "act_2"], calls  # act_1 executed exactly once
+        assert calls == ["act_1", "act_2", "act_2"], calls
         with Session(engine) as db:
             steps = db.scalars(select(RunStep).where(RunStep.run_id == run_id).order_by(RunStep.step_index)).all()
             assert [(s.step_index, s.node_id) for s in steps] == [(0, "act_1"), (1, "act_2")]
@@ -149,8 +142,6 @@ def test_run_in_archived_department_is_cancelled_not_executed(engine):
 
 
 def test_inline_execution_error_marks_run_failed_instead_of_rolling_back(engine):
-    """F2-06: inline (HTTP) callers get a FAILED run, so completed actions keep their state and a
-    client retry cannot re-send them."""
     tenant_id, run_id = _seed(engine)
 
     def fake_action(db, *, action_key, node_id=None, **kwargs):
@@ -162,10 +153,10 @@ def test_inline_execution_error_marks_run_failed_instead_of_rolling_back(engine)
         with Session(engine) as db, db.begin():
             set_rls_context(db, tenant_id=tenant_id)
             with patch("app.workflows.dept_executor.execute_registered_action", side_effect=fake_action):
-                run = execute_department_run(db, run_id)  # no checkpoint = inline path
+                run = execute_department_run(db, run_id)
             assert run.status == RunStatus.FAILED
             assert "unexpected provider crash" in (run.error or "")
-        with Session(engine) as db:  # committed, not rolled back
+        with Session(engine) as db:
             steps = {s.node_id: s.status.value for s in db.scalars(select(RunStep).where(RunStep.run_id == run_id))}
             assert steps == {"act_1": "completed", "act_2": "failed"}
     finally:

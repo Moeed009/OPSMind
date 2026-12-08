@@ -34,7 +34,6 @@ def _is_slug_conflict(exc: IntegrityError) -> bool:
     return getattr(diag, "constraint_name", None) == "uq_tenants_slug"
 
 def ensure_user(db: Session, user: AuthUser) -> User:
-    """Return the locked local profile row for `user`, creating it on first use."""
     assert_not_super_admin(db, user_id=user.id, email=user.email)
     if user.email:
         db.execute(
@@ -70,7 +69,6 @@ def _insert_tenant(db: Session, tenant_id: uuid.UUID, payload: TenantCreate) -> 
     raise HTTPException(status.HTTP_409_CONFLICT, "This slug is already taken")
 
 def create_tenant(db: Session, user: AuthUser, payload: TenantCreate) -> TenantOut:
-    """Create a tenant owned by `user`, enforcing the per-user company limit."""
     row = ensure_user(db, user)
     if not row.is_active:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "User is inactive")

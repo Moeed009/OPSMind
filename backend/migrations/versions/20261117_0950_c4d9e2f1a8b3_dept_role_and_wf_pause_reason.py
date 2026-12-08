@@ -1,9 +1,3 @@
-"""add nullable department_members.role and workflow_versions.pause_reason
-
-Revision ID: c4d9e2f1a8b3
-Revises: b93c5d81e4f2
-Create Date: 2026-11-17 09:50:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa

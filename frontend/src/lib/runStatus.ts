@@ -1,6 +1,5 @@
 import type { StatusTone } from '../components/kit';
 
-/** Display tone for run and run-step statuses across both run APIs. */
 export function runTone(status: string): StatusTone {
   switch (status) {
     case 'succeeded':

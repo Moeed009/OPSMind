@@ -1,18 +1,3 @@
-"""Remove Stripe as a connector provider (Stripe billing is unaffected).
-
-Revision ID: h2c3d4e5f6a8
-Revises: g1b2c3d4e5f7
-Create Date: 2026-12-01 18:00:00.000000
-
-- Pauses published/testing workflow versions that still contain a `stripe.*` action node.
-- Revokes Stripe connections referenced by action_logs/events and wipes their credentials.
-- Deletes unreferenced Stripe connections.
-- Drops 'stripe' from ck_connections_provider so a live Stripe connection cannot exist again.
-
-Composio-managed Stripe accounts are NOT disconnected on the Composio side by this migration;
-disconnect them in the Composio dashboard. `downgrade()` restores the constraint only; deleted
-rows, wiped credentials and paused versions are not restored.
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -46,7 +31,6 @@ def _set_constraint(providers: str) -> None:
 
 
 def upgrade() -> None:
-    # 1. Pause live workflow versions that still call a Stripe action (it is no longer available).
     op.execute(
         """
         UPDATE workflow_versions wv
@@ -60,7 +44,6 @@ def upgrade() -> None:
           )
         """
     )
-    # 2. Revoke referenced Stripe connections and wipe their encrypted credentials.
     op.execute(
         """
         UPDATE connections
@@ -75,7 +58,6 @@ def upgrade() -> None:
           )
         """
     )
-    # 3. Delete unreferenced Stripe connections.
     op.execute(
         """
         DELETE FROM connections
@@ -84,7 +66,6 @@ def upgrade() -> None:
           AND NOT EXISTS (SELECT 1 FROM events ev WHERE ev.connection_id = connections.id)
         """
     )
-    # 4. A Stripe connection may only exist as a revoked, credential-less historical row.
     _set_constraint(_PROVIDERS_WITHOUT_STRIPE)
 
 

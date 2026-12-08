@@ -1,9 +1,3 @@
-"""Break-glass CLI to reset the singleton platform Super Admin's MFA state.
-
-Requires DB owner credentials via DATABASE_URL and an explicit confirmation flag
-(--confirm-reset-mfa). Clears TOTP state and recovery codes, revokes all active
-Super Admin sessions, and records a platform_security_logs audit entry.
-"""
 from __future__ import annotations
 
 import argparse
@@ -13,7 +7,6 @@ from pathlib import Path
 
 from sqlalchemy import delete, select
 
-# Allow running directly as `python scripts/reset_superadmin_mfa.py` from backend/
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
@@ -35,7 +28,6 @@ def reset_superadmin_mfa(
     reason: str = "break-glass MFA reset",
     settings: Settings | None = None,
 ) -> dict[str, object]:
-    """Clear Super Admin MFA + recovery codes, revoke all sessions, and log the action."""
     if not confirm:
         raise RuntimeError(
             "Refusing to reset Super Admin MFA without explicit confirmation "

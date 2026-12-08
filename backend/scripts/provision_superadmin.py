@@ -1,8 +1,3 @@
-"""Idempotent CLI/library to provision the single platform Super Admin from environment variables.
-
-Reads SUPERADMIN_EMAIL, SUPERADMIN_PASSWORD, and optional SUPERADMIN_FULL_NAME via Settings.
-Never prints, logs, or echoes passwords or secrets.
-"""
 from __future__ import annotations
 
 import pathlib
@@ -78,7 +73,6 @@ def provision_superadmin(
     auth_service: Any | None = None,
     session_factory: sessionmaker[Session] | None = None,
 ) -> dict[str, Any]:
-    """Create or verify the sole platform Super Admin row idempotently."""
     cfg = settings or get_settings()
     norm_email = _validate_credentials(cfg.superadmin_email, cfg.superadmin_password)
     full_name = (cfg.superadmin_full_name or "").strip() or None

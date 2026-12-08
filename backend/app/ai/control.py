@@ -1,4 +1,3 @@
-"""Platform-wide AI provider mode, set by the Super Admin. Embeddings are not affected."""
 from __future__ import annotations
 
 import logging
@@ -18,9 +17,8 @@ AI_MODES: frozenset[str] = frozenset(get_args(AiMode))
 
 
 def require_ai_mode(db: Session) -> AiMode:
-    """The current mode, read fresh for every AI step. Raises when AI is off or the mode is unreadable."""
     try:
-        # Savepoint: a failed read must leave the transaction usable to record the failed step.
+        
         with db.begin_nested():
             mode = db.scalar(select(PlatformAiControl.mode))
     except SQLAlchemyError as exc:

@@ -1,4 +1,3 @@
-"""Multi-tenant In-App Notification Service (fail-safe persistence)."""
 from __future__ import annotations
 
 import logging
@@ -101,7 +100,6 @@ def notify_user(
     severity: NotificationSeverity = "info",
     department_id: uuid.UUID | None = None,
 ) -> Notification | None:
-    """Create a single in-app notification for a user. Never raises into caller transactions."""
     try:
         if _category_for_type(type) is not None:
             membership = db.scalar(
@@ -145,7 +143,6 @@ def notify_roles(
     department_id: uuid.UUID | None = None,
     exclude_user_id: uuid.UUID | None = None,
 ) -> list[Notification]:
-    """Create in-app notifications for matching roles (department-scoped when department_id is set). Never raises."""
     role_list = list(roles)
     if not role_list:
         return []
@@ -217,38 +214,6 @@ def notify_roles(
     except Exception as exc:
         logger.warning("Failed to create role notifications for tenant %s: %s", tenant_id, exc)
         return []
-
-
-def notify_connector_problem(
-    db: Session,
-    *,
-    tenant_id: uuid.UUID,
-    department_id: uuid.UUID | None,
-    connection_id: uuid.UUID | str,
-    provider: str,
-    status: str,
-) -> list[Notification]:
-    """Notify owner/admin/dept-admins when a connector requires re-auth or enters error."""
-    is_reauth = "reauth" in str(status).lower()
-    notif_type = "connector_reauth" if is_reauth else "connector_error"
-    title = (
-        f"{provider.replace('_', ' ').title()} needs re-authorization"
-        if is_reauth
-        else f"{provider.replace('_', ' ').title()} connection error"
-    )
-    body = f"Connection {connection_id} entered '{status}' status. Please reconnect it to resume workflows."
-    link_url = f"/departments/{department_id}" if department_id else "/connectors"
-    return notify_roles(
-        db,
-        tenant_id=tenant_id,
-        roles=[Role.OWNER, Role.ADMIN],
-        type=notif_type,
-        severity="warning" if is_reauth else "error",
-        title=title,
-        body=body,
-        link_url=link_url,
-        department_id=department_id,
-    )
 
 
 def get_unread_count(

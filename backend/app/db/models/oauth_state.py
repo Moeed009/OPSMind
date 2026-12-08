@@ -1,4 +1,3 @@
-"""OAuthState model for single-use server-side OAuth nonces."""
 from __future__ import annotations
 
 import uuid

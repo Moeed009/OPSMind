@@ -1,8 +1,7 @@
-"""Super Admin emergency controls (/superadmin/ops/*)."""
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, status
 
@@ -24,7 +23,6 @@ def list_runs(
     tenant_id: TenantFilter = None,
     run_status: Annotated[RunStatus | None, Query(alias="status")] = None,
 ) -> S.Paginated[S.OpsRunOut]:
-    """Active runs, or runs in one status when `status` is given."""
     return svc.list_runs(
         ctx.db, tenant_id=tenant_id, run_status=run_status, page=pg.page, page_size=pg.page_size
     )
@@ -94,23 +92,3 @@ def set_ai_control(
     body: S.AiControlRequest, ctx: SuperAdminCtx, request: Request
 ) -> S.AiControlOut:
     return svc.set_ai_control(ctx.db, admin=ctx.admin, request=request, body=body)
-
-
-@router.get("/storage-cleanup", response_model=S.Paginated[S.StorageJobOut])
-def list_storage_jobs(
-    ctx: SuperAdminCtx,
-    pg: Pagination,
-    job_status: Annotated[Literal["pending", "dead"] | None, Query(alias="status")] = None,
-) -> S.Paginated[S.StorageJobOut]:
-    return svc.list_storage_jobs(
-        ctx.db, job_status=job_status, page=pg.page, page_size=pg.page_size
-    )
-
-
-@router.post("/storage-cleanup/{job_id}/retry", response_model=S.StorageJobOut)
-def retry_storage_job(
-    job_id: uuid.UUID, body: S.LifecycleRequest, ctx: SuperAdminCtx, request: Request
-) -> S.StorageJobOut:
-    return svc.retry_storage_job(
-        ctx.db, admin=ctx.admin, request=request, job_id=job_id, reason=body.reason
-    )

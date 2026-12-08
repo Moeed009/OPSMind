@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import logging
@@ -34,8 +33,6 @@ logger = logging.getLogger("opsmind.tasks")
 
 @lru_cache(maxsize=1)
 def _beat_engine():
-    """One pooled owner-role engine reused by every beat tick (F1-08) instead of a new engine
-    (and connection pool) per run. pool_pre_ping + pool_recycle survive pooler disconnects."""
     from sqlalchemy import create_engine
 
     from app.core.config import get_settings
@@ -66,15 +63,12 @@ def execute_workflow_run_task(
     input_data: dict[str, Any],
     event_id_str: str | None = None,
 ) -> dict[str, Any]:
-    """Background Celery task that executes a workflow DAG run with automated retries."""
     tenant_id = uuid.UUID(tenant_id_str)
     workflow_id = uuid.UUID(workflow_id_str)
     event_id = uuid.UUID(event_id_str) if event_id_str else None
 
     logger.info("Executing workflow run via Celery worker: wf=%s tenant=%s", workflow_id, tenant_id)
     factory = get_session_factory()
-    # The Celery task id is stable across retries, so it identifies "this" run: a retry reuses
-    # the Run created by the first attempt and resumes it instead of creating a duplicate run.
     run_idem_key = f"celery:{self.request.id}" if getattr(self.request, "id", None) else None
 
     with factory() as db:
@@ -143,7 +137,7 @@ def execute_workflow_run_task(
                 db.add(new_run)
                 db.flush()
                 run_id = new_run.id
-                _checkpoint()  # persist the run before any side effect
+                _checkpoint()
 
             run = execute_department_run(db, run_id, checkpoint=_checkpoint)
             result = {
@@ -168,7 +162,6 @@ def execute_workflow_run_task(
 
 
 def _mark_run_failed(tenant_id: uuid.UUID, run_id: uuid.UUID, exc: BaseException) -> None:
-    """After the final retry, record the failure so the run does not stay RUNNING forever."""
     from datetime import UTC, datetime
 
     from app.db.enums import RunStepStatus
@@ -196,7 +189,6 @@ def _mark_run_failed(tenant_id: uuid.UUID, run_id: uuid.UUID, exc: BaseException
 
 
 def _poll_composio_managed_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> dict[str, Any]:
-    """Poll a Composio-managed connection; never touches its status, enqueues runs after commit."""
     from app.services import composio_service
     from app.services.composio_polling import poll_composio_connection
 
@@ -237,7 +229,6 @@ def _poll_composio_managed_connection(tenant_id: uuid.UUID, connection_id: uuid.
     default_retry_delay=10,
 )
 def poll_connector_task(self, tenant_id_str: str, connection_id_str: str) -> dict[str, Any]:
-    """Background task to poll an authenticated connector for new inbound events."""
     from app.api.v1.connectors import _build_service
     from app.connectors.service import CONNECTIONS_MANAGE, CONNECTIONS_READ, Actor
 
@@ -252,7 +243,6 @@ def poll_connector_task(self, tenant_id_str: str, connection_id_str: str) -> dic
 
     with get_session_factory()() as _gate_db, _gate_db.begin():
         set_rls_context(_gate_db, tenant_id=tenant_id)
-        # Fail closed: a missing tenant is skipped exactly like a suspended/soft-deleted one.
         if not tenant_is_active(_gate_db, tenant_id):
             return {"connection_id": str(connection_id), "skipped": "tenant_not_active"}
 
@@ -350,7 +340,6 @@ def poll_connector_task(self, tenant_id_str: str, connection_id_str: str) -> dic
 
 @shared_task(name="opsmind.poll_all_connectors")
 def poll_all_connectors_task() -> dict[str, Any]:
-    """Periodic beat task that enqueues polling for all healthy tenant connections."""
     from sqlalchemy import select
     from sqlalchemy.orm import Session
 
@@ -385,7 +374,6 @@ def poll_all_connectors_task() -> dict[str, Any]:
     retry_jitter=True,
 )
 def run_department_workflow_task(self, tenant_id_str: str, run_id_str: str) -> dict[str, Any]:
-    """Execute a queued department workflow Run by ID."""
     from app.ai.exceptions import AIRateLimitError, AITimeoutError
     from app.workflows.dept_executor import execute_department_run
 
@@ -409,7 +397,6 @@ def run_department_workflow_task(self, tenant_id_str: str, run_id_str: str) -> d
             db.commit()
             return result
         except (AIRateLimitError, AITimeoutError, ConnectionError, TimeoutError) as exc:
-            # Committed steps (and their ActionLogs) survive; the retry resumes after them.
             db.rollback()
             if self.request.retries < self.max_retries:
                 raise self.retry(exc=exc) from exc
@@ -423,7 +410,6 @@ def run_department_workflow_task(self, tenant_id_str: str, run_id_str: str) -> d
 
 @shared_task(name="opsmind.schedule_department_workflows")
 def schedule_department_workflows_task() -> dict[str, Any]:
-    """Every-minute Celery Beat task: expire timed-out approvals, resume timers, and enqueue due scheduled runs."""
     from sqlalchemy.orm import Session
 
     from app.services.run_cancellation import settle_cancel_requests
@@ -434,7 +420,7 @@ def schedule_department_workflows_task() -> dict[str, Any]:
     to_dispatch: list[tuple[str, str]] = []
     expired_count = 0
     with Session(engine) as db, db.begin():
-        settle_cancel_requests(db)  # first, so a cancelled timer is not resumed below
+        settle_cancel_requests(db)
         expired_count = expire_pending_approvals(db)
         runs = enqueue_due_scheduled_runs(db)
         due_timers = resume_due_timer_runs(db)
@@ -449,7 +435,6 @@ def schedule_department_workflows_task() -> dict[str, Any]:
 
 @shared_task(name="opsmind.sync_connector_knowledge")
 def sync_connector_knowledge_task(tenant_id_str: str, connection_id_str: str) -> dict[str, Any]:
-    """Sync CRM/Invoicing/Drive records from a connection into the Knowledge Hub."""
     from app.services.knowledge_sync import sync_connector_to_knowledge_hub
 
     tenant_id = uuid.UUID(str(tenant_id_str))
@@ -466,7 +451,6 @@ def sync_connector_knowledge_task(tenant_id_str: str, connection_id_str: str) ->
 
 @shared_task(name="opsmind.platform_monitor")
 def platform_monitor_task() -> dict[str, int]:
-    """Beat: prove that Beat and a worker are alive, then refresh the platform alerts."""
     from sqlalchemy.orm import Session
 
     from app.services import platform_alerts
@@ -479,7 +463,6 @@ def platform_monitor_task() -> dict[str, int]:
 
 @shared_task(name="opsmind.process_storage_cleanup")
 def process_storage_cleanup_task() -> dict[str, int]:
-    """Beat: retry deleting stored files of permanently deleted companies."""
     from app.services.storage_cleanup import process_storage_cleanup
 
     return process_storage_cleanup(_beat_engine())
@@ -487,8 +470,6 @@ def process_storage_cleanup_task() -> dict[str, int]:
 
 @shared_task(name="opsmind.reembed_missing_chunks")
 def reembed_missing_chunks_task(batch_size: int = 100) -> dict[str, Any]:
-    """F3-10: periodically embed doc_chunks whose embedding is NULL (e.g. after an embedding
-    outage at upload time), so such chunks don't stay invisible to vector search forever."""
     from sqlalchemy.orm import Session
 
     from app.db.models.doc_chunk import DocChunk
@@ -511,7 +492,7 @@ def reembed_missing_chunks_task(batch_size: int = 100) -> dict[str, Any]:
         ).all()
         if not rows:
             return {"updated": 0, "failed": 0}
-        texts = [chunk.content for chunk, _title in rows]  # same input as upload-time embedding
+        texts = [chunk.content for chunk, _title in rows]
         vectors = svc.embed_batch(texts, task_type="RETRIEVAL_DOCUMENT")
         for (chunk, _title), vec in zip(rows, vectors, strict=False):
             if vec:

@@ -23,7 +23,6 @@ def reset_request_id(token: Token[str | None]) -> None:
 
 
 class JsonLogFormatter(logging.Formatter):
-    """Structured single-line JSON log formatter with correlation request_id."""
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
@@ -43,7 +42,6 @@ class JsonLogFormatter(logging.Formatter):
 
 
 def configure_logging(*, level: str = "INFO", json_output: bool = True) -> None:
-    """Configure root console logging idempotently without disturbing pytest handlers."""
     root = logging.getLogger()
     numeric_level = getattr(logging, level.upper(), logging.INFO)
     if not isinstance(numeric_level, int):

@@ -58,7 +58,6 @@ def get_email_settings(tc: AdminContext) -> EmailSettingResponse:
     sys_configured = email_service.get_effective_email_config().is_configured
 
     if not setting:
-        # Never expose platform/system SMTP host, port, username, or password to tenants.
         return EmailSettingResponse(
             id=uuid.UUID(int=0),
             tenant_id=tc.tenant_id,

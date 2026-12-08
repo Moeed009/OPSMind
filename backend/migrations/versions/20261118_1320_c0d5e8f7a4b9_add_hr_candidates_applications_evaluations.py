@@ -1,9 +1,3 @@
-"""add hr_candidates, hr_candidate_applications, and hr_candidate_evaluations tables
-
-Revision ID: c0d5e8f7a4b9
-Revises: b9c4d7e6f3a8
-Create Date: 2026-11-18 13:20:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa

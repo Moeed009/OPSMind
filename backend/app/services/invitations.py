@@ -208,7 +208,6 @@ def get_invitation_info(db: Session, token: str) -> InvitationInfoOut:
     )
 
 def accept_invitation(db: Session, user: AuthUser, token: str) -> TenantOut:
-    """Accept an invitation as the logged-in invitee; the JWT email must match the invited email."""
     found = db.execute(
         text(
             "select id, tenant_id, email, role, expires_at, accepted_at, revoked_at "

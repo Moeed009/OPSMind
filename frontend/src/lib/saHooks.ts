@@ -4,8 +4,12 @@ import { saApi, toQuery } from './saApi';
 import type {
   AiControl,
   AiUsage,
-  AlertSummary,
+  BillingOverview,
+  BillingSyncResult,
   CompanyAction,
+  CompanyBillingDetail,
+  CompanyBillingRow,
+  CompanyConnection,
   CompanyDepartment,
   CompanyDetail,
   CompanyMember,
@@ -21,7 +25,6 @@ import type {
   OpsWorkflow,
   Overview,
   Paginated,
-  PlatformAlert,
   PlatformUser,
   PurgeInput,
   PurgeResult,
@@ -29,15 +32,12 @@ import type {
   SaAdmin,
   SaSession,
   SecurityLog,
-  StorageJob,
   SuperAdminSessionItem,
   SuperAdminSessionList,
   SystemHealth,
   UserAction,
-  WorkflowsMonitoring,
 } from './saTypes';
 
-/** Every platform query/mutation lives under the 'sa' key prefix, separate from the tenant app. */
 export const saKeys = {
   all: ['sa'] as const,
   me: ['sa', 'me'] as const,
@@ -48,10 +48,7 @@ export const saKeys = {
   user: (id: string) => ['sa', 'user', id] as const,
   overview: ['sa', 'overview'] as const,
   ops: ['sa', 'ops'] as const,
-  alerts: ['sa', 'alerts'] as const,
 };
-
-// ------------------------------------------------------------------ session
 
 export function useSaMe() {
   return useQuery({
@@ -66,7 +63,6 @@ export function useSaLogin() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (input: { email: string; password: string }) => {
-      // Same RSA+AES envelope as the tenant login; production rejects plaintext credentials.
       const encrypted = await encryptAuthPayload({ email: input.email.trim(), password: input.password });
       return saApi<SaSession>('/auth/login', { method: 'POST', body: { encrypted } });
     },
@@ -165,14 +161,11 @@ export function useSaLogout() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () => saApi<void>('/auth/logout', { method: 'POST' }),
-    // Success or failure, drop every cached platform response so nothing outlives the session.
     onSettled: () => {
       qc.removeQueries({ queryKey: saKeys.all });
     },
   });
 }
-
-// ---------------------------------------------------------------- companies
 
 export interface CompanyListParams {
   page: number;
@@ -247,8 +240,6 @@ export function usePurgeCompany(id: string) {
   });
 }
 
-// -------------------------------------------------------------------- users
-
 export interface UserListParams {
   page: number;
   page_size?: number;
@@ -286,17 +277,60 @@ export function useUserAction(id: string) {
   });
 }
 
-// --------------------------------------------------------------- monitoring
-
 export function useOverview() {
   return useQuery({ queryKey: saKeys.overview, queryFn: () => saApi<Overview>('/overview') });
 }
 
-export function useWorkflowsMonitoring(days: number) {
+export function useCompanyConnections(id: string | undefined, page: number) {
   return useQuery({
-    queryKey: ['sa', 'workflows', days],
-    queryFn: () => saApi<WorkflowsMonitoring>(`/workflows${toQuery({ days })}`),
+    queryKey: [...saKeys.company(id ?? ''), 'connections', page],
+    queryFn: () =>
+      saApi<Paginated<CompanyConnection>>(`/companies/${id}/connections${toQuery({ page, page_size: 25 })}`),
+    enabled: Boolean(id),
     placeholderData: keepPreviousData,
+  });
+}
+
+export function useBillingOverview() {
+  return useQuery({
+    queryKey: ['sa', 'billing', 'overview'],
+    queryFn: () => saApi<BillingOverview>('/billing/overview'),
+  });
+}
+
+export interface BillingListParams {
+  page: number;
+  page_size?: number;
+  q?: string;
+  status?: string;
+  plan?: string;
+}
+
+export function useBillingSubscriptions(params: BillingListParams) {
+  return useQuery({
+    queryKey: ['sa', 'billing', 'subscriptions', params],
+    queryFn: () =>
+      saApi<Paginated<CompanyBillingRow>>(`/billing/subscriptions${toQuery({ page_size: 25, ...params })}`),
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useCompanyBilling(id: string | undefined) {
+  return useQuery({
+    queryKey: ['sa', 'billing', 'company', id ?? ''],
+    queryFn: () => saApi<CompanyBillingDetail>(`/billing/companies/${id}`),
+    enabled: Boolean(id),
+  });
+}
+
+export function useSyncCompanyBilling(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => saApi<BillingSyncResult>(`/billing/companies/${id}/sync`, { method: 'POST' }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['sa', 'billing'] });
+      void qc.invalidateQueries({ queryKey: saKeys.company(id) });
+    },
   });
 }
 
@@ -338,8 +372,6 @@ export function useSecurityLogs(params: SecurityLogParams) {
   });
 }
 
-// --------------------------------------------------------------- operations
-
 const OPS_PAGE_SIZE = 25;
 
 export function useOpsRuns(page: number, status: string) {
@@ -378,17 +410,6 @@ export function useAiControl() {
   });
 }
 
-export function useStorageJobs(page: number, status: string) {
-  return useQuery({
-    queryKey: [...saKeys.ops, 'storage', page, status],
-    queryFn: () =>
-      saApi<Paginated<StorageJob>>(
-        `/ops/storage-cleanup${toQuery({ page, page_size: OPS_PAGE_SIZE, status })}`,
-      ),
-    placeholderData: keepPreviousData,
-  });
-}
-
 export const AI_OFF_PHRASE = 'DISABLE AI';
 
 export function useOpsAction() {
@@ -401,7 +422,6 @@ export function useOpsAction() {
             body: {
               mode: target.id,
               reason,
-              // The dialog only submits once the operator typed the phrase.
               ...(target.id === 'all_off' ? { confirmation_phrase: AI_OFF_PHRASE } : {}),
             },
           })
@@ -410,41 +430,5 @@ export function useOpsAction() {
             body: { reason },
           }),
     onSuccess: () => qc.invalidateQueries({ queryKey: saKeys.ops }),
-  });
-}
-
-// ------------------------------------------------------------------- alerts
-
-export function usePlatformAlerts(params: { page: number; status: string; severity: string }) {
-  return useQuery({
-    queryKey: [...saKeys.alerts, 'list', params],
-    queryFn: () =>
-      saApi<Paginated<PlatformAlert>>(
-        `/alerts${toQuery({
-          page: params.page,
-          page_size: 25,
-          status: params.status,
-          severity: params.severity,
-        })}`,
-      ),
-    placeholderData: keepPreviousData,
-    refetchInterval: 30_000,
-  });
-}
-
-export function useAlertSummary() {
-  return useQuery({
-    queryKey: [...saKeys.alerts, 'summary'],
-    queryFn: () => saApi<AlertSummary>('/alerts/summary'),
-    refetchInterval: 60_000,
-  });
-}
-
-export function useAcknowledgeAlert() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ id, reason }: { id: string; reason: string }) =>
-      saApi<PlatformAlert>(`/alerts/${id}/acknowledge`, { method: 'POST', body: { reason } }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: saKeys.alerts }),
   });
 }

@@ -1,7 +1,3 @@
-"""Platform alerts: periodic checks that open, refresh and resolve `platform_alerts` rows.
-
-Alert details hold counts and ids only: no run content, error text, or connection identity.
-"""
 from __future__ import annotations
 
 import logging
@@ -38,7 +34,6 @@ HEARTBEAT = "beat"
 HEARTBEAT_STALE_AFTER = timedelta(minutes=5)
 QUEUE_BACKLOG_OVER = 200
 QUEUED_STUCK_AFTER = timedelta(minutes=15)
-# Celery's hard limit is 10 minutes, so a run silent for longer has no live worker.
 RUNNING_STUCK_AFTER = timedelta(minutes=20)
 CONNECTOR_FAILING_AFTER = timedelta(hours=1)
 SPIKE_WINDOW = timedelta(hours=1)
@@ -66,11 +61,7 @@ class Finding:
         return f"{self.kind}:{self.tenant_id}" if self.tenant_id else self.kind
 
 
-# What a check could determine: kinds it could not judge are neither opened nor resolved.
 CheckResult = tuple[set[str], list[Finding]]
-
-
-# ---------------------------------------------------------------- infrastructure
 
 
 def record_heartbeat(db: Session) -> None:
@@ -87,7 +78,6 @@ def last_heartbeat(db: Session) -> datetime | None:
 
 
 def queue_depth() -> int:
-    """Tasks waiting in Redis; tasks a worker already holds are not counted."""
     from app.api.health import get_redis_client
 
     return int(get_redis_client().llen(celery_app.conf.task_default_queue))
@@ -98,21 +88,16 @@ def _check_infra(db: Session, now: datetime) -> CheckResult:
         depth = queue_depth()
     except Exception as exc:  # noqa: BLE001 - client errors can carry the Redis URL
         logger.warning("Alert check cannot reach Redis: %s", type(exc).__name__)
-        # Nothing else can be told apart while the broker is down.
         return {"redis_down"}, [Finding("redis_down", "critical")]
     findings = []
     if depth > QUEUE_BACKLOG_OVER:
         findings.append(Finding("queue_backlog", "warning", details={"depth": depth}))
     beat_at = last_heartbeat(db)
     if beat_at is None or beat_at < now - HEARTBEAT_STALE_AFTER:
-        # The heartbeat task is queued by Beat and run by a worker: a waiting queue means no worker.
         kind = "worker_down" if depth > 0 else "beat_down"
         last = {"last_heartbeat_at": beat_at.isoformat()} if beat_at else {}
         findings.append(Finding(kind, "critical", details=last))
     return {"redis_down", "queue_backlog", "worker_down", "beat_down"}, findings
-
-
-# ---------------------------------------------------------------- runs
 
 
 def _runs_by_tenant(db: Session, kind: str, *where: ColumnElement[bool]) -> list[Finding]:
@@ -172,9 +157,6 @@ def _check_failure_spike(db: Session, now: datetime) -> CheckResult:
             Finding("failure_spike", "warning", details={"failed": row.failed, "total": row.total})
         )
     return {"failure_spike"}, findings
-
-
-# ---------------------------------------------------------------- everything else
 
 
 def _check_connectors(db: Session, now: datetime) -> CheckResult:
@@ -257,9 +239,6 @@ CHECKS: tuple[Callable[[Session, datetime], CheckResult], ...] = (
 )
 
 
-# ---------------------------------------------------------------- engine
-
-
 def _reconcile(db: Session, kinds: set[str], findings: list[Finding], now: datetime) -> None:
     existing = {
         a.dedupe_key: a
@@ -295,7 +274,6 @@ def _reconcile(db: Session, kinds: set[str], findings: list[Finding], now: datet
 
 def _run_check(db: Session, check: Callable[[Session, datetime], CheckResult]) -> None:
     db.execute(text("SET LOCAL statement_timeout = '20s'"))
-    # One evaluation at a time, so two workers never open the same alert twice.
     db.execute(select(func.pg_advisory_xact_lock(func.hashtext("platform-alerts"))))
     now = datetime.now(UTC)
     kinds, findings = check(db, now)
@@ -303,7 +281,6 @@ def _run_check(db: Session, check: Callable[[Session, datetime], CheckResult]) -
 
 
 def evaluate_alerts(engine: Engine) -> dict[str, int]:
-    """Run every check, each in its own transaction so that one failure cannot hide the others."""
     errors = 0
     for check in CHECKS:
         try:
@@ -323,12 +300,8 @@ def evaluate_alerts(engine: Engine) -> dict[str, int]:
 
 
 def evaluate_infra(engine: Engine) -> None:
-    """The checks that must also work when Celery itself is down: called by the API."""
     with Session(engine) as db, db.begin():
         _run_check(db, _check_infra)
-
-
-# ---------------------------------------------------------------- API
 
 
 def _out(alert: PlatformAlert, tenant_name: str | None) -> S.AlertOut:
@@ -356,7 +329,6 @@ def list_alerts(
     page: int,
     page_size: int,
 ) -> S.Paginated[S.AlertOut]:
-    """Unresolved alerts, or those in one status."""
     where = [
         PlatformAlert.status == alert_status
         if alert_status is not None
@@ -371,7 +343,6 @@ def list_alerts(
         select(PlatformAlert, Tenant.name)
         .outerjoin(Tenant, Tenant.id == PlatformAlert.subject_tenant_id)
         .where(*where)
-        # 'open' first, then critical, then newest
         .order_by(
             PlatformAlert.status != "open",
             PlatformAlert.severity,

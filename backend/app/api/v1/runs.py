@@ -1,4 +1,3 @@
-"""API endpoints for Workflow Runs (Execution & Telemetry)."""
 from __future__ import annotations
 
 import uuid
@@ -34,7 +33,6 @@ def trigger_workflow_run(
     tc: Annotated[TenantContext, Depends(require_permission(Permission.WORKFLOWS_READ))],
     background: Annotated[bool, Query(description="Queue on the Celery worker and return 202 with a task_id (no synchronous fallback)")] = False,
 ) -> RunOut | JSONResponse:
-    """Run a workflow synchronously (201 + run), or queue it on Celery when background=true (202 + task_id)."""
     wf = tc.db.scalar(
         select(Workflow).where(Workflow.tenant_id == tc.tenant_id, Workflow.id == workflow_id)
     )
@@ -71,8 +69,6 @@ def trigger_workflow_run(
 
     input_payload = payload.input_data or {"message": "Test customer inquiry", "subject": "Support Request"}
     if background:
-        # Dispatch only. Never wait on the result and never fall back to a synchronous run:
-        # a slow worker would otherwise cause the workflow (and its external actions) to run twice.
         from app.workflows.tasks import execute_workflow_run_task
 
         try:
@@ -138,7 +134,6 @@ def list_runs(
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[RunOut]:
-    """Lists recent workflow runs for the tenant."""
     stmt = select(Run).where(Run.tenant_id == tc.tenant_id)
     if exclude_legacy:
         stmt = stmt.where(Run.department_id.is_not(None))
@@ -191,7 +186,6 @@ def get_run_details(
     run_id: uuid.UUID,
     tc: Annotated[TenantContext, Depends(require_permission(Permission.RUNS_READ))],
 ) -> RunOut:
-    """Returns detailed telemetry, node inputs/outputs, and step timeline for a run."""
     run = tc.db.scalar(select(Run).where(Run.tenant_id == tc.tenant_id, Run.id == run_id))
     if not run:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found.")
@@ -236,9 +230,8 @@ def get_run_details(
 @router.post("/{run_id}/replay", response_model=RunOut, status_code=status.HTTP_201_CREATED)
 def replay_run_endpoint(
     run_id: uuid.UUID,
-    tc: Annotated[TenantContext, Depends(require_permission(Permission.RUNS_REPLAY))],
+    tc: Annotated[TenantContext, Depends(require_permission(Permission.RUNS_READ))],
 ) -> RunOut:
-    """Replay an existing workflow run with its original trigger input."""
     orig = tc.db.scalar(select(Run).where(Run.tenant_id == tc.tenant_id, Run.id == run_id))
     if not orig:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found.")

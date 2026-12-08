@@ -1,4 +1,3 @@
-"""AIRun SQLAlchemy model for department AI execution observability."""
 from __future__ import annotations
 
 import uuid

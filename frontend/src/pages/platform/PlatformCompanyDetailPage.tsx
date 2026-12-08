@@ -30,6 +30,7 @@ import {
 import { getErrorMessage } from '../../lib/api';
 import {
   useCompany,
+  useCompanyConnections,
   useCompanyDepartments,
   useCompanyLifecycle,
   useCompanyMembers,
@@ -314,19 +315,45 @@ function CompanyBody({ company }: { company: CompanyDetail }) {
         <StatCard label="Stored files" value={formatBytes(s.storage_bytes)} />
       </section>
 
-      <SectionCard title="Billing">
+      <SectionCard
+        title="Billing & Subscription (Test Mode)"
+        actions={
+          <Link
+            to={`/platform/billing/${company.id}`}
+            className="text-xs font-medium text-[var(--primary)] hover:underline"
+          >
+            View full billing & invoices →
+          </Link>
+        }
+      >
         {company.subscription ? (
           <Facts
             rows={[
+              ['Owner', company.owner_email ? `${company.owner_name || 'Owner'} (${company.owner_email})` : '—'],
               ['Plan', humanize(company.subscription.plan)],
               ['Subscription status', <StatusBadge key="st" value={company.subscription.status} />],
-              ['Stripe subscription', company.subscription.has_stripe_subscription ? 'Linked' : 'None'],
+              [
+                'Amount',
+                company.subscription.amount_minor != null
+                  ? `${formatUsd(company.subscription.amount_minor / 100)} ${(company.subscription.currency || 'usd').toUpperCase()}${company.subscription.billing_interval ? ` / ${company.subscription.billing_interval}` : ''}`
+                  : '—',
+              ],
+              ['Next billing date', formatDate(company.subscription.next_billing_at)],
               ['Current period ends', formatDate(company.subscription.current_period_end)],
+              ['Stripe Customer ID', company.subscription.stripe_customer_id || '—'],
+              ['Stripe Subscription ID', company.subscription.stripe_subscription_id || '—'],
               ['Cancels at period end', company.subscription.cancel_at_period_end ? 'Yes' : 'No'],
             ]}
           />
         ) : (
-          <p className="text-sm text-[var(--text-muted)]">No subscription record. This company is on the free tier.</p>
+          <div className="space-y-2">
+            {company.owner_email && (
+              <p className="text-xs text-[var(--text-muted)]">
+                Owner: <span className="text-[var(--text)]">{company.owner_name || 'Owner'}</span> ({company.owner_email})
+              </p>
+            )}
+            <p className="text-sm text-[var(--text-muted)]">No Subscription. This company has no active Stripe subscription record.</p>
+          </div>
         )}
       </SectionCard>
 
@@ -334,12 +361,16 @@ function CompanyBody({ company }: { company: CompanyDetail }) {
         <TabsList>
           <TabsTrigger value="members">Members</TabsTrigger>
           <TabsTrigger value="departments">Departments</TabsTrigger>
+          <TabsTrigger value="connectors">Connectors</TabsTrigger>
         </TabsList>
         <TabsContent value="members">
           <MembersTab id={company.id} />
         </TabsContent>
         <TabsContent value="departments">
           <DepartmentsTab id={company.id} />
+        </TabsContent>
+        <TabsContent value="connectors">
+          <ConnectorsTab id={company.id} />
         </TabsContent>
       </Tabs>
 
@@ -383,6 +414,54 @@ function CompanyBody({ company }: { company: CompanyDetail }) {
         />
       )}
     </div>
+  );
+}
+
+function ConnectorsTab({ id }: { id: string }) {
+  const [page, setPage] = useState(1);
+  const conns = useCompanyConnections(id, page);
+  return (
+    <QueryState query={conns} rows={4}>
+      {(data) =>
+        data.items.length === 0 ? (
+          <EmptyState title="No connectors" description="This company has not connected any external services." />
+        ) : (
+          <div>
+            <Table aria-label="Company connectors">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Provider</TableHead>
+                  <TableHead>Account</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Last check</TableHead>
+                  <TableHead>Last error</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {data.items.map((c) => (
+                  <TableRow key={c.id}>
+                    <TableCell className="font-medium">{humanize(c.provider)}</TableCell>
+                    <TableCell className="text-[var(--text-muted)]">
+                      {c.display_name || c.external_account_id || '—'}
+                    </TableCell>
+                    <TableCell>
+                      <StatusBadge value={c.status} />
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-[var(--text-muted)]">
+                      {formatDateTime(c.last_health_check_at)}
+                    </TableCell>
+                    <TableCell className="max-w-xs truncate text-xs text-[var(--text-muted)]">
+                      {c.last_error || '—'}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+            <Pagination page={data.page} pageSize={data.page_size} total={data.total} onPage={setPage} />
+          </div>
+        )
+      }
+    </QueryState>
   );
 }
 
