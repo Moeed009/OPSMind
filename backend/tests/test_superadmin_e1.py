@@ -389,6 +389,7 @@ def test_a7_superadmin_auth_fails_closed_503_in_production_when_redis_down(
     monkeypatch.setenv("AUTH_COOKIE_SECURE", "true")
     monkeypatch.setenv("OAUTH_STATE_SECRET", "prod-oauth-state-secret-32-bytes!!")
     monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("AUTH_PAYLOAD_RSA_PRIVATE_KEY", "test-rsa-private-key")
     monkeypatch.setenv("CORS_ORIGINS", "https://app.opsmind.io")
     monkeypatch.setenv("FRONTEND_URL", "https://app.opsmind.io")
     get_settings.cache_clear()

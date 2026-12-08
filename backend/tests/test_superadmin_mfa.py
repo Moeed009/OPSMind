@@ -149,6 +149,7 @@ def test_require_mfa_default_true_in_production(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("AUTH_COOKIE_SECURE", "true")
     monkeypatch.setenv("OAUTH_STATE_SECRET", "prod-oauth-state-secret-32-bytes!!")
     monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("AUTH_PAYLOAD_RSA_PRIVATE_KEY", "test-rsa-private-key")
     monkeypatch.delenv("SUPERADMIN_REQUIRE_MFA", raising=False)
     get_settings.cache_clear()
     try:
@@ -313,6 +314,7 @@ def test_mfa_verify_rate_limited_separately_and_fails_closed_when_redis_down(
     monkeypatch.setenv("AUTH_COOKIE_SECURE", "true")
     monkeypatch.setenv("OAUTH_STATE_SECRET", "prod-oauth-state-secret-32-bytes!!")
     monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("AUTH_PAYLOAD_RSA_PRIVATE_KEY", "test-rsa-private-key")
     get_settings.cache_clear()
     try:
         with patch("app.core.rate_limit.auth_rate_limiter", prod_limiter):
