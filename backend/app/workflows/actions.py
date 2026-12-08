@@ -314,36 +314,36 @@ class ActionDispatcher:
                 "Specified email connection is not authorized for this workflow's department scope."
             )
         email_config = email_service.get_effective_email_config(db, tenant_id)
-        if not email_config.is_configured:
-            from app.services import composio_service
+        from app.services import composio_service
 
-            if composio_service.is_composio_configured():
-                if department_id is not None and conn is None:
-                    raise ActionError(
-                        f"No authorized Gmail connection found for department {department_id}."
-                    )
-                scoped_uid = (
-                    f"{tenant_id}:dept:{department_id}" if department_id else str(tenant_id)
+        if composio_service.is_composio_configured() and (conn is not None or not email_config.is_configured):
+            if department_id is not None and conn is None:
+                raise ActionError(
+                    f"No authorized Gmail connection found for department {department_id}."
                 )
-                comp_res = composio_service.execute_tool(
-                    user_id=scoped_uid,
-                    tool_slug="GMAIL_SEND_EMAIL",
-                    arguments={
-                        "recipient_email": recipient,
-                        "subject": subject,
-                        "body": body,
-                    },
-                )
-                return (
-                    conn.id if conn else None,
-                    f"composio_email_{uuid.uuid4().hex[:12]}",
-                    {
-                        "ok": True,
-                        "to": recipient,
-                        "subject": subject,
-                        "composio": comp_res,
-                    },
-                )
+            scoped_uid = (
+                f"{tenant_id}:dept:{department_id}" if department_id else str(tenant_id)
+            )
+            comp_res = composio_service.execute_tool(
+                user_id=scoped_uid,
+                tool_slug="GMAIL_SEND_EMAIL",
+                arguments={
+                    "recipient_email": recipient,
+                    "subject": subject,
+                    "body": body,
+                },
+            )
+            return (
+                conn.id if conn else None,
+                f"composio_email_{uuid.uuid4().hex[:12]}",
+                {
+                    "ok": True,
+                    "to": recipient,
+                    "subject": subject,
+                    "composio": comp_res,
+                },
+            )
+        if not email_config.is_configured:
             raise ActionError("Email sending requires COMPOSIO_API_KEY (Gmail) or SMTP configuration.")
         if department_id is not None and explicit_cid is not None and conn is None:
             raise ActionError("Cross-department connection access is prohibited.")
