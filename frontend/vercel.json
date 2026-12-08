@@ -1,6 +1,178 @@
 {
   "rewrites": [
     {
+      "source": "/auth/:path*",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/auth/:path*"
+    },
+    {
+      "source": "/billing/:path*",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/billing/:path*"
+    },
+    {
+      "source": "/connections/:path*",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/connections/:path*"
+    },
+    {
+      "source": "/current_user",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/current_user"
+    },
+    {
+      "source": "/me",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/me"
+    },
+    {
+      "source": "/tenant",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/tenant"
+    },
+    {
+      "source": "/tenant/:path*",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/tenant/:path*"
+    },
+    {
+      "source": "/tenants",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/tenants"
+    },
+    {
+      "source": "/tenants/:path*",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/tenants/:path*"
+    },
+    {
+      "source": "/department-workflows",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/department-workflows"
+    },
+    {
+      "source": "/department-workflows/:path*",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/department-workflows/:path*"
+    },
+    {
+      "source": "/workflow-templates",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/workflow-templates"
+    },
+    {
+      "source": "/workflow-templates/:path*",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/workflow-templates/:path*"
+    },
+    {
+      "source": "/audit-logs",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/audit-logs"
+    },
+    {
+      "source": "/audit-logs/:path*",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/audit-logs/:path*"
+    },
+    {
+      "source": "/notifications",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/notifications"
+    },
+    {
+      "source": "/notifications/:path*",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/notifications/:path*"
+    },
+    {
+      "source": "/runs",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/runs"
+    },
+    {
+      "source": "/runs/:path*",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/runs/:path*"
+    },
+    {
+      "source": "/ai/:path*",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/ai/:path*"
+    },
+    {
+      "source": "/health",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/health"
+    },
+    {
+      "source": "/health/:path*",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/health/:path*"
+    },
+    {
+      "source": "/superadmin/:path*",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/superadmin/:path*"
+    },
+    {
+      "source": "/settings/email",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/settings/email"
+    },
+    {
+      "source": "/settings/email/:path*",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/settings/email/:path*"
+    },
+    {
+      "source": "/invitations",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/invitations"
+    },
+    {
+      "source": "/invitations/:path*",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/invitations/:path*"
+    },
+    {
+      "source": "/api/v1/billing/webhook",
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/api/v1/billing/webhook"
+    },
+    {
+      "source": "/departments",
+      "has": [{ "type": "header", "key": "x-requested-with", "value": "XMLHttpRequest" }],
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/departments"
+    },
+    {
+      "source": "/departments/:path*",
+      "has": [{ "type": "header", "key": "x-requested-with", "value": "XMLHttpRequest" }],
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/departments/:path*"
+    },
+    {
+      "source": "/members",
+      "has": [{ "type": "header", "key": "x-requested-with", "value": "XMLHttpRequest" }],
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/members"
+    },
+    {
+      "source": "/members/:path*",
+      "has": [{ "type": "header", "key": "x-requested-with", "value": "XMLHttpRequest" }],
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/members/:path*"
+    },
+    {
+      "source": "/knowledge",
+      "has": [{ "type": "header", "key": "x-requested-with", "value": "XMLHttpRequest" }],
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/knowledge"
+    },
+    {
+      "source": "/knowledge/:path*",
+      "has": [{ "type": "header", "key": "x-requested-with", "value": "XMLHttpRequest" }],
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/knowledge/:path*"
+    },
+    {
+      "source": "/connectors",
+      "has": [{ "type": "header", "key": "x-requested-with", "value": "XMLHttpRequest" }],
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/connectors"
+    },
+    {
+      "source": "/connectors/:path*",
+      "has": [{ "type": "header", "key": "x-requested-with", "value": "XMLHttpRequest" }],
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/connectors/:path*"
+    },
+    {
+      "source": "/settings",
+      "has": [{ "type": "header", "key": "x-requested-with", "value": "XMLHttpRequest" }],
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/settings"
+    },
+    {
+      "source": "/settings/:path*",
+      "has": [{ "type": "header", "key": "x-requested-with", "value": "XMLHttpRequest" }],
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/settings/:path*"
+    },
+    {
+      "source": "/reviews",
+      "has": [{ "type": "header", "key": "x-requested-with", "value": "XMLHttpRequest" }],
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/reviews"
+    },
+    {
+      "source": "/reviews/:path*",
+      "has": [{ "type": "header", "key": "x-requested-with", "value": "XMLHttpRequest" }],
+      "destination": "https://opsmind-production-cfb608f8.up.railway.app/reviews/:path*"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }
