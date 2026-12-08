@@ -46,6 +46,13 @@ class Run(UUIDPrimaryKeyMixin, TimestampMixin, TenantScopedMixin, Base):
             postgresql_where=text("scheduled_for IS NOT NULL"),
         ),
         Index(
+            "ix_runs_in_progress",
+            "status",
+            "updated_at",
+            postgresql_where=text("status IN ('queued', 'running', 'retrying')"),
+        ),
+        Index("ix_runs_finished_at", "finished_at"),
+        Index(
             "ix_runs_active",
             "tenant_id",
             "status",
@@ -73,6 +80,7 @@ class Run(UUIDPrimaryKeyMixin, TimestampMixin, TenantScopedMixin, Base):
     worker_task_id: Mapped[str | None] = mapped_column(String(64))
     input: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     output: Mapped[dict | None] = mapped_column(JSONB)
+    resume_context: Mapped[dict | None] = mapped_column(JSONB)
     error: Mapped[str | None] = mapped_column(Text)
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default=text("0"))
     total_tokens: Mapped[int] = mapped_column(Integer, server_default=text("0"))

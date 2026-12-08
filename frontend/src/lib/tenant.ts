@@ -1,6 +1,12 @@
 const KEY = 'opsmind.tenantId';
 const listeners = new Set<() => void>();
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === KEY || event.key === null) listeners.forEach((listener) => listener());
+  });
+}
+
 export function getTenantId(): string | null {
   try {
     return localStorage.getItem(KEY);

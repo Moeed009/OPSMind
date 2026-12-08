@@ -39,7 +39,6 @@ def _validate_cron_field(token: str, min_val: int, max_val: int) -> None:
 
 
 def validate_cron_expression(expr: str) -> str:
-    """Validate a standard 5-field cron expression (minute hour dom month dow)."""
     parts = expr.strip().split()
     if len(parts) != 5:
         raise ValueError("Cron expression must have exactly 5 whitespace-separated fields.")
@@ -101,6 +100,14 @@ class EventTrigger(BaseModel):
     type: Literal["event"] = "event"
     source: str = Field(min_length=1, max_length=120)
 
+    @field_validator("source")
+    @classmethod
+    def _reject_unsupported_trigger(cls, v: str) -> str:
+        clean = v.strip()
+        if clean.lower() == "webhook.received":
+            raise ValueError("webhook.received trigger is not supported yet.")
+        return clean
+
 
 class ManualTrigger(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -114,11 +121,19 @@ TriggerDefinition = Annotated[
 ]
 
 
+class NodePosition(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    x: float
+    y: float
+
+
 class _BaseNode(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(min_length=1, max_length=64)
     label: str | None = Field(default=None, max_length=200)
+    position: NodePosition | None = None
 
 
 class ClassifyNode(_BaseNode):
@@ -158,7 +173,6 @@ class AgentNode(_BaseNode):
 
 
 class AINode(_BaseNode):
-    """Internal/legacy AI config model used by DepartmentAiService; not part of WorkflowNode."""
 
     type: Literal["ai"] = "ai"
     task: Literal["classify", "summarize", "draft_reply", "extract", "score", "agent"]
@@ -198,6 +212,14 @@ class WaitNode(_BaseNode):
     wait_seconds: int = Field(default=60, ge=1, le=86400)
     until_expression: str | None = None
 
+    @field_validator("until_expression")
+    @classmethod
+    def _check_until_expression(cls, v: str | None) -> str | None:
+        if v is not None and v.strip():
+            validate_expression(v)
+            return v.strip()
+        return None
+
 
 WorkflowNode = Annotated[
     ClassifyNode
@@ -230,7 +252,6 @@ class WorkflowDefinition(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _upgrade_legacy_ai_nodes(cls, data: Any) -> Any:
-        """Backward-compatibility reader converting legacy 'ai' nodes into Classify/Extract/Agent."""
         if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
             return data
         upgraded_nodes: list[Any] = []

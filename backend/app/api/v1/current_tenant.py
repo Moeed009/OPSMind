@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.api.deps import TenantContext
 from app.api.rbac import require_permission
@@ -10,11 +10,16 @@ from app.schemas.tenant import TenantOut, TenantUpdate
 
 router = APIRouter(prefix="/tenant", tags=["tenant"])
 
+
 @router.get("", response_model=TenantOut)
 def read_current_tenant(
     tc: Annotated[TenantContext, Depends(require_permission(Permission.TENANT_READ))],
 ) -> TenantOut:
-    return TenantOut.from_tenant(tc.db.get(Tenant, tc.tenant_id), tc.role)
+    tenant = tc.db.get(Tenant, tc.tenant_id)
+    if tenant is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Tenant not found")
+    return TenantOut.from_tenant(tenant, tc.role)
+
 
 @router.patch("", response_model=TenantOut)
 def update_current_tenant(
@@ -22,6 +27,8 @@ def update_current_tenant(
     tc: Annotated[TenantContext, Depends(require_permission(Permission.TENANT_MANAGE))],
 ) -> TenantOut:
     tenant = tc.db.get(Tenant, tc.tenant_id)
+    if tenant is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Tenant not found")
     if tenant.name != payload.name:
         old_name = tenant.name
         tenant.name = payload.name

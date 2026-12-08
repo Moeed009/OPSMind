@@ -1,4 +1,3 @@
-"""Stage 2-4 tests: 5 approved departments, 6 approved workflows, 9 node types, Knowledge Hub scope & sync, Eval Gate, Cost Limits, Replay, Zoho Invoice, and HubSpot Tickets."""
 from __future__ import annotations
 
 import json
@@ -11,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from app.ai.exceptions import AIProviderUnavailableError
+from app.ai.exceptions import AIUsageLimitExceededError
 from app.ai.providers.dept_providers import FakeProvider
 from app.ai.services.dept_ai_service import AiContext, DepartmentAiService
 from app.api.deps import get_current_user, get_user_db
@@ -112,6 +111,16 @@ def _encrypt(tenant_id: uuid.UUID, conn_id: uuid.UUID, payload: dict[str, Any]):
     return ct.encode("ascii"), kid
 
 
+def _resume_timer_run(db: Session, run_id: uuid.UUID, **kwargs: Any) -> Run:
+    from datetime import UTC, datetime, timedelta
+
+    from app.workflows.scheduler import resume_due_timer_runs
+
+    due = resume_due_timer_runs(db, now_utc=datetime.now(UTC) + timedelta(hours=1))
+    assert any(rid == run_id for _tid, rid in due)
+    return execute_department_run(db, run_id, **kwargs)
+
+
 def _seed_tenant(db: Session):
     owner = User(id=uuid.uuid4(), email=f"owner-{uuid.uuid4().hex[:6]}@opsmind.dev", full_name="Owner")
     viewer = User(id=uuid.uuid4(), email=f"viewer-{uuid.uuid4().hex[:6]}@opsmind.dev", full_name="Viewer")
@@ -152,7 +161,6 @@ def test_five_approved_departments_and_six_templates_seeded(admin_session: Sessi
     )
     assert legal.department_type == DepartmentType.LEGAL
 
-    # Seed templates: deactivates any unapproved templates and activates only the 6 approved
     admin_session.add(
         WorkflowTemplate(
             key="legacy_hr_test_tpl",
@@ -192,7 +200,6 @@ def test_strict_eval_gate_and_knowledge_scope_and_policy_qa(db_session: Session)
         payload=DepartmentCreate(name="Finance", template_key="finance"),
     )
 
-    # Company-shared policy vs Finance-private PO
     upsert_knowledge_document(
         db_session,
         tenant_id=tenant.id,
@@ -222,7 +229,6 @@ def test_strict_eval_gate_and_knowledge_scope_and_policy_qa(db_session: Session)
         qa_tpl = db_session.scalar(select(WorkflowTemplate).where(WorkflowTemplate.key == "ops_policy_qa"))
     assert qa_tpl is not None
 
-    # Create Policy Q&A workflow (uses slack action, so connect Slack to Ops first for Eval Gate)
     slack_cid = uuid.uuid4()
     s_ct, s_kid = _encrypt(tenant.id, slack_cid, {"access_token": "xoxb-ops"})
     db_session.add(
@@ -261,7 +267,6 @@ def test_strict_eval_gate_and_knowledge_scope_and_policy_qa(db_session: Session)
         workflow_id=wf_out.id,
     )
 
-    # Strict Eval Gate blocks publish before eval passes
     with pytest.raises(HTTPException) as exc_info:
         activate_department_workflow(
             db_session,
@@ -293,7 +298,6 @@ def test_strict_eval_gate_and_knowledge_scope_and_policy_qa(db_session: Session)
     )
     assert pub_out.status == "active"
 
-    # Execute Policy Q&A for unknown question (cannot read Finance Secret PO-999; returns I don't know & escalates)
     ver = db_session.scalar(
         select(WorkflowVersion).where(
             WorkflowVersion.workflow_id == wf_out.id,
@@ -319,7 +323,7 @@ def test_strict_eval_gate_and_knowledge_scope_and_policy_qa(db_session: Session)
     )
     svc = DepartmentAiService(providers={"groq": fake_agent, "gemini": FakeProvider("gemini")})
     res_run = execute_department_run(db_session, run.id, ai_service=svc)
-    assert res_run.status == RunStatus.WAITING_APPROVAL
+    assert res_run.status == RunStatus.NEEDS_REVIEW
     assert res_run.output["retrieve_1"]["match_count"] == 0
     assert "I don't know" in res_run.output["agent_1"]["text"]
 
@@ -334,7 +338,6 @@ def test_ai_token_cost_limit_and_wait_node_and_replay(db_session: Session, monke
         payload=DepartmentCreate(name="Internal Operations", template_key="operations"),
     )
 
-    # Test Wait node + Replay endpoint
     wf = Workflow(tenant_id=tenant.id, department_id=dept.id, name="Wait Replay WF", created_by=owner.id)
     db_session.add(wf)
     db_session.flush()
@@ -369,11 +372,13 @@ def test_ai_token_cost_limit_and_wait_node_and_replay(db_session: Session, monke
     db_session.add(run)
     db_session.flush()
     run = execute_department_run(db_session, run.id)
+    assert run.status == RunStatus.WAITING_TIMER
+    assert run.resume_context["waiting_node_id"] == "wait_1"
+    run = _resume_timer_run(db_session, run.id)
     assert run.status == RunStatus.SUCCEEDED
     assert run.output["wait_1"]["waited"] is True
     assert run.output["ret_1"]["mode"] == "aggregate_ops"
 
-    # Replay via API (viewer blocked 403, owner succeeds 201)
     auth_state = {"user": viewer}
 
     def override_user():
@@ -400,11 +405,12 @@ def test_ai_token_cost_limit_and_wait_node_and_replay(db_session: Session, monke
         )
         assert r201.status_code == 201
         assert r201.json()["id"] != str(run.id)
-        assert r201.json()["status"] == "succeeded"
+        assert r201.json()["status"] == "waiting_timer"
     finally:
         app.dependency_overrides.clear()
+    replay_run = _resume_timer_run(db_session, uuid.UUID(r201.json()["id"]))
+    assert replay_run.status == RunStatus.SUCCEEDED
 
-    # Token budget limit check
     db_session.add(
         AIRun(
             tenant_id=tenant.id,
@@ -423,7 +429,7 @@ def test_ai_token_cost_limit_and_wait_node_and_replay(db_session: Session, monke
     svc = DepartmentAiService(providers={"groq": FakeProvider("groq"), "gemini": FakeProvider("gemini")})
     import asyncio
 
-    with pytest.raises(AIProviderUnavailableError, match="token limit"):
+    with pytest.raises(AIUsageLimitExceededError, match="token limit"):
         asyncio.run(
             svc.run(
                 db_session,
@@ -471,7 +477,6 @@ def test_zoho_invoice_hubspot_tickets_and_knowledge_sync(
         payload=DepartmentCreate(name="Finance", template_key="finance"),
     )
 
-    # Separate HubSpot connection for Sales ONLY -> Support CANNOT use Sales' HubSpot connection!
     sales_hs_id = uuid.uuid4()
     s_ct, s_kid = _encrypt(tenant.id, sales_hs_id, {"access_token": "hs-sales-tok"})
     db_session.add(
@@ -529,7 +534,6 @@ def test_zoho_invoice_hubspot_tickets_and_knowledge_sync(
     db_session.add(run)
     db_session.flush()
 
-    # Support blocked from Sales' HubSpot connection
     r_iso = execute_registered_action(
         db_session,
         tenant_id=tenant.id,
@@ -543,7 +547,6 @@ def test_zoho_invoice_hubspot_tickets_and_knowledge_sync(
     assert r_iso.success is False
     assert "Cross-department fallback is prohibited" in (r_iso.error or "")
 
-    # Zoho Books create_bill via mocked HTTP
     def zoho_handler(method: str, url: str, kwargs: dict[str, Any]) -> HttpResponse:
         if method == "POST" and url.endswith("/bills"):
             return HttpResponse(200, {"bill": {"bill_id": "bill-901", "bill_number": "BILL-901", "status": "open", "total": 250}})
@@ -566,7 +569,6 @@ def test_zoho_invoice_hubspot_tickets_and_knowledge_sync(
     assert r_zoho.success is True
     assert r_zoho.external_ref == "bill-901"
 
-    # Knowledge Hub Sync Service indexes records as department_private
     sync_out = sync_connector_to_knowledge_hub(
         db_session,
         tenant_id=tenant.id,
@@ -600,7 +602,6 @@ def test_replay_idempotency_pii_masking_rbac_and_approval_paths(
         payload=DepartmentCreate(name="Finance", template_key="finance"),
     )
 
-    # 1. PII masking before AI call
     import asyncio
 
     cap_provider = FakeProvider("groq", responses=[json.dumps({"label": "invoice", "confidence": 0.95})])
@@ -617,7 +618,6 @@ def test_replay_idempotency_pii_masking_rbac_and_approval_paths(
     assert cap_provider.calls
     assert "alice@example.com" not in cap_provider.calls[0]["user_content"]
 
-    # 2. Replay idempotency: side-effect action executes ONCE across original + replay
     zoho_id = uuid.uuid4()
     z_ct, z_kid = _encrypt(tenant.id, zoho_id, {"access_token": "zoho-fin-tok"})
     db_session.add(
@@ -676,7 +676,6 @@ def test_replay_idempotency_pii_masking_rbac_and_approval_paths(
     db_session.add(ver)
     db_session.flush()
 
-    # Conditional branch TRUE -> pauses at Human Approval
     run1 = Run(
         tenant_id=tenant.id,
         department_id=finance.id,
@@ -694,7 +693,6 @@ def test_replay_idempotency_pii_masking_rbac_and_approval_paths(
     approval1 = db_session.scalar(select(WorkflowApproval).where(WorkflowApproval.run_id == r1.id))
     assert approval1 is not None
 
-    # Unauthorized role (viewer) blocked from approving
     with pytest.raises(HTTPException) as exc_rbac:
         decide_workflow_approval(
             db_session,
@@ -707,7 +705,6 @@ def test_replay_idempotency_pii_masking_rbac_and_approval_paths(
         )
     assert exc_rbac.value.status_code == 403
 
-    # Owner approves -> zoho_books.create_bill executes ONCE
     decide_workflow_approval(
         db_session,
         tenant_id=tenant.id,
@@ -719,7 +716,6 @@ def test_replay_idempotency_pii_masking_rbac_and_approval_paths(
     )
     assert bill_calls == 1
 
-    # Conditional branch FALSE -> skips approval & bill, runs wait_1
     run_false = Run(
         tenant_id=tenant.id,
         department_id=finance.id,
@@ -733,10 +729,11 @@ def test_replay_idempotency_pii_masking_rbac_and_approval_paths(
     db_session.add(run_false)
     db_session.flush()
     r_false = execute_department_run(db_session, run_false.id, ai_service=svc)
+    assert r_false.status == RunStatus.WAITING_TIMER
+    r_false = _resume_timer_run(db_session, run_false.id, ai_service=svc)
     assert r_false.status == RunStatus.SUCCEEDED
     assert bill_calls == 1
 
-    # Reject path
     run_rej = Run(
         tenant_id=tenant.id,
         department_id=finance.id,
@@ -765,11 +762,9 @@ def test_replay_idempotency_pii_masking_rbac_and_approval_paths(
     db_session.refresh(run_rej)
     assert run_rej.status == RunStatus.CANCELLED
 
-    # Execution history (RunStep) persisted
     steps = db_session.scalars(select(RunStep).where(RunStep.run_id == r1.id)).all()
     assert len(steps) >= 3
 
-    # Direct action-only workflow for clean replay idempotency verification
     wf_act = Workflow(tenant_id=tenant.id, department_id=finance.id, name="Direct Action Replay", created_by=owner.id)
     db_session.add(wf_act)
     db_session.flush()
@@ -811,165 +806,7 @@ def test_replay_idempotency_pii_masking_rbac_and_approval_paths(
         ai_service=svc,
     )
     assert r_rep.status == RunStatus.SUCCEEDED
-    # Replay MUST reuse ActionLog idempotency key -> bill_calls remains 2!
     assert bill_calls == 2
-
-
-def test_stripe_money_moving_requires_approval_and_blocks_agent_direct_trigger(
-    db_session: Session, monkeypatch: pytest.MonkeyPatch
-):
-    from app.db.models.workflow_approval import WorkflowApproval
-    from app.workflows.dept_executor import decide_workflow_approval
-
-    owner, _viewer, tenant = _seed_tenant(db_session)
-    finance = create_department(
-        db_session,
-        tenant_id=tenant.id,
-        actor_id=owner.id,
-        actor_role=Role.OWNER,
-        payload=DepartmentCreate(name="Finance", template_key="finance"),
-    )
-    stripe_cid = uuid.uuid4()
-    st_ct, st_kid = _encrypt(tenant.id, stripe_cid, {"access_token": "sk_test_123"})
-    db_session.add(
-        Connection(
-            id=stripe_cid,
-            tenant_id=tenant.id,
-            department_id=finance.id,
-            provider="stripe",
-            display_name="Finance Stripe",
-            external_account_id="acct_fin",
-            status=ConnectionStatus.HEALTHY,
-            credentials_ciphertext=st_ct,
-            credentials_key_id=st_kid,
-        )
-    )
-    db_session.flush()
-
-    stripe_calls: list[str] = []
-
-    class _FakeResp:
-        status_code = 200
-        content = b'{"id": "re_123", "status": "succeeded"}'
-        text = '{"id": "re_123", "status": "succeeded"}'
-
-        @staticmethod
-        def json():
-            return {"id": "re_123", "status": "succeeded"}
-
-    class _FakeClient:
-        def __init__(self, *a, **kw):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def post(self, url, **kw):
-            stripe_calls.append(url)
-            return _FakeResp()
-
-    monkeypatch.setattr("app.workflows.actions.httpx.Client", _FakeClient)
-
-    svc = DepartmentAiService(
-        providers={
-            "groq": FakeProvider("groq", responses=[json.dumps({"text": "Refund approved by AI", "confidence": 0.99})]),
-            "gemini": FakeProvider("gemini"),
-        }
-    )
-
-    # 1. Agent -> stripe.create_refund WITHOUT human approval MUST BE BLOCKED
-    wf_ungated = Workflow(tenant_id=tenant.id, department_id=finance.id, name="Agent Direct Refund", created_by=owner.id)
-    db_session.add(wf_ungated)
-    db_session.flush()
-    ver_ungated = WorkflowVersion(
-        tenant_id=tenant.id,
-        workflow_id=wf_ungated.id,
-        version_number=1,
-        status=WorkflowVersionStatus.PUBLISHED,
-        definition={
-            "trigger": {"type": "manual"},
-            "nodes": [
-                {"id": "agent_1", "type": "agent", "prompt": "Check refund"},
-                {"id": "refund_1", "type": "action", "action": "stripe.create_refund", "params": {"charge": "ch_1", "amount": 5000}},
-            ],
-            "edges": [{"source": "agent_1", "target": "refund_1"}],
-        },
-        created_by=owner.id,
-    )
-    db_session.add(ver_ungated)
-    db_session.flush()
-    r_ungated = Run(
-        tenant_id=tenant.id,
-        department_id=finance.id,
-        workflow_id=wf_ungated.id,
-        workflow_version_id=ver_ungated.id,
-        status=RunStatus.QUEUED,
-        trigger_source=TriggerSource.MANUAL,
-        trace_id=uuid.uuid4().hex,
-        input={"text": "Refund $50"},
-    )
-    db_session.add(r_ungated)
-    db_session.flush()
-    res_ungated = execute_department_run(db_session, r_ungated.id, ai_service=svc)
-    assert res_ungated.status == RunStatus.FAILED
-    assert "requires an approved ReviewTask or WorkflowApproval" in (res_ungated.error or "")
-    assert len(stripe_calls) == 0
-
-    # 2. Agent -> Human Approval (approved) -> stripe.create_refund SUCCEEDS
-    wf_gated = Workflow(tenant_id=tenant.id, department_id=finance.id, name="Approved Refund", created_by=owner.id)
-    db_session.add(wf_gated)
-    db_session.flush()
-    ver_gated = WorkflowVersion(
-        tenant_id=tenant.id,
-        workflow_id=wf_gated.id,
-        version_number=1,
-        status=WorkflowVersionStatus.PUBLISHED,
-        definition={
-            "trigger": {"type": "manual"},
-            "nodes": [
-                {"id": "agent_1", "type": "agent", "prompt": "Draft refund"},
-                {"id": "app_1", "type": "approval", "role": "admin", "timeout_hours": 24},
-                {"id": "refund_1", "type": "action", "action": "stripe.create_refund", "params": {"charge": "ch_1", "amount": 5000}},
-            ],
-            "edges": [
-                {"source": "agent_1", "target": "app_1"},
-                {"source": "app_1", "target": "refund_1"},
-            ],
-        },
-        created_by=owner.id,
-    )
-    db_session.add(ver_gated)
-    db_session.flush()
-    r_gated = Run(
-        tenant_id=tenant.id,
-        department_id=finance.id,
-        workflow_id=wf_gated.id,
-        workflow_version_id=ver_gated.id,
-        status=RunStatus.QUEUED,
-        trigger_source=TriggerSource.MANUAL,
-        trace_id=uuid.uuid4().hex,
-        input={"text": "Refund $50"},
-    )
-    db_session.add(r_gated)
-    db_session.flush()
-    execute_department_run(db_session, r_gated.id, ai_service=svc)
-    app_row = db_session.scalar(select(WorkflowApproval).where(WorkflowApproval.run_id == r_gated.id))
-    assert app_row is not None
-    decide_workflow_approval(
-        db_session,
-        tenant_id=tenant.id,
-        department_id=finance.id,
-        approval_id=app_row.id,
-        user_id=owner.id,
-        tenant_role=Role.OWNER,
-        decision="approve",
-    )
-    db_session.refresh(r_gated)
-    assert r_gated.status == RunStatus.SUCCEEDED
-    assert len(stripe_calls) == 1
 
 
 def test_archived_former_hr_dept_excluded_from_active_listings_and_weekly_report(db_session: Session):
@@ -997,7 +834,6 @@ def test_archived_former_hr_dept_excluded_from_active_listings_and_weekly_report
     db_session.add(archived_hr)
     db_session.flush()
 
-    # 1. Active listing (default include_archived=False) shows ONLY 1 Operations department
     active_list = list_departments(
         db_session,
         tenant_id=tenant.id,
@@ -1010,7 +846,6 @@ def test_archived_former_hr_dept_excluded_from_active_listings_and_weekly_report
     assert len(ops_depts) == 1
     assert ops_depts[0].id == active_ops.id
 
-    # 2. Weekly Report aggregate_ops excludes runs from the archived former-HR department
     wf_ops = Workflow(tenant_id=tenant.id, department_id=active_ops.id, name="Ops Report", created_by=owner.id)
     wf_arch = Workflow(tenant_id=tenant.id, department_id=archived_hr.id, name="Old HR WF", created_by=owner.id)
     db_session.add_all([wf_ops, wf_arch])
@@ -1077,18 +912,16 @@ def test_legacy_history_readable_but_execution_replay_and_approval_blocked(db_se
     from decimal import Decimal
 
     from app.api.deps import TenantContext
-    from app.api.v1.reviews import decide_review_task, list_review_tasks
+    from app.api.v1.reviews import list_pending_approvals
     from app.api.v1.runs import get_run_details, list_runs, replay_run_endpoint, trigger_workflow_run
     from app.db.enums import ActionStatus, ReviewTaskStatus, RunStepStatus
     from app.db.models.action_log import ActionLog
     from app.db.models.review_task import ReviewTask
     from app.db.models.run_step import RunStep
-    from app.schemas.review import ReviewTaskDecisionRequest
     from app.schemas.run import RunTriggerRequest
 
     owner, _viewer, tenant = _seed_tenant(db_session)
 
-    # Create a legacy (department_id=None) workflow, version, run, step, review_task, and action_log
     legacy_wf = Workflow(
         tenant_id=tenant.id,
         department_id=None,
@@ -1159,42 +992,29 @@ def test_legacy_history_readable_but_execution_replay_and_approval_blocked(db_se
 
     tc = TenantContext(user=owner, tenant_id=tenant.id, role=Role.OWNER, db=db_session)
 
-    # 1. Legacy run, steps, review_tasks, and action_logs remain readable read-only
     runs_list = list_runs(tc=tc, workflow_id=None, department_id=None, limit=25)
     assert any(r.id == legacy_run.id and r.department_id is None for r in runs_list)
     run_detail = get_run_details(run_id=legacy_run.id, tc=tc)
     assert run_detail.id == legacy_run.id
     assert len(run_detail.steps) == 1
 
-    reviews_list = list_review_tasks(tc=tc, status_filter="open", status=None)
-    matched_rt = next((t for t in reviews_list if t.id == legacy_rt.id), None)
-    assert matched_rt is not None
-    assert matched_rt.department_id is None
-    assert matched_rt.is_legacy_readonly is True
+    assert db_session.get(ReviewTask, legacy_rt.id) is not None
+    pending = list_pending_approvals(tc=tc, limit=50, offset=0)
+    assert all(item.run_id != legacy_run.id for item in pending.items)
 
-    # 2. Executing a legacy workflow is blocked with 409 Conflict
     with pytest.raises(HTTPException) as exc_exec:
         trigger_workflow_run(workflow_id=legacy_wf.id, payload=RunTriggerRequest(input_data={}), tc=tc)
     assert exc_exec.value.status_code == 409
     assert "read-only" in str(exc_exec.value.detail).lower()
 
-    # 3. Replaying a legacy run is blocked with 409 Conflict
     with pytest.raises(HTTPException) as exc_rep:
         replay_run_endpoint(run_id=legacy_run.id, tc=tc)
     assert exc_rep.value.status_code == 409
     assert "read-only" in str(exc_rep.value.detail).lower()
 
-    # 4. Approving/deciding a legacy review_task is blocked with 409 Conflict
-    with pytest.raises(HTTPException) as exc_dec:
-        decide_review_task(
-            task_id=legacy_rt.id,
-            payload=ReviewTaskDecisionRequest(decision="approved", reason="Try approve legacy"),
-            tc=tc,
-        )
-    assert exc_dec.value.status_code == 409
-    assert "read-only" in str(exc_dec.value.detail).lower()
+    review_paths = {getattr(r, "path", "") for r in app.routes}
+    assert not any(p.startswith("/reviews/") and p.endswith("/decide") for p in review_paths)
 
-    # 5. list_all_department_workflows returns active department workflows and excludes legacy workflows
     from app.services.department_workflows import list_all_department_workflows
 
     active_dept = create_department(
@@ -1232,8 +1052,6 @@ def test_legacy_history_readable_but_execution_replay_and_approval_blocked(db_se
     assert [w.id for w in all_dept_wfs] == [dept_wf.id]
     assert all(w.department_id == active_dept.id for w in all_dept_wfs)
 
-    # 6. Active aggregates (exclude_legacy=True, aggregate_ops Weekly Report, and department dashboard)
-    #    exclude legacy runs/review_tasks with department_id IS NULL while read-only views keep them
     from app.services.department import get_department_dashboard
 
     dept_ver = db_session.scalar(
@@ -1259,10 +1077,8 @@ def test_legacy_history_readable_but_execution_replay_and_approval_blocked(db_se
     assert [r.id for r in active_runs] == [dept_run.id]
     assert all(r.department_id is not None for r in active_runs)
 
-    active_reviews = list_review_tasks(
-        tc=tc, status_filter="open", status=None, exclude_legacy=True
-    )
-    assert all(r.id != legacy_rt.id and r.department_id is not None for r in active_reviews)
+    active_reviews = list_pending_approvals(tc=tc, limit=50, offset=0)
+    assert all(r.run_id != legacy_run.id and r.department_id is not None for r in active_reviews.items)
 
     dash = get_department_dashboard(
         db_session,
@@ -1274,7 +1090,6 @@ def test_legacy_history_readable_but_execution_replay_and_approval_blocked(db_se
     assert dash.metrics.total_runs == 1
     assert dash.metrics.succeeded_runs == 1
 
-    # Weekly Report aggregate_ops excludes legacy_run (department_id=None)
     ops_wf = Workflow(
         tenant_id=tenant.id,
         department_id=active_dept.id,
@@ -1313,6 +1128,5 @@ def test_legacy_history_readable_but_execution_replay_and_approval_blocked(db_se
     assert finished_ops.status == RunStatus.SUCCEEDED
     depts_summary = finished_ops.output["ret_ops"]["departments"]
     assert list(depts_summary.keys()) == ["Support"]
-    # Only dept_run (SUCCEEDED) and ops_run (RUNNING during retrieve) are counted; legacy_run is excluded
     assert "WAITING_APPROVAL" not in depts_summary["Support"]["by_status"]
     assert "waiting_approval" not in depts_summary["Support"]["by_status"]

@@ -1,9 +1,3 @@
-"""add hr_candidate_exports table for Google Sheets export tracking and duplicate protection
-
-Revision ID: a1b2c3d4e5f6
-Revises: f3a8b1c0d7e2
-Create Date: 2026-11-18 16:25:00
-"""
 from __future__ import annotations
 
 import sqlalchemy as sa

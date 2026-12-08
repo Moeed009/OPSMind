@@ -6,11 +6,12 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 
-const BACKEND_URL = 'http://127.0.0.1:8000';
+const BACKEND_URL = process.env.VITE_DEV_BACKEND_URL ?? 'http://127.0.0.1:8000';
+const DEV_PORT = Number(process.env.VITE_DEV_PORT ?? 5173);
 const certFile = path.resolve(import.meta.dirname, '.certs/localhost-cert.pem');
 const keyFile = path.resolve(import.meta.dirname, '.certs/localhost-key.pem');
 const httpsConfig =
-  fs.existsSync(certFile) && fs.existsSync(keyFile)
+  process.env.VITE_DEV_INSECURE_HTTP !== '1' && fs.existsSync(certFile) && fs.existsSync(keyFile)
     ? {
         key: fs.readFileSync(keyFile),
         cert: fs.readFileSync(certFile),
@@ -20,16 +21,6 @@ const httpsConfig =
 const httpToHttpsRedirect = (): Plugin => ({
   name: 'http-to-https-redirect',
   configureServer(server) {
-    const activeHandles = (
-      process as unknown as { _getActiveHandles?: () => Array<{ destroy?: () => void; server?: unknown }> }
-    )._getActiveHandles?.();
-    if (activeHandles) {
-      for (const handle of activeHandles) {
-        if (handle && handle.server && handle.server !== server.httpServer && typeof handle.destroy === 'function') {
-          handle.destroy();
-        }
-      }
-    }
     server.httpServer?.on(
       'tlsClientError',
       (err: Error & { code?: string }, tlsSocket: Socket & { _parent?: Socket }) => {
@@ -60,9 +51,21 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), httpToHttpsRedirect()],
   server: {
     host: true,
-    port: 5173,
+    port: DEV_PORT,
     strictPort: true,
     https: httpsConfig,
+    warmup: {
+      clientFiles: [
+        './src/App.tsx',
+        './src/components/AppShell.tsx',
+        './src/components/platform/PlatformShell.tsx',
+        './src/pages/DashboardPage.tsx',
+        './src/pages/DepartmentsPage.tsx',
+        './src/pages/platform/PlatformOverviewPage.tsx',
+        './src/pages/platform/PlatformCompaniesPage.tsx',
+        './src/pages/platform/PlatformBillingPage.tsx',
+      ],
+    },
     proxy: {
       '/docs': { target: BACKEND_URL, changeOrigin: false },
       '/redoc': { target: BACKEND_URL, changeOrigin: false },
@@ -72,6 +75,8 @@ export default defineConfig({
       '/tenants': { target: BACKEND_URL, changeOrigin: false },
       '/tenant': { target: BACKEND_URL, changeOrigin: false },
       '/departments': spaProxy,
+      '/department-workflows': { target: BACKEND_URL, changeOrigin: false },
+      '/ai': { target: BACKEND_URL, changeOrigin: false },
       '/members': spaProxy,
       '/invitations': { target: BACKEND_URL, changeOrigin: false },
       '/connections': { target: BACKEND_URL, changeOrigin: false },
@@ -83,7 +88,11 @@ export default defineConfig({
       '/runs': { target: BACKEND_URL, changeOrigin: false },
       '/reviews': spaProxy,
       '/knowledge': spaProxy,
+      '/billing': { target: BACKEND_URL, changeOrigin: false },
+      '/notifications': { target: BACKEND_URL, changeOrigin: false },
+      '/audit-logs': { target: BACKEND_URL, changeOrigin: false },
       '/admin': spaProxy,
+      '/superadmin': { target: BACKEND_URL, changeOrigin: false },
     },
   },
   test: { environment: 'node' },

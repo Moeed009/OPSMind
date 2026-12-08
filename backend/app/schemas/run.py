@@ -1,4 +1,3 @@
-"""Pydantic schemas for Runs and Run Steps."""
 from __future__ import annotations
 
 import uuid

@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import random
@@ -14,6 +13,7 @@ from .errors import (
     ConnectionRevoked,
     ConnectorError,
     CursorExpired,
+    ManagedByComposio,
     PollInProgress,
     RateLimited,
     ReauthRequired,
@@ -21,6 +21,11 @@ from .errors import (
 )
 
 REFRESH_SKEW_SECONDS = 60
+COMPOSIO_TOKEN_PREFIX = "composio_"
+
+
+def is_composio_managed_token(access_token: str | None) -> bool:
+    return bool(access_token) and str(access_token).startswith(COMPOSIO_TOKEN_PREFIX)
 
 @dataclass
 class ConnectionState:
@@ -36,8 +41,7 @@ class ConnectionState:
 
 class ConnectionRepo(Protocol):
     def lock(self, connection_id: str) -> AbstractAsyncContextManager[bool]:
-        """Yields True if lock acquired, False if another poll holds it.
-        Postgres: pg_try_advisory_xact_lock(hashtext(connection_id))."""
+        pass
 
     async def load(self, connection_id: str) -> ConnectionState: ...
 
@@ -46,9 +50,7 @@ class ConnectionRepo(Protocol):
     async def commit_batch(
         self, connection_id: str, tenant_id: str, rows: list[tuple[str, Event]], cursor: str | None
     ) -> int:
-        """ONE transaction: INSERT events ON CONFLICT (tenant_id, dedup_key) DO NOTHING,
-        update sync_cursor + last_synced_at, status=CONNECTED, clear last_error.
-        Returns number of newly inserted events."""
+        pass
 
     async def set_status(
         self, connection_id: str, status: ConnectionStatus,
@@ -90,6 +92,8 @@ async def poll_connection(
         tokens = TokenSet.from_dict(
             crypto.decrypt_json(state.credentials_ciphertext, state.credentials_key_id, **aad)
         )
+        if is_composio_managed_token(tokens.access_token):
+            raise ManagedByComposio("connection is managed by Composio; use the Composio poll path")
 
         async def persist(t: TokenSet) -> None:
             ct, kid = crypto.encrypt(t.to_dict(), **aad)

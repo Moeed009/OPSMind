@@ -16,6 +16,7 @@ celery_app = Celery(
     backend=settings.redis_url,
     include=["app.workflows.tasks"],
 )
+celery_app.set_default()
 
 celery_app.conf.update(
     task_serializer="json",
@@ -37,6 +38,19 @@ celery_app.conf.update(
         "schedule-department-workflows": {
             "task": "opsmind.schedule_department_workflows",
             "schedule": 60.0,
+        },
+        "platform-monitor": {
+            "task": "opsmind.platform_monitor",
+            "schedule": 60.0,
+            "options": {"expires": 55},
+        },
+        "process-storage-cleanup": {
+            "task": "opsmind.process_storage_cleanup",
+            "schedule": 60.0,
+        },
+        "reembed-missing-chunks": {
+            "task": "opsmind.reembed_missing_chunks",
+            "schedule": 900.0,
         },
     },
 )

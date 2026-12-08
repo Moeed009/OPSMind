@@ -1,16 +1,3 @@
-"""Phase 2 connector cleanup: revoke/remove unapproved provider connections.
-
-Revision ID: d4e5f6a7b8c9
-Revises: c3d4e5f6a7b8
-Create Date: 2026-11-19 12:10:00.000000
-
-NOTE: DO NOT APPLY until operator confirms.
-Removes any leftover connections for unapproved providers (github, jira, notion,
-salesforce, zendesk, zoho_invoice) that have no action_log/event references,
-and revokes any referenced ones while wiping their encrypted credentials.
-`downgrade()` drops the `ck_connections_provider` constraint only; it CANNOT
-restore deleted connection rows or wiped credentials.
-"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -27,7 +14,6 @@ _APPROVED_PROVIDERS = "('gmail', 'google_drive', 'google_calendar', 'google_shee
 
 
 def upgrade() -> None:
-    # 1. Revoke any referenced connections and wipe encrypted credentials/cursor
     op.execute(
         f"""
         UPDATE connections
@@ -42,7 +28,6 @@ def upgrade() -> None:
           )
         """
     )
-    # 2. Delete unreferenced connections for removed providers
     op.execute(
         f"""
         DELETE FROM connections
@@ -51,7 +36,6 @@ def upgrade() -> None:
           AND NOT EXISTS (SELECT 1 FROM events ev WHERE ev.connection_id = connections.id)
         """
     )
-    # 3. Enforce provider check constraint so removed providers can never be active or hold credentials
     op.execute(
         f"""
         ALTER TABLE connections DROP CONSTRAINT IF EXISTS ck_connections_provider;
@@ -65,5 +49,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Restores schema constraint only; deleted connection rows and wiped credentials cannot be restored.
     op.execute("ALTER TABLE connections DROP CONSTRAINT IF EXISTS ck_connections_provider;")

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Response, status
 from app.api.deps import TenantContext, TenantCtx
 from app.api.rbac import require_permission
 from app.core.permissions import Permission
+from app.db.enums import Role
 from app.schemas.member import MemberOut, MemberRoleUpdate
 from app.services import member as member_service
 
@@ -29,7 +30,7 @@ def change_member_role(
         actor_id=tc.user.id,
         actor_role=tc.role,
         target_id=user_id,
-        new_role=payload.role,
+        new_role=Role(payload.role),
     )
 
 @router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)

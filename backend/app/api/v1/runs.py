@@ -1,10 +1,10 @@
-"""API endpoints for Workflow Runs (Execution & Telemetry)."""
 from __future__ import annotations
 
 import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from app.api.deps import TenantContext
@@ -21,14 +21,18 @@ from app.workflows.dept_executor import execute_department_run, replay_departmen
 
 router = APIRouter(prefix="/runs", tags=["runs"])
 
-@router.post("/workflows/{workflow_id}/execute", response_model=RunOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/workflows/{workflow_id}/execute",
+    response_model=RunOut,
+    status_code=status.HTTP_201_CREATED,
+    responses={202: {"description": "Queued for background execution; body has task_id"}},
+)
 def trigger_workflow_run(
     workflow_id: uuid.UUID,
     payload: RunTriggerRequest,
     tc: Annotated[TenantContext, Depends(require_permission(Permission.WORKFLOWS_READ))],
-    background: Annotated[bool, Query(description="Attempt Celery background dispatch with sync fallback")] = False,
-) -> RunOut:
-    """Triggers a workflow run (via Celery worker when background=True and broker is reachable, or synchronously)."""
+    background: Annotated[bool, Query(description="Queue on the Celery worker and return 202 with a task_id (no synchronous fallback)")] = False,
+) -> RunOut | JSONResponse:
     wf = tc.db.scalar(
         select(Workflow).where(Workflow.tenant_id == tc.tenant_id, Workflow.id == workflow_id)
     )
@@ -65,19 +69,26 @@ def trigger_workflow_run(
 
     input_payload = payload.input_data or {"message": "Test customer inquiry", "subject": "Support Request"}
     if background:
-        try:
-            from app.workflows.tasks import execute_workflow_run_task
+        from app.workflows.tasks import execute_workflow_run_task
 
+        try:
             async_res = execute_workflow_run_task.apply_async(
                 args=[str(tc.tenant_id), str(workflow_id), input_payload, None],
                 retry=False,
             )
-            res_data = async_res.get(timeout=15)
-            if isinstance(res_data, dict) and res_data.get("run_id"):
-                return get_run_details(uuid.UUID(str(res_data["run_id"])), tc)
-        except Exception:
-            pass
+        except Exception as exc:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "Background execution is unavailable (task queue unreachable). Retry without background=true.",
+            ) from exc
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED,
+            content={"task_id": async_res.id, "status": "queued", "workflow_id": str(workflow_id)},
+        )
 
+    from app.services.billing import enforce_run_quota
+
+    enforce_run_quota(tc.db, tc.tenant_id)
     new_run = Run(
         tenant_id=tc.tenant_id,
         department_id=wf.department_id,
@@ -121,13 +132,13 @@ def list_runs(
     department_id: Annotated[uuid.UUID | None, Query()] = None,
     exclude_legacy: Annotated[bool, Query()] = False,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[RunOut]:
-    """Lists recent workflow runs for the tenant."""
     stmt = select(Run).where(Run.tenant_id == tc.tenant_id)
     if exclude_legacy:
         stmt = stmt.where(Run.department_id.is_not(None))
     if workflow_id:
-        stmt = stmt.where(Run.workflow_version_id == workflow_id)
+        stmt = stmt.where(Run.workflow_id == workflow_id)
     if department_id is not None:
         department_service.check_department_access(
             tc.db,
@@ -140,12 +151,11 @@ def list_runs(
         stmt = stmt.where(Run.department_id == department_id)
     elif not department_service.is_company_admin(tc.role):
         assigned = department_service.get_assigned_department_ids(tc.db, tc.tenant_id, tc.user.id)
-        if assigned:
-            stmt = stmt.where(Run.department_id.is_(None) | Run.department_id.in_(assigned))
-        else:
-            stmt = stmt.where(Run.department_id.is_(None))
+        if not assigned:
+            return []
+        stmt = stmt.where(Run.department_id.in_(assigned))
 
-    stmt = stmt.order_by(Run.created_at.desc()).limit(limit)
+    stmt = stmt.order_by(Run.created_at.desc()).offset(offset).limit(limit)
     runs = tc.db.scalars(stmt).all()
 
     results: list[RunOut] = []
@@ -176,7 +186,6 @@ def get_run_details(
     run_id: uuid.UUID,
     tc: Annotated[TenantContext, Depends(require_permission(Permission.RUNS_READ))],
 ) -> RunOut:
-    """Returns detailed telemetry, node inputs/outputs, and step timeline for a run."""
     run = tc.db.scalar(select(Run).where(Run.tenant_id == tc.tenant_id, Run.id == run_id))
     if not run:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found.")
@@ -188,6 +197,11 @@ def get_run_details(
             role=tc.role,
             department_id=run.department_id,
             require_write=False,
+        )
+    elif not department_service.is_company_admin(tc.role):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Only company owners or admins can view unscoped runs.",
         )
 
     steps = tc.db.scalars(
@@ -216,9 +230,8 @@ def get_run_details(
 @router.post("/{run_id}/replay", response_model=RunOut, status_code=status.HTTP_201_CREATED)
 def replay_run_endpoint(
     run_id: uuid.UUID,
-    tc: Annotated[TenantContext, Depends(require_permission(Permission.RUNS_REPLAY))],
+    tc: Annotated[TenantContext, Depends(require_permission(Permission.RUNS_READ))],
 ) -> RunOut:
-    """Replay an existing workflow run with its original trigger input."""
     orig = tc.db.scalar(select(Run).where(Run.tenant_id == tc.tenant_id, Run.id == run_id))
     if not orig:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found.")

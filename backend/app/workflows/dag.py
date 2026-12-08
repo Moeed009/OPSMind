@@ -12,12 +12,7 @@ class DAGValidationError(Exception):
         self.errors = errors or [message]
 
 def validate_dag(dag: WorkflowDAG) -> DAGValidationResult:
-    """Performs static analysis on a WorkflowDAG:
-    1. Single Trigger node requirement.
-    2. Acyclicity test via Kahn's algorithm (cycle detection).
-    3. Reachability from Trigger (isolated/disconnected node detection).
-    4. Condition node branching check.
-    """
+    
     errors: list[str] = []
     warnings: list[str] = []
     execution_order: list[str] = []

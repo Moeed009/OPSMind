@@ -1,5 +1,3 @@
-"""Signup (UC-01) aur /me: real DB, opsmind_app role, RLS ON."""
-
 import uuid
 from typing import Annotated
 
@@ -154,7 +152,6 @@ def test_explicit_slug_conflict_is_409_and_rolls_back(owner_engine):
     assert r.status_code == 409
     with owner_engine.connect() as c:
         assert c.scalar(text("select count(*) from tenants where slug = :s"), {"s": slug}) == 1
-        # poori transaction rollback: user row bhi nahi bani
         assert c.scalar(text("select count(*) from users where id = :u"), {"u": u2}) == 0
 
 

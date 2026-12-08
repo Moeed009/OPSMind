@@ -1,4 +1,3 @@
-"""Connectors module: auto-registers all provider implementations."""
 from . import (
     gmail,
     google_calendar,
@@ -6,7 +5,6 @@ from . import (
     google_sheets,
     hubspot,
     slack,
-    stripe,
     zoho_books,
 )
 
@@ -17,6 +15,5 @@ __all__ = [
     "google_sheets",
     "hubspot",
     "slack",
-    "stripe",
     "zoho_books",
 ]

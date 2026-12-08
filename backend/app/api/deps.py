@@ -9,11 +9,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.security import AuthError, AuthUser, decode_token
-from app.db.enums import Role
-from app.db.models import Membership, User
+from app.core.security import AuthError, AuthUser, decode_token, is_session_revoked
+from app.db.enums import Role, TenantStatus
+from app.db.models import Membership, Tenant, User
 from app.db.rls import set_rls_context
 from app.db.session import get_session_factory
+from app.services.platform_guard import assert_not_super_admin
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -44,7 +45,6 @@ def get_current_user(
 CurrentUser = Annotated[AuthUser, Depends(get_current_user)]
 
 def get_user_db(user: CurrentUser) -> Iterator[Session]:
-    """One transaction per request, with the RLS user context already set."""
     with get_session_factory()() as session, session.begin():
         set_rls_context(session, user_id=user.id)
         yield session
@@ -69,6 +69,7 @@ def get_tenant_context(
     db: UserDb,
     x_tenant_id: Annotated[str | None, Header()] = None,
 ) -> TenantContext:
+    assert_not_super_admin(db, user_id=user.id, email=user.email)
     if not x_tenant_id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "X-Tenant-ID header is required")
     try:
@@ -78,15 +79,27 @@ def get_tenant_context(
             status.HTTP_400_BAD_REQUEST, "X-Tenant-ID must be a valid UUID"
         ) from None
 
+    set_rls_context(db, tenant_id=tenant_id)
     row = db.execute(
-        select(Membership.role, User.is_active)
+        select(Membership.role, User.is_active, User.sessions_revoked_at, Tenant.status)
         .join(User, User.id == Membership.user_id)
+        .join(Tenant, Tenant.id == Membership.tenant_id)
         .where(Membership.user_id == user.id, Membership.tenant_id == tenant_id)
     ).one_or_none()
     if row is None or not row.is_active:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "No access to this tenant")
+    if is_session_revoked(
+        sessions_revoked_at=row.sessions_revoked_at,
+        issued_at=user.issued_at,
+        auth_time=user.auth_time,
+    ):
+        raise _unauthorized()
+    if row.status != TenantStatus.ACTIVE:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            f"Workspace access is blocked because this company is {row.status.value}",
+        )
 
-    set_rls_context(db, tenant_id=tenant_id)
     return TenantContext(user=user, tenant_id=tenant_id, role=row.role, db=db)
 
 TenantCtx = Annotated[TenantContext, Depends(get_tenant_context)]

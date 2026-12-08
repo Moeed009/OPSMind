@@ -1,0 +1,18 @@
+# Dependencies & build output
+node_modules/
+dist/
+coverage/
+
+# Local TLS certificates & environment files
+.certs/
+.env
+.env.*
+!.env.example
+
+# Logs & metadata
+*.log
+npm-debug.log*
+Dockerfile
+.dockerignore
+.git/
+.gitignore

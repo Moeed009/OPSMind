@@ -27,7 +27,6 @@ SUPPORTED_GROQ_MODELS: set[str] = {
 
 
 class GroqProvider(BaseAIProvider):
-    """Official Groq OpenAI-compatible Chat Completions API provider."""
 
     provider_name = "groq"
 

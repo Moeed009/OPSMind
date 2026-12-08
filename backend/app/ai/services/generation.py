@@ -16,7 +16,6 @@ from app.ai.usage.cost_calculator import CostCalculator
 
 
 class GenerationService:
-    """Generates validated email, Slack, and operational drafts without executing external actions."""
 
     @classmethod
     def generate_offline(

@@ -5,7 +5,7 @@ import {
   type ScheduleMode,
   type ScheduleTriggerConfig,
 } from '../lib/scheduleUtils';
-import { Input, Select } from './ui';
+import { Input, Select } from './kit';
 
 const WEEKDAYS = [
   { value: 0, label: 'Mon' },
@@ -42,7 +42,7 @@ export function ScheduleEditor({ value, timezone, onChange, disabled }: Schedule
   return (
     <div className="space-y-3">
       <Select
-        label="Schedule Mode"
+        label="Schedule mode"
         disabled={disabled}
         value={value.mode}
         onChange={(e) => {
@@ -75,7 +75,7 @@ export function ScheduleEditor({ value, timezone, onChange, disabled }: Schedule
 
       {value.mode === 'weekly' && (
         <div className="space-y-1.5">
-          <span className="block text-xs font-medium text-[var(--text-muted)]">Weekdays</span>
+          <span className="block text-[13px] font-medium text-[var(--text)]">Weekdays</span>
           <div className="flex flex-wrap gap-1.5">
             {WEEKDAYS.map((day) => {
               const active = selectedDays.includes(day.value);
@@ -86,7 +86,7 @@ export function ScheduleEditor({ value, timezone, onChange, disabled }: Schedule
                   disabled={disabled}
                   aria-pressed={active}
                   onClick={() => toggleWeekday(day.value)}
-                  className={`rounded-[var(--radius-md)] border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                  className={`h-8 cursor-pointer rounded-[var(--radius-md)] border px-2.5 text-[13px] transition-colors disabled:cursor-not-allowed ${
                     active
                       ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                       : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:border-[var(--border-hover)]'
@@ -102,7 +102,7 @@ export function ScheduleEditor({ value, timezone, onChange, disabled }: Schedule
 
       {value.mode === 'interval' && (
         <Input
-          label="Every (minutes, 5–10080)"
+          label="Every (minutes, 5 to 10080)"
           type="number"
           min={5}
           max={10080}
@@ -114,7 +114,7 @@ export function ScheduleEditor({ value, timezone, onChange, disabled }: Schedule
 
       {value.mode === 'cron' && (
         <Input
-          label="Cron Expression (5-field)"
+          label="Cron expression (5 fields)"
           disabled={disabled}
           value={value.cron ?? '0 9 * * *'}
           placeholder="*/15 9-17 * * 1-5"
@@ -122,13 +122,13 @@ export function ScheduleEditor({ value, timezone, onChange, disabled }: Schedule
         />
       )}
 
-      <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-muted)] p-3 text-xs space-y-1.5">
+      <div className="space-y-1.5 rounded-[var(--radius-lg)] bg-[var(--surface-muted)] p-3 text-[13px]">
         <div className="flex items-center gap-1.5 font-medium text-[var(--text)]">
           <CalendarClock className="h-3.5 w-3.5 text-[var(--primary)]" />
           <span>{summary}</span>
         </div>
         {nextRuns.length > 0 && (
-          <div className="text-[11px] text-[var(--text-muted)]">
+          <div className="text-xs leading-relaxed text-[var(--text-muted)]">
             <span className="font-medium">Next 3 runs:</span> {nextRuns.join(' • ')}
           </div>
         )}

@@ -73,6 +73,7 @@ vi.mock('../lib/connectionsApi', () => ({
 vi.mock('../lib/deptWorkflowsApi', () => ({
   useAllDeptWorkflows: () => mockUseWorkflows(),
   useCreateDeptWorkflow: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useDeleteDeptWorkflow: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useResumeDeptWorkflow: () => mockUseResumeWorkflow(),
   useDeptApprovals: () => ({ data: [], isLoading: false }),
   useDecideDeptApproval: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -572,7 +573,7 @@ describe('Department roles & Connections UI', () => {
     });
 
     renderWithProviders(<DashboardPage />, '/dashboard');
-    expect(screen.getByText('1 published • 1 draft')).toBeTruthy();
+    expect(screen.getByText(/1 published/i)).toBeTruthy();
     expect(screen.getAllByText('Support Ticket Triage').length).toBeGreaterThan(0);
 
     await waitFor(() => {

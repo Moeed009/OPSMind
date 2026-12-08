@@ -1,9 +1,3 @@
-"""Tenant isolation proof for Postgres RLS (AC-3, FR-1.5, NFR-6).
-
-Seed/cleanup owner connection (DATABASE_URL) se hota hai. Saari checks
-opsmind_app role (APP_DATABASE_URL) se hoti hain, jaise asli backend karega.
-"""
-
 import uuid
 from contextlib import contextmanager
 
@@ -57,7 +51,6 @@ def app_engine():
 
 @contextmanager
 def tenant_conn(engine, tenant_id=None, user_id=None):
-    """Ek transaction; settings transaction-scoped (set_config(..., true))."""
     with engine.connect() as conn, conn.begin():
         if tenant_id is not None:
             conn.execute(
@@ -129,14 +122,10 @@ def seed(owner_engine):
         conn.execute(text("delete from users where id = any(:ids)"), {"ids": users})
 
 
-
-
 @pytest.mark.parametrize("table", ALL_TABLES)
 def test_no_tenant_set_returns_zero_rows(app_engine, seed, table):
     with tenant_conn(app_engine) as conn:
         assert conn.scalar(text(f"select count(*) from {table}")) == 0
-
-
 
 
 def test_tenant_a_sees_only_its_workflows(app_engine, seed):
@@ -173,7 +162,6 @@ def test_user_context_sees_self_and_own_tenants_only(app_engine, seed):
     assert slugs == {seed["slug_b"]}
     assert [m[0] for m in memberships] == [seed["tenant_b"]]
     assert workflows == 0
-
 
 
 def test_cross_tenant_insert_is_rejected(app_engine, seed):
@@ -221,9 +209,6 @@ def test_cross_tenant_update_and_delete_touch_zero_rows(app_engine, owner_engine
     assert name == seed["wf_b"]
 
 
-# --- Append-only tables -----------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "statement",
     ["delete from audit_logs", "update audit_logs set action = 'tampered'"],
@@ -231,9 +216,6 @@ def test_cross_tenant_update_and_delete_touch_zero_rows(app_engine, owner_engine
 def test_audit_logs_are_append_only(app_engine, seed, statement):
     with pytest.raises(DBAPIError), tenant_conn(app_engine, tenant_id=seed["tenant_a"]) as conn:
         conn.execute(text(statement))
-
-
-# --- Supabase Data API roles ------------------------------------------------------
 
 
 @pytest.mark.parametrize("role", ["anon", "authenticated"])
@@ -246,15 +228,12 @@ def test_data_api_roles_have_no_table_access(owner_engine, role):
             text(
                 "select count(*) from information_schema.tables t "
                 "where t.table_schema = 'public' and t.table_name <> 'alembic_version' "
-                "and has_table_privilege(:r, format('public.%I', t.table_name), "
+                "and has_table_privilege(:r, format('%I.%I', t.table_schema, t.table_name), "
                 "'SELECT,INSERT,UPDATE,DELETE')"
             ),
             {"r": role},
         )
     assert leaked == 0
-
-
-# --- Pool / transaction behaviour -------------------------------------------------
 
 
 def test_tenant_setting_does_not_leak_to_next_transaction(app_engine, seed):

@@ -1,7 +1,7 @@
 import { useMutation } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { Alert, AuthLayout, Button, Input } from '../components/ui';
+import { Alert, AuthLayout, Button, Input } from '../components/kit';
 import { api, getErrorMessage } from '../lib/api';
 import type { MessageResult } from '../lib/types';
 
@@ -56,7 +56,7 @@ export default function ForgotPasswordPage() {
               if (emailError) setEmailError(undefined);
             }}
           />
-          <Button type="submit" className="w-full" loading={request.isPending}>
+          <Button type="submit" size="lg" className="w-full" loading={request.isPending}>
             Send reset link
           </Button>
         </form>

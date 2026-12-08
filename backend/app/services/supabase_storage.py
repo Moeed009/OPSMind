@@ -1,6 +1,7 @@
-"""Supabase Storage client for private HR CV binary persistence."""
 from __future__ import annotations
 
+import logging
+import re
 import uuid
 from pathlib import Path
 
@@ -8,47 +9,65 @@ import httpx
 
 from app.core.config import get_settings
 
+logger = logging.getLogger("opsmind.services.supabase_storage")
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+_default_storage_http_client: httpx.Client | None = None
+
+
+def set_default_storage_http_client(client: httpx.Client | None) -> None:
+    global _default_storage_http_client
+    _default_storage_http_client = client
+
 
 class StorageUploadError(RuntimeError):
-    """Raised when uploading a CV binary to Supabase Storage fails."""
+    pass
 
 
-def build_cv_storage_path(
+def _sanitize_filename(filename: str, fallback: str = "document.txt") -> str:
+    raw_name = Path(filename or fallback).name.strip() or fallback
+    cleaned = _SAFE_FILENAME_RE.sub("_", raw_name).strip("._")
+    return (cleaned or fallback)[:120]
+
+
+def build_knowledge_storage_path(
     *,
     tenant_id: uuid.UUID,
-    department_id: uuid.UUID,
-    candidate_id: uuid.UUID,
+    department_id: uuid.UUID | None,
+    document_id: uuid.UUID,
     content_hash: str,
     filename: str,
 ) -> str:
-    safe_name = Path(filename or "cv.pdf").name.replace(" ", "_")
-    return f"{tenant_id}/{department_id}/{candidate_id}/{content_hash}_{safe_name}"
+    safe_name = _sanitize_filename(filename, fallback="document.txt")
+    dept_segment = str(department_id) if department_id is not None else "company_shared"
+    return f"{tenant_id}/{dept_segment}/{document_id}/{content_hash[:16]}_{safe_name}"
 
 
-def upload_cv_to_supabase_storage(
+def upload_knowledge_doc_to_supabase_storage(
     *,
     tenant_id: uuid.UUID,
-    department_id: uuid.UUID,
-    candidate_id: uuid.UUID,
+    department_id: uuid.UUID | None,
+    document_id: uuid.UUID,
     content_hash: str,
     filename: str,
     mime_type: str,
     data: bytes,
     http_client: httpx.Client | None = None,
 ) -> str:
-    """Upload a validated CV binary to the private Supabase Storage bucket and return its path."""
     settings = get_settings()
     base_url = (settings.supabase_url or "").rstrip("/")
     service_key = (settings.supabase_service_role_key or "").strip()
-    bucket = (settings.supabase_cv_bucket or "hr-cvs").strip()
+    bucket = (settings.supabase_knowledge_bucket or "knowledge-docs").strip()
 
     if not base_url or not service_key:
-        raise StorageUploadError("Supabase Storage credentials are not configured.")
+        raise StorageUploadError(
+            "Supabase Storage credentials (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY) are not configured."
+        )
 
-    object_path = build_cv_storage_path(
+    object_path = build_knowledge_storage_path(
         tenant_id=tenant_id,
         department_id=department_id,
-        candidate_id=candidate_id,
+        document_id=document_id,
         content_hash=content_hash,
         filename=filename,
     )
@@ -56,13 +75,14 @@ def upload_cv_to_supabase_storage(
     headers = {
         "Authorization": f"Bearer {service_key}",
         "apikey": service_key,
-        "Content-Type": mime_type,
+        "Content-Type": mime_type or "application/octet-stream",
         "x-upsert": "true",
     }
 
+    resolved_client = http_client if http_client is not None else _default_storage_http_client
     try:
-        if http_client is not None:
-            resp = http_client.post(url, content=data, headers=headers, timeout=30.0)
+        if resolved_client is not None:
+            resp = resolved_client.post(url, content=data, headers=headers, timeout=30.0)
         else:
             with httpx.Client(timeout=30.0) as client:
                 resp = client.post(url, content=data, headers=headers)
@@ -73,3 +93,63 @@ def upload_cv_to_supabase_storage(
         raise StorageUploadError(f"Supabase Storage upload rejected ({resp.status_code}).")
 
     return object_path
+
+
+def delete_knowledge_doc_from_supabase_storage(
+    *,
+    storage_path: str,
+    http_client: httpx.Client | None = None,
+) -> bool:
+    cleaned_path = (storage_path or "").strip().lstrip("/")
+    if not cleaned_path:
+        return False
+
+    settings = get_settings()
+    base_url = (settings.supabase_url or "").rstrip("/")
+    service_key = (settings.supabase_service_role_key or "").strip()
+    bucket = (settings.supabase_knowledge_bucket or "knowledge-docs").strip()
+    if not base_url or not service_key:
+        return False
+
+    url = f"{base_url}/storage/v1/object/{bucket}/{cleaned_path}"
+    headers = {
+        "Authorization": f"Bearer {service_key}",
+        "apikey": service_key,
+    }
+    resolved_client = http_client if http_client is not None else _default_storage_http_client
+    try:
+        if resolved_client is not None:
+            resp = resolved_client.delete(url, headers=headers, timeout=15.0)
+        else:
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.delete(url, headers=headers)
+        return resp.status_code < 400
+    except Exception as exc:
+        logger.warning("Best-effort Supabase Storage delete failed for %s: %s", cleaned_path, type(exc).__name__)
+        return False
+
+
+def delete_storage_batch(
+    paths: list[str], *, http_client: httpx.Client | None = None
+) -> str | None:
+    settings = get_settings()
+    base_url = (settings.supabase_url or "").rstrip("/")
+    key = (settings.supabase_service_role_key or "").strip()
+    bucket = (settings.supabase_knowledge_bucket or "knowledge-docs").strip()
+    if not base_url or not key:
+        return "not_configured"
+    url = f"{base_url}/storage/v1/object/{bucket}"
+    headers = {"Authorization": f"Bearer {key}", "apikey": key, "Content-Type": "application/json"}
+    client = http_client if http_client is not None else _default_storage_http_client
+    try:
+        if client is not None:
+            resp = client.request("DELETE", url, json={"prefixes": paths}, headers=headers)
+        else:
+            with httpx.Client(timeout=15.0) as own:
+                resp = own.request("DELETE", url, json={"prefixes": paths}, headers=headers)
+    except httpx.TimeoutException:
+        return "timeout"
+    except httpx.HTTPError as exc:
+        logger.warning("Storage cleanup transport error: %s", type(exc).__name__)
+        return "transport_error"
+    return None if resp.status_code < 400 else f"http_{resp.status_code}"

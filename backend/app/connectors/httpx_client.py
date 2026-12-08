@@ -1,4 +1,3 @@
-"""Production HttpClient adapter. Requires: pip install httpx"""
 from __future__ import annotations
 
 import httpx

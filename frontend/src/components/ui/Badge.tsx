@@ -28,8 +28,8 @@ const VARIANT_STYLES: Record<BadgeVariant, string> = {
   amber: 'bg-[var(--warning-soft)] text-[var(--warning)] border-[var(--warning)]/25',
   danger: 'bg-[var(--danger-soft)] text-[var(--danger)] border-[var(--danger)]/25',
   rose: 'bg-[var(--danger-soft)] text-[var(--danger)] border-[var(--danger)]/25',
-  sky: 'bg-sky-500/10 text-sky-400 border-sky-500/25',
-  purple: 'bg-purple-500/10 text-purple-400 border-purple-500/25',
+  sky: 'bg-[var(--viz-1)]/10 text-[var(--viz-1)] border-[var(--viz-1)]/25',
+  purple: 'bg-[var(--ink)]/[0.06] text-[var(--text)] border-[var(--ink)]/25',
 };
 
 const SIZE_STYLES: Record<BadgeSize, string> = {
@@ -51,14 +51,20 @@ export function Badge({
 }) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border font-medium tracking-wide ${VARIANT_STYLES[variant]} ${SIZE_STYLES[size]} ${className}`}
+      className={`inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border font-medium whitespace-nowrap ${VARIANT_STYLES[variant]} ${SIZE_STYLES[size]} ${className}`}
     >
       {children}
     </span>
   );
 }
 
-export function RoleBadge({ role }: { role: Role }) {
+export function RoleBadge({
+  role,
+  scope = 'department',
+}: {
+  role: Role;
+  scope?: 'company' | 'department';
+}) {
   const map: Record<Role, BadgeVariant> = {
     owner: 'primary',
     admin: 'sky',
@@ -66,10 +72,11 @@ export function RoleBadge({ role }: { role: Role }) {
     reviewer: 'success',
     viewer: 'neutral',
   };
+  const display = scope === 'company' && role === 'viewer' ? 'member' : role;
 
   return (
     <Badge variant={map[role] ?? 'neutral'} size="xs" className="capitalize">
-      {role}
+      {display}
     </Badge>
   );
 }

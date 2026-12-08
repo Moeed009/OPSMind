@@ -63,8 +63,66 @@ See [`README_AUTH_SETUP.md`](README_AUTH_SETUP.md) for the Supabase Auth environ
   - Manual uploads via `KnowledgeBasePage.tsx` and connector sync via `POST /knowledge/sync/{connection_id}` + Celery task `sync_connector_knowledge_task`.
 - **AI Routing & Token Cost Limits (`backend/app/ai/services/dept_ai_service.py`, `backend/app/ai/routing/dept_router.py`)**:
   - `AI_PRIMARY_PROVIDER=groq`, `AI_FALLBACK_PROVIDER=gemini` with Redis rate limiting, `<UNTRUSTED_DATA>` prompt-injection guards, and per-tenant daily/monthly token caps (`AI_DAILY_TOKEN_LIMIT`, `AI_MONTHLY_TOKEN_LIMIT`) tracked via `ai_runs`.
-- **Connectors (`backend/app/connectors/`, `backend/app/workflows/action_registry.py`)**:
-  - Approved connectors: `gmail`, `google_drive`, `google_calendar`, `slack`, `hubspot` (CRM + Tickets API: `hubspot.create_ticket`, `hubspot.update_ticket`, `hubspot.create_contact`), and `zoho_invoice` (REST API v3 with rate limiting + `Semaphore(5)` concurrency cap: `zoho_invoice.create_invoice`).
+- **Connectors (`backend/app/connectors/`, `backend/app/workflows/action_registry.py`, `backend/app/services/platform_constants.py`)**:
+  - Active connector provider keys: `gmail`, `slack`, `google_drive`, `google_calendar`, `google_sheets`, `hubspot` (CRM + Tickets API: `hubspot.create_ticket`, `hubspot.update_ticket`, `hubspot.create_contact`), and `zoho_books` (provider key in `connections.provider` and `backend/app/connectors/zoho_books/connector.py`; workflow invoicing action `zoho_invoice.create_invoice` uses Zoho REST API v3 with rate limiting + `Semaphore(5)` concurrency cap).
   - All connections are strictly department-owned and isolated.
 - **Frontend Builder (`frontend/src/pages/DeptWorkflowBuilderPage.tsx`, `frontend/src/pages/KnowledgeBasePage.tsx`)**:
   - React Flow canvas with the 8 canvas node types + top-level Trigger, live AI node testing, **Run Eval** gate before **Activate**, **Replay** in run history, and scoped Knowledge Hub management.
+
+## Platform Super Admin Console
+
+OpsMind includes a single-identity, platform-level Super Admin console isolated from tenant workspaces. See [`docs/SUPERADMIN_SRS_ADDENDUM.md`](docs/SUPERADMIN_SRS_ADDENDUM.md) for full architecture, security rules, and account rotation/recovery procedures.
+
+### Environment Variables (Names Only — Never Commit Secrets)
+
+Configure these in `backend/.env` (or your deployment secret manager):
+
+- `SUPERADMIN_EMAIL` — Email address of the single platform Super Admin account.
+- `SUPERADMIN_PASSWORD` — Password for the Super Admin account in Supabase Auth.
+- `SUPERADMIN_FULL_NAME` — Display name (optional; defaults to `"OpsMind Platform Super Admin"`).
+- `SUPERADMIN_JWT_SECRET` — **Required** random signing secret (minimum 32 characters, no fallback). The backend refuses to start if this is missing.
+- `SUPERADMIN_REQUIRE_MFA` — Require TOTP MFA for the Super Admin (defaults to `true` when `ENVIRONMENT=production`, `false` otherwise).
+- `SUPERADMIN_MFA_CHALLENGE_TTL_SECONDS` — Lifetime in seconds of the single-use MFA login challenge cookie (default: `300`).
+- `SUPERADMIN_MFA_VERIFY_RATE_LIMIT_PER_MINUTE` — Per-IP rate limit for `POST /superadmin/auth/mfa/verify` (default: `5`; fails closed with `503` in production if Redis is down).
+- `SUPERADMIN_PURGE_RETENTION_HOURS` — Minimum hours a company must remain `soft_deleted` before permanent deletion is allowed (default: `24`).
+
+### Provisioning & Running Locally
+
+1. Apply database migrations (from `backend/`):
+   ```powershell
+   uv run alembic upgrade head
+   ```
+2. Provision (or verify idempotently) the singleton Super Admin row in `platform_admins` and Supabase Auth:
+   ```powershell
+   uv run python scripts/provision_superadmin.py
+   ```
+3. Start the backend (from `backend/`):
+   ```powershell
+   uv run uvicorn app.main:app --reload
+   ```
+4. Start the frontend (from `frontend/`):
+   ```powershell
+   npm install
+   npm run dev
+   ```
+5. Open `/platform/login` in your browser (not linked from any public or tenant page) and sign in with the credentials configured in `SUPERADMIN_EMAIL` and `SUPERADMIN_PASSWORD`.
+6. **MFA Setup, Sessions & Recovery:** Visit `/platform/security` (or `/platform/mfa-setup`, automatic when `SUPERADMIN_REQUIRE_MFA=true`) to add the manual key or `otpauth://` URI to any RFC 6238 authenticator app, verify a 6-digit code, save the 10 single-use recovery codes, and inspect or revoke active Super Admin sessions (refresh tokens rotate on every use with replay detection). If both the authenticator and recovery codes are lost, run the DB-owner break-glass CLI from `backend/`:
+   ```powershell
+   uv run python scripts/reset_superadmin_mfa.py --confirm-reset-mfa --reason "Lost authenticator device"
+   ```
+
+### Production Nginx Notes (`frontend/nginx.conf`)
+
+- Backend Super Admin API routes live under `/superadmin/*` (`api_prefix = ""`) and are proxied unconditionally to `http://backend:8000` in `frontend/nginx.conf` (and `frontend/vite.config.ts` in dev).
+- Super Admin SPA pages live under `/platform/*` (`/platform/login`, `/platform`, `/platform/companies`, `/platform/users`, etc.) and are served by Nginx's SPA fallback (`try_files $uri $uri/ /index.html;`), avoiding any path collision with `/superadmin/*` API endpoints on direct load or refresh.
+- Ensure `AUTH_COOKIE_SECURE=true`, HTTPS termination, and `SUPERADMIN_JWT_SECRET` (≥ 32 chars) are set in production.
+
+### Local Smoke-Test Checklist
+
+- [ ] Backend starts cleanly only when `SUPERADMIN_JWT_SECRET` is set; `/openapi.json` contains no `/superadmin/*` paths.
+- [ ] Unauthenticated visit to `/platform/companies` redirects to `/platform/login`.
+- [ ] Signing in at `/platform/login` sets `HttpOnly` cookie `opsmind_sa_at` (`Path=/superadmin`) and loads `/platform` overview metrics.
+- [ ] Searching companies on `/platform/companies` works; suspending a test company with a reason pauses its published workflows and returns `403` to tenant users.
+- [ ] Reactivating, soft-deleting, and restoring a test company succeed; attempting permanent delete before retention elapses shows the `409` conflict message, and a mismatched confirmation shows the `422` validation message.
+- [ ] Disabling, enabling, and revoking sessions on a test user appear in `/platform/security-logs`, and a revoked user's `/auth/refresh` fails with `401` and clears stale cookies.
+- [ ] Signing out redirects to `/platform/login`; visiting `/platform/*` while signed in as a tenant user blocks access with zero Super Admin UI rendered.

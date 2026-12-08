@@ -1,4 +1,3 @@
-"""Tests for the conftest.py hard real-DB protection guard."""
 from __future__ import annotations
 
 import os

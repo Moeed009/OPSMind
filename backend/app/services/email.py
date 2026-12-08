@@ -1,21 +1,45 @@
 from __future__ import annotations
 
 import email.utils
+import html
+import ipaddress
 import logging
+import re
 import smtplib
+import socket
 import uuid
 from dataclasses import dataclass
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.connectors import crypto
+from app.connectors.errors import CryptoError
 from app.core.config import get_settings
 from app.db.models.email_setting import EmailSetting
 
 logger = logging.getLogger("opsmind.email")
+
+ALLOWED_SMTP_PORTS: frozenset[int] = frozenset({25, 465, 587, 2525})
+_DISALLOWED_HOST_SUFFIXES: tuple[str, ...] = (
+    ".localhost",
+    ".local",
+    ".internal",
+    ".home.arpa",
+)
+_CRLF_RE = re.compile(r"[\r\n]+")
+
+
+class SmtpTargetValidationError(ValueError):
+    pass
+
+
+class SmtpSecretError(CryptoError, ValueError):
+    pass
+
 
 @dataclass
 class EmailConfig:
@@ -33,8 +57,88 @@ class EmailConfig:
     def is_configured(self) -> bool:
         return bool(self.smtp_host and self.smtp_host.strip())
 
+
 _SMTP_SECRET_PREFIX = "enc:v1:"
 _SMTP_SECRET_CONTEXT = "email_settings"
+
+
+def _sanitize_header_value(value: str) -> str:
+    return _CRLF_RE.sub(" ", value or "").strip()
+
+
+def _assert_public_ip(raw_ip: str) -> None:
+    cleaned = raw_ip.split("%", 1)[0].strip()
+    try:
+        parsed = ipaddress.ip_address(cleaned)
+    except ValueError as exc:
+        raise SmtpTargetValidationError("Invalid IP address for SMTP host") from exc
+
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [parsed]
+    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
+        candidates.append(parsed.ipv4_mapped)
+
+    for addr in candidates:
+        if (
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_multicast
+            or addr.is_reserved
+            or addr.is_unspecified
+            or not addr.is_global
+        ):
+            raise SmtpTargetValidationError(
+                "SMTP host resolves to a non-public or restricted IP address"
+            )
+
+
+def validate_smtp_target(smtp_host: str, smtp_port: int) -> list[str]:
+    if isinstance(smtp_port, bool) or smtp_port not in ALLOWED_SMTP_PORTS:
+        raise SmtpTargetValidationError("SMTP port must be one of 25, 465, 587, or 2525")
+
+    host = (smtp_host or "").strip()
+    if not host or len(host) > 253:
+        raise SmtpTargetValidationError("SMTP host is required")
+    if any(ch.isspace() or ord(ch) < 32 for ch in host) or any(
+        sep in host for sep in ("/", "\\", "@", "?")
+    ):
+        raise SmtpTargetValidationError("Invalid SMTP hostname format")
+
+    unbracketed = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    lowered = unbracketed.lower().rstrip(".")
+    if lowered == "localhost" or lowered.endswith(_DISALLOWED_HOST_SUFFIXES):
+        raise SmtpTargetValidationError("Local or internal SMTP hostnames are not permitted")
+
+    try:
+        literal_ip = ipaddress.ip_address(unbracketed)
+    except ValueError:
+        if ":" in unbracketed:
+            raise SmtpTargetValidationError("SMTP host must not include a port") from None
+    else:
+        _assert_public_ip(str(literal_ip))
+        return [str(literal_ip)]
+
+    try:
+        addrinfo = socket.getaddrinfo(unbracketed, smtp_port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise SmtpTargetValidationError("Unable to resolve SMTP hostname") from exc
+
+    if not addrinfo:
+        raise SmtpTargetValidationError("Unable to resolve SMTP hostname")
+
+    resolved_ips: list[str] = []
+    for entry in addrinfo:
+        sockaddr = entry[4]
+        if not sockaddr:
+            continue
+        ip_str = str(sockaddr[0])
+        _assert_public_ip(ip_str)
+        if ip_str not in resolved_ips:
+            resolved_ips.append(ip_str)
+
+    if not resolved_ips:
+        raise SmtpTargetValidationError("Unable to resolve SMTP hostname")
+    return resolved_ips
 
 
 def _keyring() -> crypto.KeyRing:
@@ -58,8 +162,17 @@ def decrypt_smtp_password(stored: str | None, tenant_id: uuid.UUID) -> str:
     if not stored:
         return ""
     if not stored.startswith(_SMTP_SECRET_PREFIX):
+        if get_settings().environment.lower() == "production":
+            raise SmtpSecretError("Unencrypted SMTP password is not permitted in production")
+        logger.warning(
+            "SMTP password for tenant %s is stored without %s encryption prefix",
+            tenant_id,
+            _SMTP_SECRET_PREFIX,
+        )
         return stored
-    key_id, _, ciphertext = stored[len(_SMTP_SECRET_PREFIX):].partition(":")
+    key_id, _, ciphertext = stored[len(_SMTP_SECRET_PREFIX) :].partition(":")
+    if not key_id or not ciphertext:
+        raise SmtpSecretError("Malformed encrypted SMTP password")
     return crypto.decrypt_bytes(
         ciphertext,
         key_id,
@@ -87,7 +200,6 @@ def _system_email_config() -> EmailConfig:
 def get_effective_email_config(
     db: Session | None = None, tenant_id: uuid.UUID | None = None
 ) -> EmailConfig:
-    """Tenant SMTP for that tenant only; otherwise the system SMTP from environment settings."""
     if db is None or tenant_id is None:
         return _system_email_config()
     try:
@@ -108,9 +220,35 @@ def get_effective_email_config(
                 use_ssl=setting.use_ssl,
                 is_active=setting.is_active,
             )
+    except CryptoError:
+        logger.error("Failed to decrypt SMTP password for tenant %s", tenant_id)
+        return EmailConfig(is_active=False)
     except Exception as exc:
         logger.warning("Failed to read tenant email settings, using system SMTP: %s", exc)
     return _system_email_config()
+
+
+class _PinnedSMTP(smtplib.SMTP):
+
+    def __init__(self, pinned_ip: str, tls_hostname: str, **kwargs: Any) -> None:
+        self._pinned_ip = pinned_ip
+        super().__init__(**kwargs)
+        self._host = tls_hostname
+
+    def _get_socket(self, host, port, timeout):  # noqa: ANN001
+        return super()._get_socket(self._pinned_ip, port, timeout)
+
+
+class _PinnedSMTP_SSL(smtplib.SMTP_SSL):  # noqa: N801
+
+    def __init__(self, pinned_ip: str, tls_hostname: str, **kwargs: Any) -> None:
+        self._pinned_ip = pinned_ip
+        super().__init__(**kwargs)
+        self._host = tls_hostname
+
+    def _get_socket(self, host, port, timeout):  # noqa: ANN001
+        raw = smtplib.SMTP._get_socket(self, self._pinned_ip, port, timeout)
+        return self.context.wrap_socket(raw, server_hostname=self._host)
 
 
 def send_email(
@@ -120,14 +258,12 @@ def send_email(
     text_content: str | None = None,
     config: EmailConfig | None = None,
 ) -> tuple[bool, str]:
-    """Sends an email using the specified EmailConfig or system defaults.
-    
-    If SMTP is not configured, logs the message and returns success (development mode).
-    """
     if config is None:
         config = get_effective_email_config()
 
     if not config.is_configured:
+        if not config.is_active:
+            return False, "Failed to send email: tenant SMTP credentials could not be loaded."
         logger.info(
             "[EMAIL SIMULATION] SMTP not configured. To: %s | Subject: '%s' | From: '%s <%s>'",
             to_email,
@@ -137,15 +273,38 @@ def send_email(
         )
         return True, "Email delivery simulated (SMTP server not configured)."
 
-    sender_email = config.from_email
-    if "gmail" in config.smtp_host.lower() and config.smtp_username and "@" in config.smtp_username:
-        if not sender_email or sender_email.endswith(".internal") or "@opsmind" in sender_email:
-            sender_email = config.smtp_username
+    try:
+        validated_ips = validate_smtp_target(config.smtp_host, config.smtp_port)
+    except SmtpTargetValidationError as exc:
+        logger.warning(
+            "Blocked outbound SMTP connection to %s:%s (%s)",
+            config.smtp_host,
+            config.smtp_port,
+            exc,
+        )
+        return False, "Invalid or disallowed SMTP host or port configuration."
+
+    sender_email = _sanitize_header_value(config.from_email)
+    if (
+        "gmail" in config.smtp_host.lower()
+        and config.smtp_username
+        and "@" in config.smtp_username
+    ):
+        if (
+            not sender_email
+            or sender_email.endswith(".internal")
+            or "@opsmind" in sender_email
+        ):
+            sender_email = _sanitize_header_value(config.smtp_username)
+
+    safe_subject = _sanitize_header_value(subject)
+    safe_from_name = _sanitize_header_value(config.from_name)
+    safe_to_email = _sanitize_header_value(to_email)
 
     msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = email.utils.formataddr((config.from_name, sender_email))
-    msg["To"] = to_email
+    msg["Subject"] = safe_subject
+    msg["From"] = email.utils.formataddr((safe_from_name, sender_email))
+    msg["To"] = safe_to_email
     msg["Date"] = email.utils.formatdate(localtime=True)
 
     if text_content:
@@ -153,37 +312,49 @@ def send_email(
     msg.attach(MIMEText(html_content, "html", "utf-8"))
 
     try:
+        pinned_ip = validated_ips[0]
         if config.use_ssl:
-            server = smtplib.SMTP_SSL(config.smtp_host, config.smtp_port, timeout=12)
+            server: smtplib.SMTP = _PinnedSMTP_SSL(pinned_ip, config.smtp_host, timeout=12)
         else:
-            server = smtplib.SMTP(config.smtp_host, config.smtp_port, timeout=12)
+            server = _PinnedSMTP(pinned_ip, config.smtp_host, timeout=12)
+        server.connect(config.smtp_host, config.smtp_port)
 
         with server:
             if config.use_tls and not config.use_ssl:
                 server.starttls()
             if config.smtp_username and config.smtp_password:
                 server.login(config.smtp_username, config.smtp_password)
-            server.sendmail(sender_email, [to_email], msg.as_string())
+            server.sendmail(sender_email, [safe_to_email], msg.as_string())
 
-        logger.info("Email sent successfully to %s: '%s'", to_email, subject)
+        logger.info("Email sent successfully to %s: '%s'", safe_to_email, safe_subject)
         return True, "Email sent successfully."
     except smtplib.SMTPAuthenticationError as exc:
-        err = f"SMTP Authentication failed: {exc.smtp_error.decode() if isinstance(exc.smtp_error, bytes) else str(exc)}"
+        logger.error("SMTP authentication failed for host %s: %s", config.smtp_host, exc)
+        err = "SMTP authentication failed. Please verify your SMTP username and password."
         if "gmail" in config.smtp_host.lower():
-            err += ". Note for Gmail: You must use a 16-character Google App Password (myaccount.google.com/apppasswords), not your regular Google account password."
-        logger.error(err)
+            err += " For Gmail, use a 16-character Google App Password."
         return False, err
-    except smtplib.SMTPServerDisconnected:
-        if "gmail" in config.smtp_host.lower() and ("@" not in config.smtp_username or " " in config.smtp_username):
-            err = "Gmail SMTP disconnected: 'Username / Account Email' must be your full Gmail address (e.g. yourname@gmail.com), not a display name like 'OpsMind SMTP'."
-        else:
-            err = f"Failed to send email via SMTP: Connection unexpectedly closed by {config.smtp_host}. Check that your username is an email address, your password/App Password is valid, or try switching between port 587 (TLS) and port 465 (SSL)."
-        logger.error(err)
-        return False, err
+    except smtplib.SMTPServerDisconnected as exc:
+        logger.error("SMTP server disconnected for host %s: %s", config.smtp_host, exc)
+        return (
+            False,
+            "The SMTP server closed the connection unexpectedly. Please verify your "
+            "credentials, port, and TLS/SSL settings.",
+        )
+    except (smtplib.SMTPConnectError, TimeoutError, OSError) as exc:
+        logger.error("SMTP connection failed for host %s:%s: %s", config.smtp_host, config.smtp_port, exc)
+        return (
+            False,
+            "Could not connect to the configured SMTP server. Please verify the host, port, "
+            "and TLS/SSL settings.",
+        )
     except Exception as exc:
-        err = f"Failed to send email via SMTP: {str(exc)}"
-        logger.error(err)
-        return False, err
+        logger.error("Unexpected SMTP delivery error for host %s: %s", config.smtp_host, exc)
+        return (
+            False,
+            "Failed to send email via the configured SMTP server. Please verify your email settings.",
+        )
+
 
 def send_invitation_email(
     to_email: str,
@@ -193,12 +364,16 @@ def send_invitation_email(
     db: Session | None = None,
     tenant_id: uuid.UUID | None = None,
 ) -> tuple[bool, str]:
-    """Dispatches a branded invitation email to the invitee."""
     settings = get_settings()
     accept_url = f"{settings.frontend_url.rstrip('/')}/accept-invite?token={token}"
     config = get_effective_email_config(db, tenant_id)
 
-    subject = f"You have been invited to join {tenant_name} on OpsMind"
+    clean_tenant_name = _sanitize_header_value(tenant_name)
+    safe_tenant_name = html.escape(clean_tenant_name, quote=True)
+    safe_role = html.escape(role or "", quote=True)
+    safe_accept_url = html.escape(accept_url, quote=True)
+
+    subject = f"You have been invited to join {clean_tenant_name} on OpsMind"
     html_content = f"""
     <!DOCTYPE html>
     <html>
@@ -223,18 +398,18 @@ def send_invitation_email(
           <div class="body">
             <h3 style="margin-top: 0; font-size: 18px; color: #0f172a;">You've been invited!</h3>
             <p style="font-size: 14px; line-height: 1.6; color: #475569;">
-              You have been invited to join <strong>{tenant_name}</strong> on OpsMind as an 
-              <span class="badge">{role}</span>.
+              You have been invited to join <strong>{safe_tenant_name}</strong> on OpsMind as an 
+              <span class="badge">{safe_role}</span>.
             </p>
             <p style="font-size: 13px; color: #64748b;">
               Click the button below to accept your invitation and join the workspace:
             </p>
             <div style="text-align: center;">
-              <a href="{accept_url}" class="btn">Accept Invitation</a>
+              <a href="{safe_accept_url}" class="btn">Accept Invitation</a>
             </div>
             <p style="font-size: 11px; color: #94a3b8; word-break: break-all;">
               Or paste this URL in your browser: <br>
-              <a href="{accept_url}" style="color: #4f46e5;">{accept_url}</a>
+              <a href="{safe_accept_url}" style="color: #4f46e5;">{safe_accept_url}</a>
             </p>
           </div>
           <div class="footer">
@@ -245,8 +420,12 @@ def send_invitation_email(
     </html>
     """
 
-    text_content = f"You have been invited to join {tenant_name} on OpsMind as {role}.\nAccept your invite here: {accept_url}\nValid for 7 days."
+    text_content = (
+        f"You have been invited to join {clean_tenant_name} on OpsMind as {role}.\n"
+        f"Accept your invite here: {accept_url}\nValid for 7 days."
+    )
     return send_email(to_email, subject, html_content, text_content, config)
+
 
 def send_password_reset_email(
     to_email: str,
@@ -254,9 +433,11 @@ def send_password_reset_email(
     db: Session | None = None,
     tenant_id: uuid.UUID | None = None,
 ) -> tuple[bool, str]:
-    """Dispatches a branded password reset email via configured outgoing SMTP."""
     config = get_effective_email_config(db, tenant_id)
     subject = "Reset your OpsMind password"
+    safe_to_email = html.escape(to_email or "", quote=True)
+    safe_reset_url = html.escape(reset_url or "", quote=True)
+
     html_content = f"""
     <!DOCTYPE html>
     <html>
@@ -280,17 +461,17 @@ def send_password_reset_email(
           <div class="body">
             <h3 style="margin-top: 0; font-size: 18px; color: #0f172a;">Password Reset Request</h3>
             <p style="font-size: 14px; line-height: 1.6; color: #475569;">
-              We received a request to reset the password for your OpsMind account (<strong>{to_email}</strong>).
+              We received a request to reset the password for your OpsMind account (<strong>{safe_to_email}</strong>).
             </p>
             <p style="font-size: 13px; color: #64748b;">
               Click the button below to choose a new password:
             </p>
             <div style="text-align: center;">
-              <a href="{reset_url}" class="btn">Reset Password</a>
+              <a href="{safe_reset_url}" class="btn">Reset Password</a>
             </div>
             <p style="font-size: 11px; color: #94a3b8; word-break: break-all;">
               Or copy and paste this URL into your browser: <br>
-              <a href="{reset_url}" style="color: #4f46e5;">{reset_url}</a>
+              <a href="{safe_reset_url}" style="color: #4f46e5;">{safe_reset_url}</a>
             </p>
           </div>
           <div class="footer">
@@ -307,4 +488,3 @@ def send_password_reset_email(
         f"This link expires in 15 minutes. If you did not request this, you can ignore this email."
     )
     return send_email(to_email, subject, html_content, text_content, config)
-

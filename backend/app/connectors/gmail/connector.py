@@ -236,7 +236,6 @@ class GmailConnector(OAuth2Connector):
         tokens: TokenSet,
         message_id: str,
     ) -> list[GmailAttachment]:
-        """Download supported CV attachments (.pdf, .docx, .txt) for a Gmail message."""
         msg_resp = await self._get_ok(tokens, f"messages/{message_id}", {"format": "full"})
         payload = msg_resp.body.get("payload") if isinstance(msg_resp.body, dict) else None
         if not isinstance(payload, dict):

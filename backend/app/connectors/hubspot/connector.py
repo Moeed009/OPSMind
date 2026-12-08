@@ -120,16 +120,26 @@ class HubSpotConnector(OAuth2Connector):
         )
         self._raise_for(resp)
         results = (resp.body if isinstance(resp.body, dict) else {}).get("results", [])
-        events = [
-            Event(
-                external_id=c["id"],
-                event_type="hubspot.contact_updated",
-                occurred_at=c.get("updatedAt"),
-                payload=c.get("properties", {}),
+        events: list[Event] = []
+        updated_values: list[str] = []
+        for c in results:
+            if not isinstance(c, dict) or not c.get("id"):
+                continue
+            updated_at = c.get("updatedAt")
+            if updated_at:
+                updated_values.append(str(updated_at))
+            if since_cursor and (not updated_at or str(updated_at) <= str(since_cursor)):
+                continue
+            events.append(
+                Event(
+                    external_id=str(c["id"]),
+                    event_type="hubspot.contact_updated",
+                    occurred_at=str(updated_at) if updated_at else None,
+                    payload=c.get("properties", {}),
+                )
             )
-            for c in results
-        ]
-        next_cur = results[0].get("updatedAt") if results else since_cursor
+        candidates = updated_values + ([str(since_cursor)] if since_cursor else [])
+        next_cur = max(candidates) if candidates else since_cursor
         return EventBatch(events=events, next_cursor=next_cur)
 
     async def revoke(self, tokens: TokenSet) -> None:

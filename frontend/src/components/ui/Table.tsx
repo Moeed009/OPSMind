@@ -12,7 +12,7 @@ export function Table({ className = '', children, ...rest }: TableHTMLAttributes
 
 export function TableHeader({ children, className = '' }: { children: ReactNode; className?: string }) {
   return (
-    <thead className={`border-b border-[var(--border)] bg-[var(--surface-muted)] ${className}`}>
+    <thead className={`border-b-[3px] border-double border-[var(--border-hover)] bg-[var(--surface-muted)]/70 ${className}`}>
       {children}
     </thead>
   );
@@ -45,7 +45,7 @@ export function TableHead({
   return (
     <th
       {...rest}
-      className={`px-4 py-3 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] ${className}`}
+      className={`h-10 px-4 font-mono text-[11px] font-medium uppercase tracking-[0.08em] whitespace-nowrap text-[var(--text-subtle)] ${className}`}
     >
       {children}
     </th>

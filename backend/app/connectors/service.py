@@ -1,8 +1,3 @@
-"""Application service: the layer FastAPI routes call. Pure Python, no web/DB imports.
-
-Responsibilities: permission checks, tenant isolation, OAuth start/finish (upsert + encrypt),
-revoke, list, health, manual poll, sanitized audit entries.
-"""
 from __future__ import annotations
 
 import secrets
@@ -14,7 +9,7 @@ from typing import Protocol
 
 from . import crypto
 from .base import ConnectionStatus, Connector, OAuth2Connector, TokenSet
-from .errors import AccountAlreadyBound, ConnectorError, Forbidden, InvalidOAuthState, NotFound
+from .errors import ConnectorError, Forbidden, InvalidOAuthState, NotFound
 from .ingestion import ConnectionRepo, ConnectionState, PollResult, poll_connection
 from .oauth import (
     STATE_TTL_SECONDS,
@@ -41,7 +36,6 @@ class Actor:
 
 @dataclass
 class ConnectionView:
-    """Safe projection for API responses. Never contains credentials."""
     id: str
     provider: str
     external_account_id: str | None
@@ -52,13 +46,13 @@ class ConnectionView:
 
 class AdminRepo(ConnectionRepo, Protocol):
     async def find_by_account(self, tenant_id: str, provider: str, account_id: str) -> str | None:
-        """Existing connection id for UNIQUE (tenant_id, provider, external_account_id)."""
+        pass
 
     async def upsert_credentials(
         self, connection_id: str, tenant_id: str, provider: str, account_id: str,
         ciphertext: str, key_id: str, department_id: str | None = None,
     ) -> None:
-        """INSERT or UPDATE: status=CONNECTED, last_error=NULL. Must NOT touch sync_cursor."""
+        pass
 
     async def get_for_tenant(self, tenant_id: str, connection_id: str) -> ConnectionState | None: ...
 
@@ -67,10 +61,10 @@ class AdminRepo(ConnectionRepo, Protocol):
     async def list_for_tenant(self, tenant_id: str) -> list[ConnectionView]: ...
 
     async def mark_revoked(self, connection_id: str, tenant_id: str | None = None) -> None:
-        """status=REVOKED, credentials_ciphertext=NULL, credentials_key_id=NULL. Row is kept."""
+        pass
 
     async def delete(self, connection_id: str, tenant_id: str | None = None) -> None:
-        """Permanently delete connection row."""
+        pass
 
 AuditFn = Callable[[str, str, str | None, dict], None]                                         
 
@@ -95,7 +89,6 @@ class ConnectionService:
     async def issue_composio_state(
         self, actor: Actor, provider: str, department_id: str | None = None
     ) -> str:
-        """Issue a signed, single-use OAuth state bound to tenant, user, provider, and department."""
         actor.require(CONNECTIONS_MANAGE)
         nonce = secrets.token_urlsafe(32)
         exp = self.clock() + STATE_TTL_SECONDS
@@ -119,11 +112,6 @@ class ConnectionService:
         )
 
     async def verify_composio_state(self, state: str) -> tuple[str, str, str, str | None]:
-        """Verify and atomically consume a Composio OAuth state.
-
-        Returns (tenant_id, user_id, provider, department_id) derived strictly from the
-        signed state and server-side state store.
-        """
         claims = verify_state(state, secret=self.secret, clock=self.clock)
         tid = claims.get("tid")
         if tid and hasattr(self.store, "hint_tenant"):
@@ -139,22 +127,27 @@ class ConnectionService:
         self, tenant_id: str, provider: str, account_id: str, department_id: str | None
     ) -> str | None:
         if hasattr(self.repo, "get_account_binding"):
-            binding = await self.repo.get_account_binding(tenant_id, provider, account_id)
+            try:
+                binding = await self.repo.get_account_binding(
+                    tenant_id, provider, account_id, department_id=department_id
+                )
+            except TypeError:
+                binding = await self.repo.get_account_binding(tenant_id, provider, account_id)
             if binding is not None:
-                existing_id, existing_status, existing_dept_id = binding
-                if existing_status != ConnectionStatus.REVOKED:
-                    norm_existing = str(existing_dept_id) if existing_dept_id else None
-                    norm_new = str(department_id) if department_id else None
-                    if norm_existing != norm_new:
-                        raise AccountAlreadyBound(
-                            "This external account is already connected to another department."
-                        )
-                return existing_id
+                existing_id, _existing_status, existing_dept_id = binding
+                norm_existing = str(existing_dept_id) if existing_dept_id else None
+                norm_new = str(department_id) if department_id else None
+                if norm_existing == norm_new:
+                    return existing_id
             return None
-        return await self.repo.find_by_account(tenant_id, provider, account_id)
+        try:
+            return await self.repo.find_by_account(
+                tenant_id, provider, account_id, department_id=department_id
+            )
+        except TypeError:
+            return await self.repo.find_by_account(tenant_id, provider, account_id)
 
     async def finish_oauth(self, code: str, state: str) -> ConnectionView:
-        """Callback entry. No Actor: identity comes from the server-side state row."""
         claims = verify_state(state, secret=self.secret, clock=self.clock)
         provider = claims["provider"]
         department_id = claims.get("did")
@@ -192,7 +185,6 @@ class ConnectionService:
         credentials: dict,
         department_id: str | None = None,
     ) -> ConnectionView:
-        """Direct connection via API key or pre-issued token without OAuth redirection."""
         actor.require(CONNECTIONS_MANAGE)
         clean_account_id = (account_id or "").strip()
         if not clean_account_id:
@@ -277,7 +269,17 @@ class ConnectionService:
                 tokens = TokenSet.from_dict(crypto.decrypt_json(
                     state.credentials_ciphertext, state.credentials_key_id,
                     tenant_id=state.tenant_id, connection_id=state.id, keyring=self.keyring))
-                await self.factory(state.provider).revoke(tokens)
+                access = tokens.access_token or ""
+                if access.startswith("composio_managed:"):
+                    import asyncio
+
+                    from app.services import composio_service
+
+                    await asyncio.to_thread(
+                        composio_service.revoke_connected_account, access.split(":", 1)[1]
+                    )
+                else:
+                    await self.factory(state.provider).revoke(tokens)
             except Exception:  # noqa: BLE001
                 pass
         await self.repo.mark_revoked(connection_id, tenant_id=actor.tenant_id)

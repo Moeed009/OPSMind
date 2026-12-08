@@ -1,15 +1,3 @@
-"""Gemini embedding generation service (`gemini-embedding-001`, 384 dimensions) for F-07b hybrid retrieval.
-
-Features:
-- Uses Gemini REST API (`embedContent` / `batchEmbedContents`) with `outputDimensionality=384`
-  and task types `RETRIEVAL_DOCUMENT` (for chunks) and `RETRIEVAL_QUERY` (for search queries).
-- L2-normalizes every 384-dimensional vector so pgvector cosine distance (`<=>`) is exact.
-- Redacts PII before any text leaves OpsMind via `PresidioPIIEngine.sanitize()` + `redact_text()`.
-- Bounded timeout, exponential backoff retries on 429 / 5xx / transient transport errors,
-  and batching (`batch_size=32`).
-- Fail-open for ingestion/search resilience: if `GEMINI_API_KEY` is missing or the API fails
-  after retries, logs a warning and returns `None` (never raises into document ingestion or search).
-"""
 from __future__ import annotations
 
 import logging
@@ -30,18 +18,15 @@ GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_EMBEDDING_MODEL = "gemini-embedding-001"
 EmbeddingTaskType = Literal["RETRIEVAL_DOCUMENT", "RETRIEVAL_QUERY"]
 
-# Module-level hook allowing tests to inject a custom/mocked httpx.Client without touching signatures
 _default_http_client: httpx.Client | None = None
 
 
 def set_default_embedding_http_client(client: httpx.Client | None) -> None:
-    """Configure an optional default `httpx.Client` (used by unit/integration tests)."""
     global _default_http_client
     _default_http_client = client
 
 
 def l2_normalize(vector: list[float]) -> list[float]:
-    """L2-normalize a vector to unit length. Returns a zero vector if the input norm is 0."""
     norm_sq = sum(float(v) * float(v) for v in vector)
     if norm_sq <= 0.0:
         return [0.0 for _ in vector]
@@ -50,7 +35,6 @@ def l2_normalize(vector: list[float]) -> list[float]:
 
 
 def redact_for_embedding(raw_text: str, *, use_presidio: bool = True) -> str:
-    """Redact PII and secrets before sending text to the external Gemini embedding API."""
     cleaned = (raw_text or "").strip()
     if not cleaned:
         return ""
@@ -68,7 +52,6 @@ def redact_for_embedding(raw_text: str, *, use_presidio: bool = True) -> str:
 
 
 class GeminiEmbeddingService:
-    """Synchronous Gemini embedding client with PII redaction, L2 normalization, retry/429 handling, and batching."""
 
     def __init__(
         self,
@@ -135,7 +118,7 @@ class GeminiEmbeddingService:
                     logger.warning("Invalid JSON from Gemini embedding API: %s", exc)
                     return None
 
-            # Retry on 429 rate-limit or 5xx transient server errors
+            
             if resp.status_code in (429, 500, 502, 503, 504) and attempt < attempts - 1:
                 retry_after_hdr = resp.headers.get("Retry-After")
                 delay = self.backoff_base_seconds * (2**attempt)
@@ -177,7 +160,6 @@ class GeminiEmbeddingService:
         task_type: EmbeddingTaskType = "RETRIEVAL_DOCUMENT",
         title: str | None = None,
     ) -> list[float] | None:
-        """Embed a single text string and return an L2-normalized 384-d vector, or `None` on failure."""
         if not self.is_configured():
             return None
         redacted = redact_for_embedding(text, use_presidio=self.use_presidio)
@@ -205,16 +187,12 @@ class GeminiEmbeddingService:
 
     def embed_batch(
         self,
-        texts: list[str],
+        texts: list[str], 
         *,
         task_type: EmbeddingTaskType = "RETRIEVAL_DOCUMENT",
         title: str | None = None,
     ) -> list[list[float] | None]:
-        """Embed a list of texts in batches using `batchEmbedContents`.
-
-        Never raises: returns a list of length `len(texts)` where each item is either an
-        L2-normalized 384-d `list[float]` or `None`.
-        """
+        
         if not texts:
             return []
         if not self.is_configured():
@@ -229,7 +207,6 @@ class GeminiEmbeddingService:
             else None
         )
 
-        # Prepare redacted texts upfront and track non-empty indices
         indexed_redacted: list[tuple[int, str]] = []
         for idx, raw in enumerate(texts):
             red = redact_for_embedding(raw, use_presidio=self.use_presidio)
@@ -278,11 +255,7 @@ def embed_document_chunks(
     title: str | None = None,
     service: GeminiEmbeddingService | None = None,
 ) -> tuple[list[list[float] | None], str | None]:
-    """Convenience helper for document ingestion (`knowledge.py` & `knowledge_sync.py`).
-
-    Returns `(vectors, model_name)`. If embeddings are unavailable or fail for a chunk,
-    its entry in `vectors` is `None` and document ingestion still succeeds with `DocumentStatus.READY`.
-    """
+    
     if not chunks:
         return ([], None)
     svc = service or GeminiEmbeddingService(dimensions=EMBEDDING_DIMENSIONS)
@@ -297,7 +270,6 @@ def embed_query_text(
     *,
     service: GeminiEmbeddingService | None = None,
 ) -> list[float] | None:
-    """Convenience helper for search query embedding (`RETRIEVAL_QUERY`). Returns `None` on failure."""
     svc = service or GeminiEmbeddingService(dimensions=EMBEDDING_DIMENSIONS)
     if not svc.is_configured():
         return None

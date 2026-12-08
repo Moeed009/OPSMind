@@ -1,5 +1,3 @@
-"""Permission matrix as a spec (FR-1.3, AC-2). Matrix badalna ho to yahan bhi jaan boojh kar."""
-
 import pytest
 
 from app.core.permissions import PERMISSION_ROLES, Permission, has_permission
@@ -20,7 +18,7 @@ EXPECTED: dict[Permission, set[Role]] = {
     Permission.POLICIES_MANAGE: {OWN, A},
     Permission.WORKFLOWS_READ: EVERYONE,
     Permission.WORKFLOWS_WRITE: {OWN, A, B},
-    Permission.WORKFLOWS_PUBLISH: {OWN, A, B},
+    Permission.WORKFLOWS_PUBLISH: {OWN, A},
     Permission.KNOWLEDGE_READ: EVERYONE,
     Permission.KNOWLEDGE_WRITE: {OWN, A, B},
     Permission.RUNS_READ: EVERYONE,

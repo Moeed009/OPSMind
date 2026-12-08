@@ -1,4 +1,3 @@
-"""Pydantic schemas and data contracts for the OpsMind AI integration layer."""
 from __future__ import annotations
 
 from decimal import Decimal
@@ -66,7 +65,6 @@ class RoutingDecision(BaseModel):
 
     @property
     def value(self) -> str:
-        """Backward-compatible string representation matching ModelTier.value."""
         return self.tier.value
 
     def __eq__(self, other: object) -> bool:

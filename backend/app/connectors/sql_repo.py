@@ -1,18 +1,3 @@
-"""Postgres implementation of AdminRepo using raw SQL (SQLAlchemy 2.x async).
-
-Adapts the Phase 3 connector repository to the existing Section 8 database schema:
-  * connections.credentials_ciphertext is BYTEA in the ORM model; this repo encodes/decodes base64 text.
-  * connections.status uses the lowercase db.enums.ConnectionStatus values; this repo maps to/from
-    connectors.base.ConnectionStatus values (CONNECTED, NEEDS_REAUTH, ...).
-  * connections.last_health_check_at is mapped as last_synced_at; oauth_states is ensured on first use.
-  * events is unique on (tenant_id, connection_id, dedup_key).
-Connect with the SERVICE role / table owner (bypasses RLS); tenant filters are explicit in SQL.
-
-CAVEAT: session-level advisory locks do NOT work through a transaction-mode pooler
-(e.g. Supabase pgbouncer on port 6543). Use the direct/session connection for the API, or
-replace lock() with: UPDATE connections SET lock_until = now() + interval '2 min'
-WHERE id=:id AND (lock_until IS NULL OR lock_until < now()) RETURNING id.
-"""
 from __future__ import annotations
 
 import json
@@ -86,18 +71,11 @@ class SqlConnectionRepo:
 
     @asynccontextmanager
     async def lock(self, connection_id: str):
-        async with self.sf() as s:
+        async with self.sf() as s, s.begin():
             got = (await s.execute(
-                text("SELECT pg_try_advisory_lock(hashtext(:id))"), {"id": connection_id}
+                text("SELECT pg_try_advisory_xact_lock(hashtext(:id))"), {"id": connection_id}
             )).scalar()
-            try:
-                yield bool(got)
-            finally:
-                if got:
-                    await s.execute(
-                        text("SELECT pg_advisory_unlock(hashtext(:id))"), {"id": connection_id}
-                    )
-                await s.commit()
+            yield bool(got)
 
     async def load(self, connection_id: str, tenant_id: str | None = None) -> ConnectionState:
         tid = str(tenant_id) if tenant_id else self._tenants.get(str(connection_id))
@@ -194,26 +172,31 @@ class SqlConnectionRepo:
                 "WHERE id=:id AND (CAST(:t AS uuid) IS NULL OR tenant_id=:t)"),
                 {"st": _TO_DB_STATUS.get(status, "error"), "e": last_error, "id": connection_id, "t": tid})
 
-    async def find_by_account(self, tenant_id, provider, account_id):
+    async def find_by_account(self, tenant_id, provider, account_id, department_id=None):
         tid = str(tenant_id)
+        did = str(department_id) if department_id else None
         async with self.sf.begin() as s:
             await _set_tenant(s, tid)
             r = (await s.execute(text(
-                "SELECT id FROM connections WHERE tenant_id=:t AND provider=:p AND external_account_id=:a"),
-                {"t": tid, "p": provider, "a": account_id})).first()
+                "SELECT id FROM connections "
+                "WHERE tenant_id=:t AND provider=:p AND external_account_id=:a "
+                "AND department_id IS NOT DISTINCT FROM CAST(:d AS uuid)"),
+                {"t": tid, "p": provider, "a": account_id, "d": did})).first()
         if r:
             self._tenants[str(r.id)] = tid
             return str(r.id)
         return None
 
-    async def get_account_binding(self, tenant_id, provider, account_id):
+    async def get_account_binding(self, tenant_id, provider, account_id, department_id=None):
         tid = str(tenant_id)
+        did = str(department_id) if department_id else None
         async with self.sf.begin() as s:
             await _set_tenant(s, tid)
             r = (await s.execute(text(
                 "SELECT id, status, department_id FROM connections "
-                "WHERE tenant_id=:t AND provider=:p AND external_account_id=:a"),
-                {"t": tid, "p": provider, "a": account_id})).first()
+                "WHERE tenant_id=:t AND provider=:p AND external_account_id=:a "
+                "AND department_id IS NOT DISTINCT FROM CAST(:d AS uuid)"),
+                {"t": tid, "p": provider, "a": account_id, "d": did})).first()
         if r:
             self._tenants[str(r.id)] = tid
             return (
@@ -242,8 +225,8 @@ class SqlConnectionRepo:
                 "INSERT INTO connections (id, tenant_id, department_id, provider, display_name, external_account_id, "
                 "credentials_ciphertext, credentials_key_id, status) "
                 "VALUES (:id, :t, :d, :p, :dn, :a, :c, :k, :st) "
-                "ON CONFLICT (tenant_id, provider, external_account_id) DO UPDATE SET "
-                "department_id = COALESCE(EXCLUDED.department_id, connections.department_id), "
+                "ON CONFLICT (tenant_id, department_id, provider, external_account_id) DO UPDATE SET "
+                "display_name = EXCLUDED.display_name, "
                 "credentials_ciphertext = EXCLUDED.credentials_ciphertext, "
                 "credentials_key_id = EXCLUDED.credentials_key_id, "
                 "status = EXCLUDED.status, last_error = NULL, updated_at = now()"),
@@ -301,8 +284,6 @@ class SqlConnectionRepo:
                 return
             eff_tid = str(owned.tenant_id)
 
-            # Pause dependent published WorkflowVersions BEFORE nulling trigger_connection_id,
-            # inside the exact same transaction.
             pub_rows = (await s.execute(
                 text(
                     "SELECT wv.id AS vid, wv.workflow_id, wv.trigger_connection_id, wv.definition, w.name AS wf_name "
@@ -369,7 +350,6 @@ class SqlConnectionRepo:
         self._tenants.pop(str(connection_id), None)
 
 class SqlOAuthStateStore:
-    """Implements the async OAuthStateStore protocol from oauth.py."""
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
         self.sf = session_factory

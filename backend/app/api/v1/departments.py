@@ -1,7 +1,7 @@
-"""Department Management, Membership, Lifecycle, and Operational Dashboard API endpoints."""
 from __future__ import annotations
 
 import uuid
+from typing import Annotated
 
 from fastapi import APIRouter, Query, Response, status
 
@@ -31,7 +31,9 @@ def get_department_templates(tc: TenantCtx) -> list[DepartmentTemplateOut]:
 @router.get("", response_model=list[DepartmentOut])
 def list_company_departments(
     tc: TenantCtx,
-    include_archived: bool = Query(False),
+    include_archived: Annotated[bool, Query()] = False,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[DepartmentOut]:
     return department_service.list_departments(
         tc.db,
@@ -39,6 +41,8 @@ def list_company_departments(
         user_id=tc.user.id,
         role=tc.role,
         include_archived=include_archived,
+        limit=limit,
+        offset=offset,
     )
 
 
@@ -100,6 +104,7 @@ def update_company_department(
         actor_role=tc.role,
         department_id=department_id,
         payload=payload,
+        actor_id=tc.user.id,
     )
 
 
@@ -114,6 +119,7 @@ def activate_company_department(
         actor_role=tc.role,
         department_id=department_id,
         new_status=DepartmentStatus.ACTIVE,
+        actor_id=tc.user.id,
     )
 
 
@@ -128,6 +134,7 @@ def deactivate_company_department(
         actor_role=tc.role,
         department_id=department_id,
         new_status=DepartmentStatus.INACTIVE,
+        actor_id=tc.user.id,
     )
 
 
@@ -142,6 +149,7 @@ def archive_company_department(
         actor_role=tc.role,
         department_id=department_id,
         new_status=DepartmentStatus.ARCHIVED,
+        actor_id=tc.user.id,
     )
 
 

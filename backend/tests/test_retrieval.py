@@ -1,8 +1,3 @@
-"""F-07a PostgreSQL Full-Text Search (FTS) retrieval and shared chunker tests.
-
-All DB tests run on the isolated local `opsmind_test` DB inside rolled-back transactions
-under the non-superuser `opsmind_app` role (where PostgreSQL RLS is genuinely enforced).
-"""
 from __future__ import annotations
 
 import json
@@ -47,7 +42,6 @@ from app.workflows.template_seed import SEED_TEMPLATES
 
 @pytest.fixture()
 def app_role_db():
-    """Rolled-back session connected as `opsmind_app` (NOBYPASSRLS)."""
     engine = get_engine()
     conn = engine.connect()
     outer_tx = conn.begin()
@@ -109,7 +103,6 @@ def test_chunk_text_overlap_and_boundary_awareness() -> None:
     chunks = chunk_text(combined, max_chars=160, overlap_chars=40)
     assert len(chunks) >= 2
     assert all(len(c) <= 160 for c in chunks)
-    # Consecutive chunk carries overlap from tail of previous chunk
     assert "calendar year." in chunks[1] or "dollars." in chunks[-1]
     assert chunk_text("   ") == []
 
@@ -136,7 +129,6 @@ def test_fts_stop_words_and_unknown_question_returns_zero_matches(app_role_db: S
         source=DocumentSource.UPLOAD,
     )
 
-    # Previously ILIKE matched "is"/"the" on every English doc; FTS must return 0 matches
     unknown = search_knowledge_chunks(
         app_role_db,
         tenant_id=tenant.id,
@@ -146,7 +138,6 @@ def test_fts_stop_words_and_unknown_question_returns_zero_matches(app_role_db: S
     )
     assert unknown == []
 
-    # Stop-word-only and empty queries return 0 matches cleanly
     assert (
         search_knowledge_chunks(
             app_role_db,
@@ -189,7 +180,6 @@ def test_fts_punctuation_and_english_stemming(app_role_db: Session) -> None:
         source=DocumentSource.UPLOAD,
     )
 
-    # Trailing punctuation '?' stripped + stemmed
     m_allow = search_knowledge_chunks(
         app_role_db,
         tenant_id=tenant.id,
@@ -199,7 +189,6 @@ def test_fts_punctuation_and_english_stemming(app_role_db: Session) -> None:
     assert len(m_allow) == 1
     assert m_allow[0].title == "Relocation Allowance Policy"
 
-    # Plural/gerund stemming ("refunds", "refunding" -> "refund")
     for q in ("refunds?", "refunding an order"):
         m_ref = search_knowledge_chunks(
             app_role_db,
@@ -239,7 +228,6 @@ def test_fts_ranks_by_relevance_not_created_at(app_role_db: Session) -> None:
         source=DocumentSource.UPLOAD,
     )
 
-    # Make the highly relevant chunk explicitly OLDER than the weak chunk
     old_ts = datetime.now(UTC) - timedelta(days=30)
     new_ts = datetime.now(UTC)
     app_role_db.execute(
@@ -277,7 +265,6 @@ def test_fts_long_email_matches_25th_word_keyword(app_role_db: Session) -> None:
         source=DocumentSource.UPLOAD,
     )
 
-    # 30-word email where NONE of the first 24 words appear in the doc and "SAML" is literally word #25 (index 24)
     long_email = (
         "Hello team hope you are having a wonderful week so far today "
         "we noticed something strange while onboarding our newest customer users yesterday afternoon "
@@ -313,8 +300,6 @@ def test_fts_very_long_query_200_plus_unique_words_capped_at_max_lexemes(app_rol
         source=DocumentSource.UPLOAD,
     )
 
-    # Build a 240+ unique-word query where relevant keywords appear within the first 32 unique
-    # non-stop-word lexemes (at position #18) and 220+ extra unique words follow.
     prefix_words = [f"uniquetoken{i}" for i in range(1, 18)]
     target_words = ["kubernetes", "oomkilled", "container"]
     suffix_words = [f"uniquetoken{i}" for i in range(18, 250)]
@@ -342,7 +327,6 @@ def test_fts_very_long_query_200_plus_unique_words_capped_at_max_lexemes(app_rol
 
 
 def test_fts_tenant_rls_and_department_scoping_under_app_role(app_role_db: Session) -> None:
-    # Prove this test runs under the non-superuser app role with RLS genuinely enforced
     role_row = app_role_db.execute(
         text("SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
     ).first()
@@ -353,7 +337,6 @@ def test_fts_tenant_rls_and_department_scoping_under_app_role(app_role_db: Sessi
 
     tenant_a, support_a, finance_a, _ops_a = _seed_tenant_and_depts(app_role_db)
 
-    # Seed Tenant A docs: shared, support private, finance private, and non-READY (FAILED)
     upsert_knowledge_document(
         app_role_db,
         tenant_id=tenant_a.id,
@@ -402,7 +385,6 @@ def test_fts_tenant_rls_and_department_scoping_under_app_role(app_role_db: Sessi
     )
     app_role_db.flush()
 
-    # Seed Tenant B doc with the exact same keyword under Tenant B's RLS context
     tenant_b = Tenant(
         id=uuid.uuid4(),
         name="Other Tenant B",
@@ -422,10 +404,8 @@ def test_fts_tenant_rls_and_department_scoping_under_app_role(app_role_db: Sessi
         source=DocumentSource.UPLOAD,
     )
 
-    # Switch back to Tenant A RLS context
     set_rls_context(app_role_db, tenant_id=tenant_a.id)
 
-    # 1. Support with include_company_shared=True -> sees Shared + Support private ONLY
     sup_with_shared = search_knowledge_chunks(
         app_role_db,
         tenant_id=tenant_a.id,
@@ -439,7 +419,6 @@ def test_fts_tenant_rls_and_department_scoping_under_app_role(app_role_db: Sessi
     assert "Broken Invoice Draft" not in titles_shared
     assert "Tenant B Invoice Secret" not in titles_shared
 
-    # 2. Support with include_company_shared=False -> sees Support private ONLY
     sup_private_only = search_knowledge_chunks(
         app_role_db,
         tenant_id=tenant_a.id,
@@ -449,7 +428,6 @@ def test_fts_tenant_rls_and_department_scoping_under_app_role(app_role_db: Sessi
     )
     assert {r.title for r in sup_private_only} == {"Support Invoice FAQ"}
 
-    # 3. Cross-tenant RLS check: while RLS context is Tenant A, querying with tenant_id=tenant_b returns 0
     cross_tenant = search_knowledge_chunks(
         app_role_db,
         tenant_id=tenant_b.id,
@@ -527,7 +505,7 @@ def test_policy_qa_unknown_question_triggers_idk_and_approval_escalation(
     assert finished.output["retrieve_1"]["match_count"] == 0
     assert "I don't know" in finished.output["agent_1"]["text"]
     assert finished.output["agent_1"]["has_reliable_source"] is False
-    assert finished.status == RunStatus.WAITING_APPROVAL
+    assert finished.status == RunStatus.NEEDS_REVIEW
 
     approvals = app_role_db.scalars(
         select(WorkflowApproval).where(
@@ -542,7 +520,6 @@ def test_policy_qa_unknown_question_triggers_idk_and_approval_escalation(
 def test_fts_single_word_overlap_travel_allowance_rejected_for_mars_relocation(
     app_role_db: Session,
 ) -> None:
-    """A chunk mentioning 'travel allowance' must NOT match 'What is the Mars relocation allowance?'."""
     tenant, _support, _finance, ops = _seed_tenant_and_depts(app_role_db)
 
     upsert_knowledge_document(
@@ -555,7 +532,6 @@ def test_fts_single_word_overlap_travel_allowance_rejected_for_mars_relocation(
         source=DocumentSource.UPLOAD,
     )
 
-    # Only 1 of 3 query lexemes ('allow') matches; focused-query minimum ratio (2/3) rejects it
     results = search_knowledge_chunks(
         app_role_db,
         tenant_id=tenant.id,
@@ -565,7 +541,6 @@ def test_fts_single_word_overlap_travel_allowance_rejected_for_mars_relocation(
     )
     assert results == []
 
-    # Whereas asking specifically about "travel allowance?" (2/2 lexemes) matches
     travel_res = search_knowledge_chunks(
         app_role_db,
         tenant_id=tenant.id,
@@ -580,7 +555,6 @@ def test_fts_single_word_overlap_travel_allowance_rejected_for_mars_relocation(
 def test_fts_hostile_special_characters_and_operators_never_crash(
     app_role_db: Session,
 ) -> None:
-    """Arbitrary user input with tsquery operators, quotes, colons, parentheses, or stop-words never errors."""
     tenant, support, _finance, _ops = _seed_tenant_and_depts(app_role_db)
 
     upsert_knowledge_document(
@@ -610,7 +584,6 @@ def test_fts_hostile_special_characters_and_operators_never_crash(
         )
         assert res == [], f"Expected 0 results for {raw_q!r}"
 
-    # Hostile operators around valid keywords still match safely without syntax errors
     matched = search_knowledge_chunks(
         app_role_db,
         tenant_id=tenant.id,

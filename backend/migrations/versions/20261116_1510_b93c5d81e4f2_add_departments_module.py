@@ -1,9 +1,3 @@
-"""add departments module tables, department_id foreign keys, and RLS policies
-
-Revision ID: b93c5d81e4f2
-Revises: a81b4c92d3e0
-Create Date: 2026-11-16 15:10:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -88,7 +82,6 @@ def upgrade() -> None:
     op.create_index("ix_department_members_tenant_id_user_id", "department_members", ["tenant_id", "user_id"], unique=False)
     op.create_index("ix_department_members_tenant_id_department_id", "department_members", ["tenant_id", "department_id"], unique=False)
 
-    # Extend existing tables with nullable department_id and composite tenant FKs
     for tbl in ("connections", "workflows", "events", "runs", "usage_records"):
         op.add_column(tbl, sa.Column("department_id", sa.Uuid(), nullable=True))
         op.create_foreign_key(
@@ -101,7 +94,6 @@ def upgrade() -> None:
         )
         op.create_index(f"ix_{tbl}_tenant_id_department_id", tbl, ["tenant_id", "department_id"], unique=False)
 
-    # Update workflow_versions status check constraint to allow 'paused' and 'failed'
     op.execute(
         """
         DO $$
@@ -125,7 +117,6 @@ def upgrade() -> None:
         "status IN ('draft', 'testing', 'gate_passed', 'published', 'paused', 'failed', 'archived')",
     )
 
-    # Apply RLS and least-privilege grants to departments and department_members
     tenant = "(SELECT app_tenant_id())"
     for t in ("departments", "department_members"):
         op.execute(f"ALTER TABLE {t} ENABLE ROW LEVEL SECURITY")

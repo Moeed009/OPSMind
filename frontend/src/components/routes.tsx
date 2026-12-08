@@ -1,12 +1,7 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
-import { ApiError } from '../lib/api';
+import { ApiError, resolveSafeRedirect } from '../lib/api';
 import { useMe } from '../lib/hooks';
-import { Button, FullPageSpinner } from './ui';
-
-function fromOf(state: unknown): string {
-  const from = (state as { from?: unknown } | null)?.from;
-  return typeof from === 'string' && from.startsWith('/') && !from.startsWith('//') ? from : '/';
-}
+import { Button, FullPageSpinner } from './kit';
 
 export function ProtectedRoute() {
   const location = useLocation();
@@ -32,7 +27,7 @@ export function PublicOnlyRoute() {
   const me = useMe();
 
   if (me.isPending) return <FullPageSpinner />;
-  if (me.data) return <Navigate to={fromOf(location.state)} replace />;
+  if (me.data) return <Navigate to={resolveSafeRedirect(location.state, location.search)} replace />;
   return <Outlet />;
 }
 

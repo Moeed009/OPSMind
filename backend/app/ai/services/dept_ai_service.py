@@ -1,17 +1,26 @@
-"""Phase 3 Department AiService: prompt templates, injection guard, JSON repair, confidence gating, and ai_runs logging."""
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.ai.exceptions import AIError, AIMalformedResponseError, AIProviderUnavailableError
+from app.ai.control import require_ai_mode
+from app.ai.exceptions import (
+    AIError,
+    AIMalformedResponseError,
+    AIProviderUnavailableError,
+    AIUsageLimitExceededError,
+)
+from app.ai.guardrails.input_guard import InputGuardrail
+from app.ai.guardrails.output_guard import OutputGuardrail
 from app.ai.providers.dept_providers import (
     AIProviderInterface,
     GeminiHttpProvider,
@@ -21,9 +30,13 @@ from app.ai.providers.dept_providers import (
 from app.ai.rate_limit import RedisRateLimiter
 from app.ai.redaction import build_delimited_user_content, redact_payload, redact_preview
 from app.ai.routing.dept_router import DepartmentAIRouter
+from app.ai.usage.usage_tracker import UsageTracker
 from app.core.config import get_settings
+from app.db.enums import GuardrailDecision
 from app.db.models.ai_run import AIRun
 from app.workflows.definition import AgentNode, AINode, ClassifyNode, ExtractNode
+
+logger = logging.getLogger("opsmind.ai.dept_service")
 
 
 class ClassifyTaskOutput(BaseModel):
@@ -64,7 +77,7 @@ class AiContext:
 
 @dataclass
 class AiRunResult:
-    status: str  # "success" | "needs_review" | "failed"
+    status: str  
     output: dict[str, Any]
     confidence: float
     provider: str
@@ -159,7 +172,6 @@ def _validate_task_output(task: str, raw_text: str, node: AINode) -> tuple[dict[
 
 
 class DepartmentAiService:
-    """Executes AI workflow nodes with routing, injection guard, JSON repair, and ai_runs persistence."""
 
     def __init__(
         self,
@@ -222,8 +234,9 @@ class DepartmentAiService:
                 cfg["type"] = "ai"
             node = AINode.model_validate(cfg)
         settings = get_settings()
+        mode = require_ai_mode(db) if db is not None else "default"
 
-        # Per-tenant daily & monthly token cost limit enforcement
+        corr_id = uuid.uuid4().hex[:16]
         if db is not None:
             now_utc = datetime.now(UTC)
             day_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -238,8 +251,10 @@ class DepartmentAiService:
                 or 0
             )
             if daily_tokens >= settings.ai_daily_token_limit:
-                raise AIProviderUnavailableError(
-                    f"Tenant daily AI token limit ({settings.ai_daily_token_limit}) exceeded."
+                raise AIUsageLimitExceededError(
+                    f"Tenant daily AI token limit ({settings.ai_daily_token_limit}) exceeded.",
+                    tenant_id=str(ctx.tenant_id),
+                    correlation_id=corr_id,
                 )
             monthly_tokens = int(
                 db.scalar(
@@ -251,11 +266,70 @@ class DepartmentAiService:
                 or 0
             )
             if monthly_tokens >= settings.ai_monthly_token_limit:
-                raise AIProviderUnavailableError(
-                    f"Tenant monthly AI token limit ({settings.ai_monthly_token_limit}) exceeded."
+                raise AIUsageLimitExceededError(
+                    f"Tenant monthly AI token limit ({settings.ai_monthly_token_limit}) exceeded.",
+                    tenant_id=str(ctx.tenant_id),
+                    correlation_id=corr_id,
                 )
+            try:
+                UsageTracker.check_budget(
+                    tenant_id=ctx.tenant_id,
+                    department_id=ctx.department_id,
+                    db=db,
+                    estimated_cost_usd=Decimal("0.000010"),
+                    correlation_id=corr_id,
+                )
+            except AIUsageLimitExceededError:
+                raise
+            except Exception as budget_exc:
+                logger.error("UsageTracker.check_budget failed; blocking AI call: %s", type(budget_exc).__name__)
+                raise AIProviderUnavailableError(
+                    "AI budget check is temporarily unavailable; the call was not made."
+                ) from budget_exc
+
+        raw_input_str = (
+            input_data
+            if isinstance(input_data, str)
+            else json.dumps(input_data, ensure_ascii=False, default=str)
+        )
+        try:
+            guard_in = InputGuardrail.inspect_and_sanitize(
+                raw_input_str,
+                db=db,
+                tenant_id=ctx.tenant_id,
+                run_id=ctx.workflow_run_id,
+                correlation_id=corr_id,
+                raise_on_block=False,
+            )
+        except Exception as guard_exc:
+            logger.warning("InputGuardrail degraded to regex redaction: %s", guard_exc)
+            guard_in = None
+
+        if guard_in is not None and not guard_in.passed and guard_in.decision in (
+            GuardrailDecision.BLOCKED,
+            GuardrailDecision.ESCALATED,
+        ):
+            return AiRunResult(
+                status="needs_review",
+                output={
+                    "text": guard_in.reason or "Blocked by input security guardrail. Escalating to human review.",
+                    "guardrail_decision": guard_in.decision.value,
+                    "rule_id": guard_in.rule_id,
+                },
+                confidence=0.0,
+                provider="guardrail",
+                model="input_guardrail",
+                latency_ms=0,
+                input_tokens=0,
+                output_tokens=0,
+                ai_run_id=None,
+            )
+
         system_prompt = _build_system_prompt(task, node)
         outbound = redact_payload(input_data) if settings.ai_redact_outbound_pii else input_data
+        sanitized = getattr(guard_in, "sanitized_text", None) if guard_in is not None else None
+        if sanitized and sanitized != raw_input_str:
+            outbound = redact_payload(sanitized) if settings.ai_redact_outbound_pii else sanitized
         user_content = build_delimited_user_content(outbound, max_chars=settings.ai_max_input_chars)
         preview = redact_preview(input_data)
 
@@ -271,6 +345,7 @@ class DepartmentAiService:
                 user_content=user_content,
                 response_schema=node.output_schema,
                 model_override=node.model,
+                mode=mode,
             )
             last_res = res
             total_in += res.input_tokens
@@ -290,6 +365,7 @@ class DepartmentAiService:
                     user_content=f"{user_content}\n\n{repair_prompt}",
                     response_schema=node.output_schema,
                     model_override=node.model,
+                    mode=mode,
                 )
                 last_res = repair_res
                 total_in += repair_res.input_tokens
@@ -298,6 +374,35 @@ class DepartmentAiService:
                 validated, confidence = _validate_task_output(task, repair_res.text, node)
 
             status_str = "needs_review" if confidence < node.confidence_threshold else "success"
+            out_text = str(
+                validated.get("text")
+                or validated.get("summary")
+                or validated.get("reasoning")
+                or json.dumps(validated, ensure_ascii=False, default=str)
+            )
+            try:
+                guard_out = OutputGuardrail.inspect_output(
+                    out_text,
+                    confidence=confidence,
+                    confidence_threshold=node.confidence_threshold,
+                    db=db,
+                    tenant_id=ctx.tenant_id,
+                    run_id=ctx.workflow_run_id,
+                    correlation_id=corr_id,
+                    raise_on_block=False,
+                )
+                if guard_out.decision in (GuardrailDecision.BLOCKED, GuardrailDecision.ESCALATED):
+                    status_str = "needs_review"
+                    validated["guardrail_decision"] = guard_out.decision.value
+                    validated["guardrail_rule_id"] = guard_out.rule_id
+                    if guard_out.decision == GuardrailDecision.BLOCKED:
+                        validated["text"] = (
+                            guard_out.reason
+                            or "Output blocked by security guardrail. Escalating to human review."
+                        )
+            except Exception as guard_out_exc:
+                logger.warning("OutputGuardrail check skipped due to error: %s", guard_out_exc)
+
             ai_run_id: uuid.UUID | None = None
             if db is not None:
                 ai_run_row = AIRun(
@@ -317,6 +422,25 @@ class DepartmentAiService:
                 db.add(ai_run_row)
                 db.flush()
                 ai_run_id = ai_run_row.id
+
+                try:
+                    UsageTracker.record_usage(
+                        tenant_id=ctx.tenant_id,
+                        provider=last_res.provider,
+                        model=last_res.model,
+                        task_type=task,
+                        prompt_tokens=total_in,
+                        completion_tokens=total_out,
+                        latency_ms=total_ms,
+                        status="succeeded" if status_str == "success" else status_str,
+                        db=db,
+                        run_id=ctx.workflow_run_id,
+                        department_id=ctx.department_id,
+                        correlation_id=corr_id,
+                        enforce_limit=False,
+                    )
+                except Exception as usage_exc:
+                    logger.warning("UsageTracker.record_usage failed: %s", usage_exc)
 
             return AiRunResult(
                 status=status_str,

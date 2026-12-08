@@ -12,3 +12,5 @@ frontend/.certs/
 .auth_rsa_key.pem
 node_modules/
 dist/
+audit/
+celerybeat-schedule*

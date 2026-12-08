@@ -1,0 +1,65 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  redis:
+    restart: unless-stopped
+    ports: !reset []
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in root .env}
+    logging: *default-logging
+
+  migrate:
+    restart: "no"
+    logging: *default-logging
+
+  backend:
+    restart: unless-stopped
+    ports: !reset []
+    environment:
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in root .env}@redis:6379/0
+      FORWARDED_ALLOW_IPS: "*"
+    logging: *default-logging
+
+  worker:
+    restart: unless-stopped
+    environment:
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in root .env}@redis:6379/0
+    logging: *default-logging
+
+  beat:
+    restart: unless-stopped
+    environment:
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in root .env}@redis:6379/0
+    logging: *default-logging
+
+  frontend:
+    restart: unless-stopped
+    ports: !reset []
+    logging: *default-logging
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: opsmind-caddy
+    restart: unless-stopped
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?Set APP_DOMAIN in root .env (e.g. app.yourdomain.com)}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      frontend:
+        condition: service_healthy
+    logging: *default-logging
+
+volumes:
+  caddy_data:
+  caddy_config:

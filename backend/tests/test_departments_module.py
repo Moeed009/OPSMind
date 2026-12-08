@@ -1,4 +1,3 @@
-"""Automated security, isolation, RBAC, workflow routing, and usage tests for the OpsMind Department Module."""
 from __future__ import annotations
 
 import uuid
@@ -49,7 +48,6 @@ from app.workflows.dept_executor import WorkflowEngine, _validate_workflow_conne
 
 @pytest.fixture()
 def db_session():
-    """Provides a transactional PostgreSQL session with SAVEPOINT support that rolls back cleanly."""
     engine = get_engine()
     conn = engine.connect()
     outer_tx = conn.begin()
@@ -67,7 +65,6 @@ def db_session():
 
 
 def _seed_tenant_and_users(db: Session):
-    """Creates two isolated tenants and a full RBAC roster in Tenant A."""
     owner = User(id=uuid.uuid4(), email=f"owner-{uuid.uuid4().hex[:6]}@acme.com", full_name="Alice Owner")
     builder_hr = User(id=uuid.uuid4(), email=f"builder-hr-{uuid.uuid4().hex[:6]}@acme.com", full_name="Bob HR Builder")
     builder_unassigned = User(
@@ -146,7 +143,6 @@ class TestDepartmentModule:
         assert legal_dept.status == DepartmentStatus.ACTIVE
         assert legal_dept.settings.get("require_human_review") is True
 
-        # Duplicate code or name in same company must fail with 409
         with pytest.raises(HTTPException) as exc:
             create_department(
                 db_session,
@@ -172,13 +168,11 @@ class TestDepartmentModule:
             payload=DepartmentCreate(name="Human Resources", code="hr"),
         )
 
-        # Initially all members are unassigned
         members_before = list_members(db_session, tenant_a.id)
         hr_member_before = next(m for m in members_before if m.user_id == builder_hr.id)
         assert hr_member_before.assignment_status == "unassigned"
         assert hr_member_before.departments == []
 
-        # Assign builder_hr to HR department
         assigned_list = assign_members_to_department(
             db_session,
             tenant_id=tenant_a.id,
@@ -197,7 +191,6 @@ class TestDepartmentModule:
         assert len(hr_member_after.departments) == 1
         assert hr_member_after.departments[0].code == "hr"
 
-        # Outsider from Tenant B cannot be assigned to Tenant A's department
         with pytest.raises(HTTPException) as exc:
             assign_members_to_department(
                 db_session,
@@ -209,7 +202,6 @@ class TestDepartmentModule:
             )
         assert exc.value.status_code == 404
 
-        # Remove member from department -> returns to unassigned company member
         remove_member_from_department(
             db_session,
             tenant_id=tenant_a.id,
@@ -250,10 +242,19 @@ class TestDepartmentModule:
             actor_id=owner.id,
             actor_role=Role.OWNER,
             department_id=hr_dept.id,
-            user_ids=[builder_hr.id, viewer_hr.id],
+            user_ids=[builder_hr.id],
+            role=DepartmentRole.BUILDER,
+        )
+        assign_members_to_department(
+            db_session,
+            tenant_id=tenant_a.id,
+            actor_id=owner.id,
+            actor_role=Role.OWNER,
+            department_id=hr_dept.id,
+            user_ids=[viewer_hr.id],
+            role=DepartmentRole.VIEWER,
         )
 
-        # Unassigned Builder sees 0 departments and cannot access HR
         unassigned_depts = list_departments(
             db_session, tenant_id=tenant_a.id, user_id=builder_unassigned.id, role=Role.BUILDER
         )
@@ -269,7 +270,6 @@ class TestDepartmentModule:
             )
         assert exc.value.status_code == 403
 
-        # HR Builder sees only HR, can read/write HR, but is blocked from Sales
         hr_builder_depts = list_departments(
             db_session, tenant_id=tenant_a.id, user_id=builder_hr.id, role=Role.BUILDER
         )
@@ -293,7 +293,6 @@ class TestDepartmentModule:
             )
         assert exc_sales.value.status_code == 403
 
-        # HR Viewer can read HR (require_write=False) but cannot write (require_write=True)
         check_department_access(
             db_session,
             tenant_id=tenant_a.id,
@@ -374,7 +373,6 @@ class TestDepartmentModule:
                 edges=[],
             )
 
-        # HR workflow can use HR connection
         _validate_workflow_connections(
             db_session,
             tenant_id=tenant_a.id,
@@ -383,7 +381,6 @@ class TestDepartmentModule:
             dag=_dag_with_conn(hr_conn.id),
         )
 
-        # HR workflow CANNOT use Sales connection (403)
         with pytest.raises(HTTPException) as exc1:
             _validate_workflow_connections(
                 db_session,
@@ -394,7 +391,6 @@ class TestDepartmentModule:
             )
         assert exc1.value.status_code == 403
 
-        # HR workflow CANNOT use Company-wide connection (403)
         with pytest.raises(HTTPException) as exc2:
             _validate_workflow_connections(
                 db_session,
@@ -405,7 +401,6 @@ class TestDepartmentModule:
             )
         assert exc2.value.status_code == 403
 
-        # Company-wide workflow CANNOT use HR connection (403)
         with pytest.raises(HTTPException) as exc3:
             _validate_workflow_connections(
                 db_session,
@@ -416,7 +411,6 @@ class TestDepartmentModule:
             )
         assert exc3.value.status_code == 403
 
-        # ActionDispatcher._active_connection strictly isolates by department_id
         assert (
             ActionDispatcher._active_connection(
                 db_session, tenant_a.id, "gmail", department_id=hr_dept.id
@@ -481,7 +475,6 @@ class TestDepartmentModule:
             "edges": [{"id": "e1", "source": "n1", "target": "n2"}],
         }
 
-        # Create published HR workflow and published Sales workflow
         hr_wf = Workflow(
             tenant_id=tenant_a.id,
             department_id=hr_dept.id,
@@ -516,7 +509,6 @@ class TestDepartmentModule:
         db_session.add_all([hr_v1, sales_v1])
         db_session.flush()
 
-        # Incoming event on HR connection with spoofed department_id in payload
         hr_event = Event(
             tenant_id=tenant_a.id,
             connection_id=hr_conn.id,
@@ -526,14 +518,13 @@ class TestDepartmentModule:
             payload={
                 "subject": "Candidate Resume for Software Engineer",
                 "body": "Attached resume for recruitment review.",
-                "department_id": str(sales_dept.id),  # Spoof attempt!
-                "tenant_id": str(uuid.uuid4()),  # Spoof attempt!
+                "department_id": str(sales_dept.id),
+                "tenant_id": str(uuid.uuid4()),
             },
         )
         db_session.add(hr_event)
         db_session.flush()
 
-        # Process pending events -> should trigger ONLY HR workflow, never Sales workflow
         triggered_count = WorkflowEngine.process_pending_events(db_session, tenant_a.id)
         assert triggered_count == 1
         runs = db_session.scalars(select(Run).where(Run.tenant_id == tenant_a.id)).all()
@@ -541,15 +532,12 @@ class TestDepartmentModule:
         run = runs[0]
         assert run.workflow_version_id == hr_v1.id
         assert run.department_id == hr_dept.id
-        # Verify spoofed payload fields were stripped from input
         assert "department_id" not in (run.input or {})
         assert "tenant_id" not in (run.input or {})
 
-        # Idempotency check: re-running process_pending_events produces 0 duplicate runs
         duplicate_count = WorkflowEngine.process_pending_events(db_session, tenant_a.id)
         assert duplicate_count == 0
 
-        # Deactivate HR department -> auto-pauses HR workflow without deleting connections/runs
         set_department_status(
             db_session,
             tenant_id=tenant_a.id,
@@ -560,7 +548,6 @@ class TestDepartmentModule:
         db_session.refresh(hr_v1)
         assert hr_v1.status == WorkflowVersionStatus.PAUSED
 
-        # New event on inactive HR department does not trigger any workflows
         hr_event_2 = Event(
             tenant_id=tenant_a.id,
             connection_id=hr_conn.id,
@@ -575,7 +562,6 @@ class TestDepartmentModule:
         assert runs_after_deactivate == 0
         assert hr_event_2.status == EventStatus.IGNORED
 
-        # Activate and archive lifecycle preserves historical runs & connections
         set_department_status(
             db_session,
             tenant_id=tenant_a.id,
@@ -597,7 +583,6 @@ class TestDepartmentModule:
         tenant_a = ctx["tenant_a"]
         owner = ctx["owner"]
 
-        # Department cap exceeding Tenant cap ($50.00) must be rejected (422)
         with pytest.raises(HTTPException) as exc:
             create_department(
                 db_session,
@@ -624,7 +609,6 @@ class TestDepartmentModule:
             ),
         )
 
-        # Record AI usage attributed to Finance department
         UsageTracker.set_in_memory_cap(tenant_a.id, Decimal("50.00"))
         cost_usd, _, record = UsageTracker.record_usage(
             db=db_session,
@@ -641,7 +625,6 @@ class TestDepartmentModule:
         assert record.department_id == fin_dept.id
         assert Decimal(str(record.cost_usd)) > Decimal("0.01")
 
-        # Department budget check now raises AIUsageLimitExceededError
         with pytest.raises(AIUsageLimitExceededError):
             UsageTracker.check_budget(
                 db=db_session,
@@ -649,7 +632,6 @@ class TestDepartmentModule:
                 department_id=fin_dept.id,
             )
 
-        # Raise cap and verify Department Dashboard metrics
         update_department(
             db_session,
             tenant_id=tenant_a.id,
@@ -667,6 +649,48 @@ class TestDepartmentModule:
         assert dashboard.department.code == "fin"
         assert dashboard.metrics.ai_total_tokens == 7000
         assert dashboard.metrics.ai_cost_usd > Decimal("0")
+
+    def test_dashboard_counts_department_ai_tokens_once_from_usage_records(self, db_session: Session):
+        import asyncio
+
+        from app.ai.providers.dept_providers import FakeProvider
+        from app.ai.services.dept_ai_service import AiContext, DepartmentAiService
+        from app.db.models import AIRun
+        from app.db.models.usage_record import UsageRecord
+        from app.workflows.definition import AINode
+
+        ctx = _seed_tenant_and_users(db_session)
+        tenant_a, owner = ctx["tenant_a"], ctx["owner"]
+        ops = create_department(
+            db_session,
+            tenant_id=tenant_a.id,
+            actor_id=owner.id,
+            actor_role=Role.OWNER,
+            payload=DepartmentCreate(name="Ops", code="ops", monthly_ai_cost_cap_usd=Decimal("10.00")),
+        )
+        UsageTracker.set_in_memory_cap(tenant_a.id, Decimal("50.00"))
+        svc = DepartmentAiService(providers={"groq": FakeProvider("groq"), "gemini": FakeProvider("gemini")})
+        node = AINode(id="ai_1", task="classify", labels=["billing", "query"], confidence_threshold=0.5)
+        res = asyncio.run(
+            svc.run(db_session, AiContext(tenant_id=tenant_a.id, department_id=ops.id), "classify", "Invoice question", node)
+        )
+        call_tokens = int(res.input_tokens or 0) + int(res.output_tokens or 0)
+        assert call_tokens > 0
+
+        airun_tokens = sum(
+            (r.input_tokens or 0) + (r.output_tokens or 0)
+            for r in db_session.scalars(select(AIRun).where(AIRun.department_id == ops.id))
+        )
+        usage_rows = db_session.scalars(select(UsageRecord).where(UsageRecord.department_id == ops.id)).all()
+        assert airun_tokens == call_tokens
+        assert sum(r.total_tokens or 0 for r in usage_rows) == call_tokens
+
+        dashboard = get_department_dashboard(
+            db_session, tenant_id=tenant_a.id, user_id=owner.id, role=Role.OWNER, department_id=ops.id
+        )
+        assert dashboard.metrics.ai_requests_count == 1
+        assert dashboard.metrics.ai_total_tokens == call_tokens
+        assert dashboard.metrics.ai_prompt_tokens + dashboard.metrics.ai_completion_tokens == call_tokens
 
 
 class TestDepartmentRolesAndConnectionLifecycle:
@@ -694,8 +718,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
             payload=DepartmentCreate(name="Sales", code="sales"),
         )
 
-        # Assign builder_hr to HR with role=None (NULL fallback -> BUILDER)
-        # and to Sales with role=DepartmentRole.ADMIN (override -> ADMIN)
         assign_members_to_department(
             db_session,
             tenant_id=tenant_a.id,
@@ -723,7 +745,7 @@ class TestDepartmentRolesAndConnectionLifecycle:
                 tenant_role=Role.BUILDER,
                 department_id=hr_dept.id,
             )
-            == Role.BUILDER
+            == Role.VIEWER
         )
         assert (
             get_effective_department_role(
@@ -735,7 +757,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
             )
             == Role.ADMIN
         )
-        # Unassigned user returns None
         assert (
             get_effective_department_role(
                 db_session,
@@ -746,7 +767,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
             )
             is None
         )
-        # Tenant Owner always keeps OWNER across all departments
         assert (
             get_effective_department_role(
                 db_session,
@@ -786,7 +806,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
             payload=DepartmentCreate(name="Sales", code="sales"),
         )
 
-        # Assign builder_hr as HR Dept Admin, viewer_hr as HR Viewer
         assign_members_to_department(
             db_session,
             tenant_id=tenant_a.id,
@@ -815,7 +834,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
             role=DepartmentRole.BUILDER,
         )
 
-        # Duplicate assignment returns 409
         with pytest.raises(HTTPException) as exc:
             assign_members_to_department(
                 db_session,
@@ -827,7 +845,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
             )
         assert exc.value.status_code == 409
 
-        # HR Dept Admin CANNOT add or remove members (403)
         with pytest.raises(HTTPException) as exc:
             assign_members_to_department(
                 db_session,
@@ -850,7 +867,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
             )
         assert exc.value.status_code == 403
 
-        # HR Dept Admin CAN update roles in HR
         updated = update_department_member_role(
             db_session,
             tenant_id=tenant_a.id,
@@ -863,7 +879,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
         assert updated.effective_role == Role.BUILDER
         assert updated.department_role == DepartmentRole.BUILDER
 
-        # HR Dept Admin CANNOT update roles in Sales (403)
         with pytest.raises(HTTPException) as exc:
             update_department_member_role(
                 db_session,
@@ -876,7 +891,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
             )
         assert exc.value.status_code == 403
 
-        # Builder (non-admin) CANNOT update roles in Sales (403)
         with pytest.raises(HTTPException) as exc:
             update_department_member_role(
                 db_session,
@@ -889,7 +903,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
             )
         assert exc.value.status_code == 403
 
-        # Last department admin CANNOT be demoted or removed (409)
         with pytest.raises(HTTPException) as exc:
             update_department_member_role(
                 db_session,
@@ -913,7 +926,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
             )
         assert exc.value.status_code == 409
 
-        # Audit logs recorded for assign and role_changed
         audits = db_session.scalars(
             select(AuditLog).where(
                 AuditLog.tenant_id == tenant_a.id,
@@ -962,7 +974,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
             role=DepartmentRole.ADMIN,
         )
 
-        # Dept Admin has CONNECTIONS_MANAGE in HR, denied in Sales
         _, eff = require_department_permission(
             db_session,
             tenant_id=tenant_a.id,
@@ -1002,7 +1013,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
         db_session.add_all([hr_conn, sales_conn])
         db_session.flush()
 
-        # Cross-department connection rejected at save
         cross_dag = WorkflowDAG(
             nodes=[
                 NodeDefinition(id="n1", type=StepType.TRIGGER, label="Trigger"),
@@ -1027,7 +1037,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
             )
         assert exc.value.status_code == 403
 
-        # Published HR workflow referencing hr_conn via node config is paused on disconnect
         hr_wf = Workflow(
             tenant_id=tenant_a.id,
             department_id=hr_dept.id,
@@ -1064,7 +1073,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
         assert hr_ver.status == WorkflowVersionStatus.PAUSED
         assert hr_ver.pause_reason == "connection disconnected"
 
-        # Runtime cross-department check rejects tampered version referencing sales_conn
         tampered_wf = Workflow(
             tenant_id=tenant_a.id,
             department_id=hr_dept.id,
@@ -1120,7 +1128,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
             payload=DepartmentCreate(name="HR", code="hr"),
         )
 
-        # Create a legacy/company-wide connection with department_id=NULL
         null_conn = Connection(
             tenant_id=tenant_a.id,
             department_id=None,
@@ -1132,13 +1139,11 @@ class TestDepartmentRolesAndConnectionLifecycle:
         db_session.add(null_conn)
         db_session.flush()
 
-        # Department lookup MUST NOT fall back to department_id=NULL
         resolved = ActionDispatcher._active_connection(
             db_session, tenant_a.id, "slack", department_id=hr_dept.id
         )
         assert resolved is None
 
-        # Company-wide lookup (department_id=None) still finds it
         company_resolved = ActionDispatcher._active_connection(
             db_session, tenant_a.id, "slack", department_id=None
         )
@@ -1167,7 +1172,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
             payload=DepartmentCreate(name="HR", code="hr"),
         )
 
-        # (d) Legacy connection with department_id=NULL rejected by department workflow at save, publish, and run
         legacy_conn = Connection(
             tenant_id=tenant_a.id,
             department_id=None,
@@ -1232,7 +1236,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
         assert bad_run.status == RunStatus.FAILED
         assert "cross-department" in (bad_run.error or "").lower()
 
-        # (c) Node-level config["connection_id"] reference (trigger_connection_id=None) is paused
         hr_node_conn = Connection(
             tenant_id=tenant_a.id,
             department_id=hr_dept.id,
@@ -1288,8 +1291,6 @@ class TestDepartmentRolesAndConnectionLifecycle:
         assert node_ver.status == WorkflowVersionStatus.PAUSED
         assert node_ver.pause_reason == "connection disconnected"
 
-        # (b) Permanent delete (?permanent=true via SqlConnectionRepo.delete) pauses published versions
-        # BEFORE trigger_connection_id is nulled, in the same transaction.
         from sqlalchemy import create_engine
         from sqlalchemy import text as sa_text
 

@@ -1,12 +1,3 @@
-"""Safe, auditable cleanup script for the 128 automated test-leak tenants (F-08).
-
-Default mode is --dry-run (read-only, prints the explicit tenant list + per-table row counts,
-rolls back with 0 deletes).
-Pass --apply --confirm-count <N> ONLY after reviewing the printed list and taking a pg_dump.
-
-Protected named tenants (including ms-teach and the 12 named zero-membership tenants)
-and any tenant with memberships > 0 are explicitly excluded and cause an immediate abort.
-"""
 from __future__ import annotations
 
 import argparse
@@ -22,23 +13,22 @@ DEFAULT_IDS_FILE = pathlib.Path(__file__).resolve().parent / "test_leak_tenants_
 
 PROTECTED_NAMED_TENANT_IDS: frozenset[str] = frozenset(
     {
-        "d4d50856-d91c-453a-8eba-acfa4df07783",  # amk
-        "de0adbb3-8195-45de-80eb-742e6007d6ff",  # amk-2cad
-        "0fc5e150-01db-4980-bbca-6b3b9ec9f3d9",  # hp-company
-        "1a4f8bd9-5dd4-42f6-a607-6d393f80112d",  # ms-teach
-        "44e3b07d-ccd8-49c8-b8a6-e2aef187b324",  # kim
-        "8e5276f0-5b1b-4b83-bdb3-5d025ed23c7c",  # abdul-moeed-s-workspace
-        "f344a9e1-69ad-44ff-9870-ec19d7eb792f",  # company
-        "37627caf-e535-48bd-9f80-0c92b328eca5",  # acem
-        "f60b2211-0bbf-4c2f-9e0b-6e9e1ab0c1ca",  # opsmind-live-demo
-        "5e905f96-f6a9-459a-8fc1-0d2c91303fba",  # acem-f38c
-        "35d638ae-c729-46d4-a29b-96947fccfcaf",  # amk-0e2f
-        "fcf67b56-02aa-4097-bd18-a8db6da1ebc7",  # lmk
-        "cca0fab0-840a-446e-8888-10a7866a893b",  # acem-cc96 (active)
+        "d4d50856-d91c-453a-8eba-acfa4df07783",
+        "de0adbb3-8195-45de-80eb-742e6007d6ff",
+        "0fc5e150-01db-4980-bbca-6b3b9ec9f3d9",
+        "1a4f8bd9-5dd4-42f6-a607-6d393f80112d",
+        "44e3b07d-ccd8-49c8-b8a6-e2aef187b324",
+        "8e5276f0-5b1b-4b83-bdb3-5d025ed23c7c",
+        "f344a9e1-69ad-44ff-9870-ec19d7eb792f",
+        "37627caf-e535-48bd-9f80-0c92b328eca5",
+        "f60b2211-0bbf-4c2f-9e0b-6e9e1ab0c1ca",
+        "5e905f96-f6a9-459a-8fc1-0d2c91303fba",
+        "35d638ae-c729-46d4-a29b-96947fccfcaf",
+        "fcf67b56-02aa-4097-bd18-a8db6da1ebc7",
+        "cca0fab0-840a-446e-8888-10a7866a893b",
     }
 )
 
-# Child-to-parent FK-safe deletion order for all tenant-scoped tables
 FK_SAFE_TABLES: tuple[tuple[str, str], ...] = (
     ("workflow_approvals", "tenant_id"),
     ("review_tasks", "tenant_id"),
@@ -81,7 +71,6 @@ def run_cleanup(
     apply: bool = False,
     confirm_count: int | None = None,
 ) -> dict[str, int]:
-    """Execute dry-run or transactional FK-safe deletion for an explicit list of tenant IDs."""
     target_ids = [str(uuid.UUID(tid)) for tid, _slug, _ts in target_tenants]
     if not target_ids:
         raise RuntimeError("ABORT: target tenant list is empty.")

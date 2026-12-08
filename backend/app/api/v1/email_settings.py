@@ -1,3 +1,4 @@
+import html
 import uuid
 from typing import Annotated
 
@@ -15,6 +16,7 @@ from app.schemas.email_setting import (
     TestEmailResponse,
 )
 from app.services import email as email_service
+from app.services.email import SmtpTargetValidationError, validate_smtp_target
 
 router = APIRouter(prefix="/settings/email", tags=["Email Settings"])
 
@@ -22,42 +24,59 @@ AdminContext = Annotated[
     TenantContext, Depends(require_permission(Permission.CONNECTIONS_MANAGE))
 ]
 
-@router.get("", response_model=EmailSettingOut)
-def get_email_settings(tc: AdminContext) -> EmailSettingOut:
-    db = tc.db
-    setting = db.scalar(select(EmailSetting).where(EmailSetting.tenant_id == tc.tenant_id))
 
-    if not setting:
-        sys_config = email_service.get_effective_email_config()
-        return EmailSettingOut(
-            id=uuid.uuid4(),
-            tenant_id=tc.tenant_id,
-            provider="smtp",
-            smtp_host=sys_config.smtp_host or None,
-            smtp_port=sys_config.smtp_port,
-            smtp_username=sys_config.smtp_username or None,
-            has_password=bool(sys_config.smtp_password),
-            from_email=sys_config.from_email,
-            from_name=sys_config.from_name,
-            use_tls=sys_config.use_tls,
-            use_ssl=sys_config.use_ssl,
-            is_active=True,
-        )
+class EmailSettingResponse(EmailSettingOut):
+    configured: bool = False
+    using_system_default: bool = False
 
-    return EmailSettingOut(
+
+def _serialize_tenant_setting(setting: EmailSetting, *, sys_configured: bool) -> EmailSettingResponse:
+    has_custom_host = bool(setting.smtp_host and setting.smtp_host.strip())
+    using_sys = bool(not (has_custom_host and setting.is_active) and sys_configured)
+    return EmailSettingResponse(
         id=setting.id,
         tenant_id=setting.tenant_id,
         provider=setting.provider,
-        smtp_host=setting.smtp_host,
+        smtp_host=setting.smtp_host or None,
         smtp_port=setting.smtp_port,
-        smtp_username=setting.smtp_username,
+        smtp_username=setting.smtp_username or None,
         has_password=bool(setting.smtp_password),
         from_email=setting.from_email,
         from_name=setting.from_name,
         use_tls=setting.use_tls,
         use_ssl=setting.use_ssl,
         is_active=setting.is_active,
+        configured=has_custom_host,
+        using_system_default=using_sys,
     )
+
+
+@router.get("", response_model=EmailSettingResponse)
+def get_email_settings(tc: AdminContext) -> EmailSettingResponse:
+    db = tc.db
+    setting = db.scalar(select(EmailSetting).where(EmailSetting.tenant_id == tc.tenant_id))
+    sys_configured = email_service.get_effective_email_config().is_configured
+
+    if not setting:
+        return EmailSettingResponse(
+            id=uuid.UUID(int=0),
+            tenant_id=tc.tenant_id,
+            provider="smtp",
+            smtp_host=None,
+            smtp_port=587,
+            smtp_username=None,
+            has_password=False,
+            from_email="",
+            from_name="",
+            use_tls=True,
+            use_ssl=False,
+            is_active=False,
+            configured=False,
+            using_system_default=bool(sys_configured),
+        )
+
+    return _serialize_tenant_setting(setting, sys_configured=sys_configured)
+
 
 def _encrypted_password(plain: str | None, tenant_id: uuid.UUID) -> str | None:
     if not plain:
@@ -71,17 +90,35 @@ def _encrypted_password(plain: str | None, tenant_id: uuid.UUID) -> str | None:
         ) from exc
 
 
-@router.put("", response_model=EmailSettingOut)
-def update_email_settings(payload: EmailSettingUpdate, tc: AdminContext) -> EmailSettingOut:
+def _validate_update_payload(payload: EmailSettingUpdate) -> None:
+    if isinstance(payload.smtp_port, bool) or payload.smtp_port not in email_service.ALLOWED_SMTP_PORTS:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "SMTP port must be one of 25, 465, 587, or 2525",
+        )
+    if payload.smtp_host and payload.smtp_host.strip():
+        try:
+            validate_smtp_target(payload.smtp_host, payload.smtp_port)
+        except SmtpTargetValidationError:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Invalid or disallowed SMTP host or port configuration",
+            ) from None
+
+
+@router.put("", response_model=EmailSettingResponse)
+def update_email_settings(payload: EmailSettingUpdate, tc: AdminContext) -> EmailSettingResponse:
+    _validate_update_payload(payload)
     db = tc.db
     setting = db.scalar(select(EmailSetting).where(EmailSetting.tenant_id == tc.tenant_id))
     encrypted_password = _encrypted_password(payload.smtp_password, tc.tenant_id)
+    normalized_host = payload.smtp_host.strip() if payload.smtp_host else None
 
     if not setting:
         setting = EmailSetting(
             tenant_id=tc.tenant_id,
             provider=payload.provider,
-            smtp_host=payload.smtp_host,
+            smtp_host=normalized_host,
             smtp_port=payload.smtp_port,
             smtp_username=payload.smtp_username,
             smtp_password=encrypted_password,
@@ -94,7 +131,7 @@ def update_email_settings(payload: EmailSettingUpdate, tc: AdminContext) -> Emai
         db.add(setting)
     else:
         setting.provider = payload.provider
-        setting.smtp_host = payload.smtp_host
+        setting.smtp_host = normalized_host
         setting.smtp_port = payload.smtp_port
         setting.smtp_username = payload.smtp_username
         if encrypted_password:
@@ -107,24 +144,38 @@ def update_email_settings(payload: EmailSettingUpdate, tc: AdminContext) -> Emai
 
     db.flush()
 
-    return EmailSettingOut(
-        id=setting.id,
-        tenant_id=setting.tenant_id,
-        provider=setting.provider,
-        smtp_host=setting.smtp_host,
-        smtp_port=setting.smtp_port,
-        smtp_username=setting.smtp_username,
-        has_password=bool(setting.smtp_password),
-        from_email=setting.from_email,
-        from_name=setting.from_name,
-        use_tls=setting.use_tls,
-        use_ssl=setting.use_ssl,
-        is_active=setting.is_active,
-    )
+    sys_configured = email_service.get_effective_email_config().is_configured
+    return _serialize_tenant_setting(setting, sys_configured=sys_configured)
+
 
 @router.post("/test", response_model=TestEmailResponse)
 def send_test_email(payload: TestEmailRequest, tc: AdminContext) -> TestEmailResponse:
+    tenant_setting = tc.db.scalar(
+        select(EmailSetting).where(
+            EmailSetting.tenant_id == tc.tenant_id,
+            EmailSetting.is_active.is_(True),
+        )
+    )
+    has_custom_smtp = bool(tenant_setting and tenant_setting.smtp_host and tenant_setting.smtp_host.strip())
+
     config = email_service.get_effective_email_config(tc.db, tc.tenant_id)
+    if config.is_configured:
+        try:
+            validate_smtp_target(config.smtp_host, config.smtp_port)
+        except SmtpTargetValidationError:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Invalid or disallowed SMTP host or port configuration.",
+            ) from None
+
+    display_host = html.escape(config.smtp_host, quote=True) if has_custom_smtp else "System Default"
+    display_port = str(config.smtp_port) if has_custom_smtp else "Default"
+    safe_from_name = html.escape(config.from_name or "OpsMind", quote=True)
+    safe_from_email = (
+        html.escape(config.from_email or "", quote=True) if has_custom_smtp else "system-default"
+    )
+    safe_tls = html.escape(str(bool(config.use_tls)), quote=True)
+
     subject = "OpsMind SMTP Email Test"
     html_content = f"""
     <!DOCTYPE html>
@@ -136,10 +187,10 @@ def send_test_email(payload: TestEmailRequest, tc: AdminContext) -> TestEmailRes
             This is a test email sent from your OpsMind workspace to verify that your outgoing SMTP email configuration is active and working properly.
           </p>
           <div style="background: #f1f5f9; padding: 12px; border-radius: 8px; font-size: 12px; color: #334155;">
-            <strong>SMTP Host:</strong> {config.smtp_host or 'System Default'}<br>
-            <strong>SMTP Port:</strong> {config.smtp_port}<br>
-            <strong>From:</strong> {config.from_name} &lt;{config.from_email}&gt;<br>
-            <strong>TLS Enabled:</strong> {config.use_tls}
+            <strong>SMTP Host:</strong> {display_host}<br>
+            <strong>SMTP Port:</strong> {display_port}<br>
+            <strong>From:</strong> {safe_from_name} &lt;{safe_from_email}&gt;<br>
+            <strong>TLS Enabled:</strong> {safe_tls}
           </div>
           <p style="font-size: 11px; color: #94a3b8; margin-top: 20px;">
             Sent automatically by OpsMind Operations Engine.

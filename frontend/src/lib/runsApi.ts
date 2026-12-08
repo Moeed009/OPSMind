@@ -49,15 +49,8 @@ export interface WorkflowRun {
   steps?: RunStep[];
 }
 
-export async function executeWorkflow(workflowId: string, inputData: Record<string, any> = {}): Promise<WorkflowRun> {
-  return api<WorkflowRun>(`/runs/workflows/${workflowId}/execute`, {
-    method: 'POST',
-    body: { input_data: inputData },
-  });
-}
-
 export async function fetchRuns(
-  statusOrOptions?: string | { status?: string; excludeLegacy?: boolean },
+  statusOrOptions?: string | { status?: string; excludeLegacy?: boolean; limit?: number },
 ): Promise<WorkflowRun[]> {
   const params = new URLSearchParams();
   if (typeof statusOrOptions === 'string') {
@@ -65,11 +58,8 @@ export async function fetchRuns(
   } else if (statusOrOptions) {
     if (statusOrOptions.status) params.set('status', statusOrOptions.status);
     if (statusOrOptions.excludeLegacy) params.set('exclude_legacy', 'true');
+    if (statusOrOptions.limit) params.set('limit', String(statusOrOptions.limit));
   }
   const qs = params.toString();
   return api<WorkflowRun[]>(`/runs${qs ? `?${qs}` : ''}`);
-}
-
-export async function fetchRunDetails(runId: string): Promise<WorkflowRun> {
-  return api<WorkflowRun>(`/runs/${runId}`);
 }

@@ -1,10 +1,10 @@
-
 from __future__ import annotations
 
 import asyncio
 import concurrent.futures
 import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -14,6 +14,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.ai.redaction import redact_payload
 from app.connectors import crypto
 from app.connectors.base import TokenSet
 from app.connectors.errors import ConnectorError, RateLimited, TokenExpired
@@ -21,11 +22,9 @@ from app.connectors.google_sheets.connector import GoogleSheetsConnector
 from app.connectors.httpx_client import HttpxClient
 from app.connectors.zoho_books.connector import ZohoBooksConnector
 from app.core.config import get_settings
-from app.db.enums import ActionStatus, ConnectionStatus, ReviewTaskStatus, WorkflowApprovalStatus
+from app.db.enums import ActionStatus, ConnectionStatus
 from app.db.models.action_log import ActionLog
 from app.db.models.connection import Connection
-from app.db.models.review_task import ReviewTask
-from app.db.models.workflow_approval import WorkflowApproval
 from app.services import email as email_service
 
 logger = logging.getLogger("opsmind.actions")
@@ -165,7 +164,6 @@ def _post_slack_message(token: str, channel: str, text: str) -> dict[str, Any]:
 
 
 class ActionDispatcher:
-    """Dispatches external actions through tenant's authenticated connectors with idempotent replay guards."""
 
     @classmethod
     def _active_connection(
@@ -188,6 +186,17 @@ class ActionDispatcher:
         else:
             stmt = stmt.where(Connection.department_id.is_(None))
         return db.scalar(stmt.order_by(Connection.updated_at.desc()))
+
+    @staticmethod
+    def _latest_agent_text(context: dict[str, Any]) -> str | None:
+        found: str | None = None
+        for key, val in context.items():
+            if key == "trigger" or not isinstance(val, dict):
+                continue
+            txt = val.get("text")
+            if isinstance(txt, str) and txt.strip():
+                found = txt.strip()
+        return found
 
     @classmethod
     def _run_slack(
@@ -213,12 +222,37 @@ class ActionDispatcher:
             )
         channel = config.get("channel", "#support")
         message_text = (
-            context.get("resolution")
+            config.get("message")
+            or config.get("body")
+            or context.get("resolution")
             or context.get("draft")
-            or config.get("message")
+            or cls._latest_agent_text(context)
             or "OpsMind automated event alert."
         )
-        data = _post_slack_message(_slack_token(conn), channel, str(message_text))
+        token = _slack_token(conn)
+        if token.startswith("composio_"):
+            from app.services import composio_service
+
+            if not composio_service.is_composio_configured():
+                raise ActionError("Slack Composio connection requires COMPOSIO_API_KEY.")
+            scoped_uid = (
+                f"{tenant_id}:dept:{department_id}" if department_id else str(tenant_id)
+            )
+            comp_res = composio_service.execute_tool(
+                user_id=scoped_uid,
+                tool_slug="SLACK_SEND_MESSAGE",
+                arguments={
+                    "channel": str(channel).lstrip("#"),
+                    "markdown_text": str(message_text),
+                },
+            )
+            return conn.id, f"composio_slack_{uuid.uuid4().hex[:12]}", {
+                "ok": True,
+                "channel": channel,
+                "message_preview": str(message_text)[:120],
+                "composio": comp_res,
+            }
+        data = _post_slack_message(token, channel, str(message_text))
         return conn.id, str(data.get("ts") or ""), {
             "ok": True,
             "channel": data.get("channel", channel),
@@ -234,19 +268,37 @@ class ActionDispatcher:
         context: dict[str, Any],
         department_id: uuid.UUID | None = None,
     ) -> tuple[uuid.UUID | None, str, dict[str, Any]]:
-        recipient = (
+        import re
+
+        trig = context.get("trigger") if isinstance(context.get("trigger"), dict) else {}
+        raw_recipient = (
             context.get("to_email")
             or context.get("recipient")
             or context.get("from_email")
+            or trig.get("to_email")
+            or trig.get("recipient")
+            or trig.get("from_email")
             or config.get("to")
         )
+        recipient = str(raw_recipient or "").strip()
+        if "<" in recipient and ">" in recipient:
+            m = re.search(r"<([^>]+)>", recipient)
+            if m:
+                recipient = m.group(1).strip()
         if not recipient:
             raise ActionError("No email recipient found in the workflow context or step config.")
-        subject = context.get("subject") or config.get("subject") or "OpsMind Resolution Response"
+        raw_subj = context.get("subject") or trig.get("subject") or config.get("subject")
+        subject = (
+            f"Re: {raw_subj}"
+            if (raw_subj and not str(raw_subj).lower().startswith("re:"))
+            else (str(raw_subj) if raw_subj else "OpsMind Resolution Response")
+        )
         body = (
-            context.get("resolution")
+            config.get("body")
+            or config.get("message")
+            or context.get("resolution")
             or context.get("draft")
-            or config.get("body")
+            or cls._latest_agent_text(context)
             or "Thank you for contacting us."
         )
         explicit_cid = (
@@ -342,6 +394,76 @@ class ActionDispatcher:
         tokens = TokenSet.from_dict(token_dict)
         if not tokens.access_token:
             raise ActionError("Google Sheets connection has no access token. Reconnect Google Sheets.")
+
+        if str(tokens.access_token).startswith("composio_"):
+            from app.services import composio_service
+
+            if not composio_service.is_composio_configured():
+                raise ActionError("Google Sheets Composio connection requires COMPOSIO_API_KEY.")
+            scoped_uid = (
+                f"{tenant_id}:dept:{department_id}" if department_id else str(tenant_id)
+            )
+            if action_type == "sheets.create_spreadsheet":
+                title = str(config.get("title") or config.get("body") or "OpsMind Sheet").strip()[:200]
+                tool_slug = "GOOGLESHEETS_CREATE_GOOGLE_SHEET1"
+                comp_args: dict[str, Any] = {"title": title}
+            elif action_type in ("sheets.append_row", "sheets.update_range"):
+                spreadsheet_id = str(config.get("spreadsheet_id") or "").strip()
+                if not spreadsheet_id:
+                    raise ActionError(f"{action_type} requires 'spreadsheet_id'.")
+                sheet_name = str(config.get("worksheet_name") or config.get("sheet_name") or "Sheet1").strip()
+                raw_values = config.get("values") or config.get("row")
+                if not raw_values:
+                    body_val = str(config.get("body") or cls._latest_agent_text(context) or "OpsMind entry")
+                    raw_values = [[body_val]]
+                elif isinstance(raw_values, list) and raw_values and not isinstance(raw_values[0], list):
+                    raw_values = [raw_values]
+                tool_slug = "GOOGLESHEETS_BATCH_UPDATE"
+                comp_args = {
+                    "spreadsheet_id": spreadsheet_id,
+                    "sheet_name": sheet_name,
+                    "values": raw_values,
+                }
+            else:
+                raise ActionError(f"Unsupported Google Sheets Composio action: {action_type}")
+
+            comp_res = composio_service.execute_tool(
+                user_id=scoped_uid,
+                tool_slug=tool_slug,
+                arguments=comp_args,
+            )
+            inner_resp = (
+                comp_res.get("response")
+                if isinstance(comp_res, dict) and isinstance(comp_res.get("response"), dict)
+                else {}
+            )
+            if isinstance(comp_res, dict) and (
+                comp_res.get("result_type") == "failed"
+                or comp_res.get("successful") is False
+                or comp_res.get("error")
+                or inner_resp.get("successful") is False
+                or inner_resp.get("error")
+            ):
+                err_data = inner_resp.get("data") if isinstance(inner_resp.get("data"), dict) else {}
+                err_msg = (
+                    comp_res.get("error")
+                    or inner_resp.get("error")
+                    or err_data.get("message")
+                    or str(comp_res)
+                )
+                raise ActionError(f"Google Sheets (Composio) error: {err_msg}")
+            comp_data = inner_resp.get("data") if isinstance(inner_resp.get("data"), dict) else {}
+            ext_id = str(
+                comp_data.get("spreadsheetId")
+                or comp_data.get("id")
+                or f"composio_sheets_{uuid.uuid4().hex[:10]}"
+            )
+            return conn.id, ext_id, {
+                "ok": True,
+                "id": ext_id,
+                "spreadsheet_id": ext_id,
+                "composio": comp_res,
+            }
 
         connector = _build_sheets_connector()
 
@@ -445,12 +567,35 @@ class ActionDispatcher:
         return conn.id, ext_ref, result_data
 
     @classmethod
+    def _recover_email_from_context(cls, context: dict[str, Any] | None) -> str:
+        if not isinstance(context, dict):
+            return ""
+        trig = context.get("trigger") if isinstance(context.get("trigger"), dict) else {}
+        email_re = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+        for candidate in (
+            trig.get("body"),
+            context.get("body"),
+            trig.get("subject"),
+            context.get("subject"),
+            trig.get("from_email"),
+            trig.get("sender"),
+            context.get("from_email"),
+            context.get("sender"),
+        ):
+            if candidate:
+                m = email_re.search(str(candidate))
+                if m:
+                    return m.group(0).strip()
+        return ""
+
+    @classmethod
     def _run_hubspot(
         cls,
         db: Session,
         tenant_id: uuid.UUID,
         action_type: str,
         config: dict[str, Any],
+        context: dict[str, Any] | None = None,
         department_id: uuid.UUID | None = None,
     ) -> tuple[uuid.UUID, str, dict[str, Any]]:
         explicit_cid = (
@@ -474,6 +619,92 @@ class ActionDispatcher:
         token = token_dict.get("access_token")
         if not token:
             raise ActionError("HubSpot connection has no access token. Reconnect HubSpot.")
+
+        if str(token).startswith("composio_"):
+            from app.services import composio_service
+
+            if not composio_service.is_composio_configured():
+                raise ActionError("HubSpot Composio connection requires COMPOSIO_API_KEY.")
+            scoped_uid = (
+                f"{tenant_id}:dept:{department_id}" if department_id else str(tenant_id)
+            )
+            if action_type == "hubspot.create_contact":
+                email = str(config.get("email") or "").strip()
+                if not email or "@" not in email or email.startswith("[") or email.startswith("<"):
+                    recovered = cls._recover_email_from_context(context)
+                    if recovered:
+                        email = recovered
+                if not email or "@" not in email:
+                    raise ActionError("hubspot.create_contact requires a valid 'email'.")
+                comp_args: dict[str, Any] = {"email": email}
+                for key in ("firstname", "lastname", "company"):
+                    val = str(config.get(key) or "").strip()
+                    if val and not val.startswith("[") and not val.startswith("<"):
+                        comp_args[key] = val
+                tool_slug = "HUBSPOT_CREATE_CONTACT"
+            elif action_type == "hubspot.create_ticket":
+                comp_args = {
+                    "subject": str(config.get("subject") or "Support Ticket"),
+                    "content": str(config.get("content") or config.get("description") or ""),
+                    "hs_pipeline_stage": str(config.get("stage") or "1"),
+                    "hs_ticket_priority": str(config.get("priority") or "MEDIUM").upper(),
+                }
+                tool_slug = "HUBSPOT_CREATE_TICKET"
+            elif action_type == "hubspot.update_ticket":
+                ticket_id = str(config.get("ticket_id") or "").strip()
+                if not ticket_id:
+                    raise ActionError("hubspot.update_ticket requires 'ticket_id'.")
+                comp_args = {
+                    "ticket_id": ticket_id,
+                    **{
+                        k: v
+                        for k, v in config.items()
+                        if k not in ("ticket_id", "connection_id", "idempotency_key", "provider")
+                        and v is not None
+                    },
+                }
+                tool_slug = "HUBSPOT_UPDATE_TICKET"
+            else:
+                raise ActionError(f"Unsupported HubSpot action: {action_type}")
+
+            comp_res = composio_service.execute_tool(
+                user_id=scoped_uid,
+                tool_slug=tool_slug,
+                arguments=comp_args,
+            )
+            inner_resp = comp_res.get("response") if isinstance(comp_res, dict) and isinstance(comp_res.get("response"), dict) else {}
+            if isinstance(comp_res, dict) and (
+                comp_res.get("result_type") == "failed"
+                or comp_res.get("successful") is False
+                or comp_res.get("error")
+                or inner_resp.get("successful") is False
+                or inner_resp.get("error")
+            ):
+                err_data = inner_resp.get("data") if isinstance(inner_resp.get("data"), dict) else {}
+                err_msg = (
+                    comp_res.get("error")
+                    or inner_resp.get("error")
+                    or err_data.get("message")
+                    or err_data.get("http_error")
+                    or str(comp_res)
+                )
+                raise ActionError(f"HubSpot (Composio) error: {err_msg}")
+            comp_data = (
+                inner_resp.get("data")
+                if isinstance(inner_resp.get("data"), dict)
+                else (comp_res.get("data") if isinstance(comp_res, dict) and isinstance(comp_res.get("data"), dict) else {})
+            )
+            ext_id = str(
+                comp_data.get("id")
+                or (comp_data.get("result", {}).get("id") if isinstance(comp_data.get("result"), dict) else "")
+                or f"composio_hubspot_{uuid.uuid4().hex[:12]}"
+            )
+            return conn.id, ext_id, {
+                "ok": True,
+                "id": ext_id,
+                "properties": comp_data.get("properties") or comp_args,
+                "composio": comp_res,
+            }
 
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
         if action_type == "hubspot.create_ticket":
@@ -534,6 +765,7 @@ class ActionDispatcher:
         tenant_id: uuid.UUID,
         action_type: str,
         config: dict[str, Any],
+        context: dict[str, Any] | None = None,
         department_id: uuid.UUID | None = None,
     ) -> tuple[uuid.UUID, str, dict[str, Any]]:
         if action_type != "zoho_books.create_bill":
@@ -561,28 +793,301 @@ class ActionDispatcher:
             raise ActionError("Zoho Books connection has no access token.")
 
         connector = _build_zoho_connector()
-        payload = {
-            "vendor_id": config.get("vendor_id"),
-            "bill_number": config.get("bill_number") or config.get("invoice_number"),
+        org_id = config.get("organization_id")
+        if not org_id and conn.external_account_id and str(conn.external_account_id).isdigit():
+            org_id = str(conn.external_account_id)
+
+        raw_vendor_id = config.get("vendor_id")
+        vendor_id: str | None = (
+            str(raw_vendor_id).strip()
+            if raw_vendor_id is not None and str(raw_vendor_id).strip().isdigit()
+            else None
+        )
+        vendor_name_raw = str(
+            config.get("vendor_name")
+            or (raw_vendor_id if raw_vendor_id and not str(raw_vendor_id).strip().isdigit() else "")
+            or ""
+        ).strip()
+        vendor_email: str | None = str(config.get("vendor_email") or "").strip() or None
+        if isinstance(context, dict):
+            trig = context.get("trigger") if isinstance(context.get("trigger"), dict) else {}
+            if not vendor_email and trig.get("from_email"):
+                vendor_email = str(trig.get("from_email")).strip() or None
+            if not vendor_name_raw and vendor_email and "@" in vendor_email:
+                domain = vendor_email.split("@", 1)[1].split(".", 1)[0]
+                if domain and domain.lower() not in ("gmail", "yahoo", "outlook", "hotmail", "icloud"):
+                    vendor_name_raw = domain.replace("-", " ").replace("_", " ").title()
+        vendor_hint = vendor_name_raw.lower()
+        ctx_blob = ""
+        if isinstance(context, dict):
+            trig = context.get("trigger") if isinstance(context.get("trigger"), dict) else {}
+            ctx_blob = " ".join(
+                str(v)
+                for v in (
+                    trig.get("subject"),
+                    trig.get("body"),
+                    trig.get("from_email"),
+                    context.get("subject"),
+                    context.get("body"),
+                )
+                if v
+            ).lower()
+
+        bill_number = config.get("bill_number") or config.get("invoice_number")
+        line_items = config.get("line_items") or [
+            {
+                "name": config.get("description") or (f"Supplier Bill {bill_number}" if bill_number else "Supplier Bill"),
+                "rate": float(config.get("total_amount") or 0),
+                "quantity": 1,
+            }
+        ]
+        if config.get("account_id") and isinstance(line_items, list):
+            for item in line_items:
+                if isinstance(item, dict) and not item.get("account_id"):
+                    item["account_id"] = str(config["account_id"])
+
+        payload: dict[str, Any] = {
+            "vendor_id": vendor_id,
+            "bill_number": bill_number,
             "date": config.get("date"),
             "due_date": config.get("due_date"),
-            "line_items": config.get("line_items") or [
-                {
-                    "name": config.get("description") or "Supplier Bill",
-                    "rate": float(config.get("total_amount") or 0),
-                    "quantity": 1,
-                }
-            ],
+            "line_items": line_items,
         }
         payload = {k: v for k, v in payload.items() if v is not None}
 
+        def _pick_vendor_id(vendors: list[dict[str, Any]]) -> str | None:
+            active = [v for v in vendors if str(v.get("status") or "active").lower() == "active"]
+            pool = active or vendors
+            if not pool:
+                return None
+
+            def _vendor_tokens(v: dict[str, Any]) -> tuple[str, ...]:
+                return tuple(
+                    s
+                    for s in (
+                        str(v.get("contact_name") or "").strip().lower(),
+                        str(v.get("company_name") or "").strip().lower(),
+                        str(v.get("email") or "").strip().lower(),
+                    )
+                    if s
+                )
+
+            if vendor_hint:
+                for v in pool:
+                    names = _vendor_tokens(v)
+                    if any(vendor_hint in n or n in vendor_hint for n in names):
+                        if v.get("contact_id"):
+                            return str(v["contact_id"])
+            if ctx_blob:
+                for v in pool:
+                    names = _vendor_tokens(v)
+                    if any(n in ctx_blob for n in names):
+                        if v.get("contact_id"):
+                            return str(v["contact_id"])
+            if not vendor_hint and not ctx_blob and len(pool) == 1:
+                first_id = pool[0].get("contact_id")
+                return str(first_id) if first_id else None
+            return None
+
+        def _missing_vendor_error() -> ActionError:
+            wanted = str(config.get("vendor_name") or "").strip()
+            if wanted:
+                return ActionError(
+                    f"Vendor '{wanted}' was not found in Zoho Books. "
+                    "Add this vendor under Purchases -> Vendors before creating a bill "
+                    "(refusing to assign the bill to an unrelated vendor)."
+                )
+            return ActionError(
+                "No matching vendor found in Zoho Books for this invoice. "
+                "Add the vendor under Purchases -> Vendors or specify vendor_name/vendor_id."
+            )
+
+        if tokens.access_token.startswith("composio_"):
+            from app.services import composio_service
+
+            if not composio_service.is_composio_configured():
+                raise ActionError("Zoho Books Composio connection requires COMPOSIO_API_KEY.")
+            eff_dept_id = conn.department_id or department_id
+            scoped_uid = (
+                f"{tenant_id}:dept:{eff_dept_id}" if eff_dept_id else str(tenant_id)
+            )
+            if not org_id:
+                orgs_res = composio_service.execute_tool(
+                    user_id=scoped_uid,
+                    tool_slug="ZOHO_BOOKS_LIST_ORGANIZATIONS",
+                    arguments={},
+                )
+                orgs_resp = orgs_res.get("response") or {}
+                orgs_data = orgs_resp.get("data") if isinstance(orgs_resp.get("data"), dict) else {}
+                orgs = orgs_data.get("organizations") or []
+                if not orgs or not isinstance(orgs, list):
+                    err = orgs_resp.get("error") or orgs_data.get("message") or "no organizations found"
+                    raise ActionError(f"Could not resolve Zoho Books organization: {err}")
+                org_id = str(orgs[0].get("organization_id") or "")
+                if not org_id:
+                    raise ActionError("Zoho Books organization_id missing from organizations list.")
+
+            resolved_vid = payload.get("vendor_id")
+            if not resolved_vid:
+                contacts_res = composio_service.execute_tool(
+                    user_id=scoped_uid,
+                    tool_slug="ZOHO_BOOKS_LIST_CONTACTS",
+                    arguments={"organization_id": org_id, "contact_type": "vendor"},
+                )
+                contacts_resp = contacts_res.get("response") or {}
+                contacts_data = contacts_resp.get("data") if isinstance(contacts_resp.get("data"), dict) else {}
+                vendors = contacts_data.get("contacts") or []
+                resolved_vid = _pick_vendor_id(vendors if isinstance(vendors, list) else [])
+                if not resolved_vid and vendor_name_raw:
+                    create_args: dict[str, Any] = {
+                        "organization_id": org_id,
+                        "contact_name": vendor_name_raw,
+                        "company_name": vendor_name_raw,
+                        "contact_type": "vendor",
+                    }
+                    if vendor_email:
+                        create_args["contact_persons"] = [
+                            {"email": vendor_email, "is_primary_contact": True}
+                        ]
+                    created_res = composio_service.execute_tool(
+                        user_id=scoped_uid,
+                        tool_slug="ZOHO_BOOKS_CREATE_CONTACT",
+                        arguments=create_args,
+                    )
+                    created_resp = created_res.get("response") or {}
+                    created_data = (
+                        created_resp.get("data") if isinstance(created_resp.get("data"), dict) else {}
+                    )
+                    contact_obj = (
+                        created_data.get("contact")
+                        if isinstance(created_data.get("contact"), dict)
+                        else created_data
+                    )
+                    new_cid = (contact_obj or {}).get("contact_id")
+                    if new_cid:
+                        resolved_vid = str(new_cid)
+                    else:
+                        err = (
+                            created_resp.get("error")
+                            or created_data.get("message")
+                            or "could not create vendor"
+                        )
+                        raise ActionError(
+                            f"Vendor '{vendor_name_raw}' not found and auto-create failed: {err}"
+                        )
+                if not resolved_vid:
+                    raise _missing_vendor_error()
+
+            needs_account = isinstance(line_items, list) and any(
+                isinstance(it, dict) and not it.get("account_id") and not it.get("item_id")
+                for it in line_items
+            )
+            if needs_account:
+                coa_res = composio_service.execute_tool(
+                    user_id=scoped_uid,
+                    tool_slug="ZOHO_BOOKS_LIST_CHART_OF_ACCOUNTS",
+                    arguments={"organization_id": org_id, "filter_by": "AccountType.Expense"},
+                )
+                coa_resp = coa_res.get("response") or {}
+                coa_data = coa_resp.get("data") if isinstance(coa_resp.get("data"), dict) else {}
+                accounts = coa_data.get("chartofaccounts") or coa_data.get("accounts") or []
+                if not accounts:
+                    coa_res = composio_service.execute_tool(
+                        user_id=scoped_uid,
+                        tool_slug="ZOHO_BOOKS_LIST_CHART_OF_ACCOUNTS",
+                        arguments={"organization_id": org_id},
+                    )
+                    coa_resp = coa_res.get("response") or {}
+                    coa_data = coa_resp.get("data") if isinstance(coa_resp.get("data"), dict) else {}
+                    accounts = coa_data.get("chartofaccounts") or coa_data.get("accounts") or []
+                resolved_acct_id: str | None = None
+                if isinstance(accounts, list) and accounts:
+                    active_accts = [a for a in accounts if isinstance(a, dict) and a.get("is_active", True)]
+                    pool_accts = active_accts or [a for a in accounts if isinstance(a, dict)]
+                    expense_types = {"expense", "cost_of_goods_sold", "other_expense"}
+                    expense_accts = [
+                        a for a in pool_accts
+                        if str(a.get("account_type") or "").lower() in expense_types
+                    ]
+                    chosen_pool = expense_accts or pool_accts
+                    for a in chosen_pool:
+                        if a.get("account_id"):
+                            resolved_acct_id = str(a["account_id"])
+                            break
+                if resolved_acct_id:
+                    for it in line_items:
+                        if isinstance(it, dict) and not it.get("account_id") and not it.get("item_id"):
+                            it["account_id"] = resolved_acct_id
+
+            bill_args: dict[str, Any] = {
+                "organization_id": org_id,
+                "vendor_id": resolved_vid,
+                "bill_number": str(bill_number or f"BILL-{uuid.uuid4().hex[:6].upper()}"),
+                "line_items": line_items,
+            }
+            if config.get("date"):
+                bill_args["date"] = str(config["date"])
+            if config.get("due_date"):
+                bill_args["due_date"] = str(config["due_date"])
+
+            comp_res = composio_service.execute_tool(
+                user_id=scoped_uid,
+                tool_slug="ZOHO_BOOKS_CREATE_BILL",
+                arguments=bill_args,
+            )
+            resp_obj = comp_res.get("response") or {}
+            if resp_obj.get("successful") is False or resp_obj.get("error"):
+                err_msg = (
+                    resp_obj.get("error")
+                    or (resp_obj.get("data") or {}).get("message")
+                    or "Zoho Books create_bill failed"
+                )
+                raise ActionError(f"Zoho Books (Composio) error: {err_msg}")
+            data_obj = resp_obj.get("data") if isinstance(resp_obj.get("data"), dict) else {}
+            bill_obj = data_obj.get("bill") if isinstance(data_obj.get("bill"), dict) else data_obj
+            ext_ref = str(
+                (bill_obj or {}).get("bill_id")
+                or (bill_obj or {}).get("bill_number")
+                or bill_args["bill_number"]
+            )
+            return conn.id, ext_ref, {"ok": True, "bill": bill_obj, "composio": comp_res}
+
         async def _call(tok: TokenSet) -> dict[str, Any]:
+            bill_payload = dict(payload)
+            if not bill_payload.get("vendor_id"):
+                try:
+                    vendors = await connector.list_vendors(tok, organization_id=org_id)
+                except (TokenExpired, RateLimited):
+                    raise
+                except ConnectorError:
+                    vendors = None
+                if vendors is not None:
+                    resolved_vid = _pick_vendor_id(vendors)
+                    if not resolved_vid and vendor_name_raw:
+                        created = await connector.create_vendor(
+                            tok,
+                            organization_id=org_id,
+                            contact_name=vendor_name_raw,
+                            email=vendor_email,
+                        )
+                        contact_obj = (
+                            created.get("contact")
+                            if isinstance(created.get("contact"), dict)
+                            else created
+                        )
+                        new_cid = (contact_obj or {}).get("contact_id")
+                        if new_cid:
+                            resolved_vid = str(new_cid)
+                    if not resolved_vid:
+                        raise _missing_vendor_error()
+                    bill_payload["vendor_id"] = resolved_vid
+
             for attempt in range(2):
                 try:
                     return await connector.create_bill(
                         tok,
-                        organization_id=config.get("organization_id"),
-                        bill_data=payload,
+                        organization_id=org_id,
+                        bill_data=bill_payload,
                     )
                 except RateLimited as exc:
                     if attempt == 0:
@@ -625,6 +1130,7 @@ class ActionDispatcher:
         tenant_id: uuid.UUID,
         action_type: str,
         config: dict[str, Any],
+        context: dict[str, Any] | None = None,
         department_id: uuid.UUID | None = None,
     ) -> tuple[uuid.UUID, str, dict[str, Any]]:
         if action_type != "google_calendar.create_event":
@@ -639,13 +1145,115 @@ class ActionDispatcher:
         access_token = token_dict.get("access_token")
         if not access_token:
             raise ActionError("Google Calendar connection has no access token.")
+
+        from datetime import timedelta
+
+        default_start_dt = (datetime.now(UTC) + timedelta(days=1)).replace(
+            hour=15, minute=0, second=0, microsecond=0
+        )
+        default_end_dt = default_start_dt + timedelta(minutes=30)
+
         calendar_id = str(config.get("calendar_id") or "primary")
-        summary = str(config.get("summary") or config.get("title") or "OpsMind Meeting")
-        start = config.get("start") or {"dateTime": config.get("start_time") or "2026-11-20T10:00:00Z"}
-        end = config.get("end") or {"dateTime": config.get("end_time") or "2026-11-20T10:30:00Z"}
+        summary = str(
+            config.get("summary")
+            or config.get("title")
+            or config.get("body")
+            or "OpsMind Demo Meeting"
+        ).strip()[:200]
+        description = str(
+            config.get("description")
+            or cls._latest_agent_text(context or {})
+            or ""
+        ).strip()
+
+        if str(access_token).startswith("composio_"):
+            from app.services import composio_service
+
+            if not composio_service.is_composio_configured():
+                raise ActionError("Google Calendar Composio connection requires COMPOSIO_API_KEY.")
+            scoped_uid = (
+                f"{tenant_id}:dept:{department_id}" if department_id else str(tenant_id)
+            )
+            raw_start = (
+                (config.get("start") or {}).get("dateTime")
+                if isinstance(config.get("start"), dict)
+                else (config.get("start_datetime") or config.get("start_time"))
+            )
+            start_iso = (
+                str(raw_start).rstrip("Z")[:19]
+                if raw_start
+                else default_start_dt.strftime("%Y-%m-%dT%H:%M:%S")
+            )
+            comp_args: dict[str, Any] = {
+                "calendar_id": calendar_id,
+                "summary": summary,
+                "start_datetime": start_iso,
+                "event_duration_minutes": 30,
+                "timezone": str(config.get("timezone") or "UTC"),
+            }
+            if description:
+                comp_args["description"] = description[:2000]
+            attendees = config.get("attendees")
+            if not attendees:
+                recovered_email = cls._recover_email_from_context(context)
+                if recovered_email:
+                    attendees = [recovered_email]
+            if attendees:
+                comp_args["attendees"] = (
+                    [
+                        a.get("email") if isinstance(a, dict) else str(a)
+                        for a in attendees
+                        if (a.get("email") if isinstance(a, dict) else a)
+                    ]
+                    if isinstance(attendees, list)
+                    else [str(attendees)]
+                )
+
+            comp_res = composio_service.execute_tool(
+                user_id=scoped_uid,
+                tool_slug="GOOGLECALENDAR_CREATE_EVENT",
+                arguments=comp_args,
+            )
+            inner_resp = (
+                comp_res.get("response")
+                if isinstance(comp_res, dict) and isinstance(comp_res.get("response"), dict)
+                else {}
+            )
+            if isinstance(comp_res, dict) and (
+                comp_res.get("result_type") == "failed"
+                or comp_res.get("successful") is False
+                or comp_res.get("error")
+                or inner_resp.get("successful") is False
+                or inner_resp.get("error")
+            ):
+                err_data = inner_resp.get("data") if isinstance(inner_resp.get("data"), dict) else {}
+                err_msg = (
+                    comp_res.get("error")
+                    or inner_resp.get("error")
+                    or err_data.get("message")
+                    or str(comp_res)
+                )
+                raise ActionError(f"Google Calendar (Composio) error: {err_msg}")
+            comp_data = (
+                inner_resp.get("data")
+                if isinstance(inner_resp.get("data"), dict)
+                else {}
+            )
+            ext_id = str(comp_data.get("id") or f"composio_gcal_{uuid.uuid4().hex[:10]}")
+            return conn.id, ext_id, {
+                "ok": True,
+                "id": ext_id,
+                "summary": summary,
+                "start_datetime": start_iso,
+                "htmlLink": comp_data.get("htmlLink"),
+                "composio": comp_res,
+            }
+
+        start = config.get("start") or {"dateTime": config.get("start_time") or default_start_dt.isoformat()}
+        end = config.get("end") or {"dateTime": config.get("end_time") or default_end_dt.isoformat()}
         body: dict[str, Any] = {"summary": summary, "start": start, "end": end}
-        if config.get("description"):
-            body["description"] = str(config["description"])
+        if description:
+            body["description"] = description
         if config.get("attendees"):
             body["attendees"] = config["attendees"]
 
@@ -704,13 +1312,6 @@ class ActionDispatcher:
         ext_id = str(data.get("id") or f"gdrive_{uuid.uuid4().hex[:10]}")
         return conn.id, ext_id, {"ok": True, "id": ext_id, "name": data.get("name") or name}
 
-    _STRIPE_MONEY_MOVING_ACTIONS = frozenset({
-        "stripe.create_charge",
-        "stripe.create_refund",
-        "stripe.create_payout",
-        "stripe.create_transfer",
-    })
-
     _APPROVED_COMPOSIO_TOOLKIT_PREFIXES = frozenset({
         "GMAIL_",
         "GOOGLEDRIVE_",
@@ -718,105 +1319,38 @@ class ActionDispatcher:
         "GOOGLESHEETS_",
         "SLACK_",
         "HUBSPOT_",
-        "STRIPE_",
     })
 
-    _STRIPE_MONEY_MOVING_KEYWORDS = (
-        "CHARGE",
-        "REFUND",
-        "PAYOUT",
-        "TRANSFER",
-        "PAYMENT",
-        "PAY_INVOICE",
-        "CAPTURE",
-    )
+    _DESTRUCTIVE_COMPOSIO_VERBS = ("DELETE", "TRASH", "REMOVE", "PURGE", "DESTROY", "ERASE", "EMPTY")
 
-    _STRIPE_ENDPOINTS = {
-        "stripe.create_charge": "charges",
-        "stripe.create_refund": "refunds",
-        "stripe.create_payout": "payouts",
-        "stripe.create_transfer": "transfers",
+    @classmethod
+    def is_composio_tool_destructive(cls, tool_slug: str) -> bool:
+        words = set((tool_slug or "").strip().upper().split("_"))
+        return any(verb in words for verb in cls._DESTRUCTIVE_COMPOSIO_VERBS)
+
+    _COMPOSIO_PREFIX_TO_PROVIDER = {
+        "GMAIL_": "gmail",
+        "GOOGLEDRIVE_": "google_drive",
+        "GOOGLECALENDAR_": "google_calendar",
+        "GOOGLESHEETS_": "google_sheets",
+        "SLACK_": "slack",
+        "HUBSPOT_": "hubspot",
     }
+
+    @classmethod
+    def composio_provider_for_tool(cls, tool_slug: str) -> str | None:
+        upper = (tool_slug or "").strip().upper()
+        for prefix, provider in cls._COMPOSIO_PREFIX_TO_PROVIDER.items():
+            if upper.startswith(prefix):
+                return provider
+        return None
 
     @classmethod
     def is_composio_tool_allowed(cls, tool_slug: str) -> bool:
         upper = (tool_slug or "").strip().upper()
-        return any(upper.startswith(prefix) for prefix in cls._APPROVED_COMPOSIO_TOOLKIT_PREFIXES)
-
-    @classmethod
-    def is_composio_money_moving(cls, tool_slug: str) -> bool:
-        upper = (tool_slug or "").strip().upper()
-        if not upper.startswith("STRIPE_"):
+        if cls.is_composio_tool_destructive(upper):
             return False
-        return any(kw in upper for kw in cls._STRIPE_MONEY_MOVING_KEYWORDS)
-
-    @classmethod
-    def _has_human_approval(cls, db: Session, tenant_id: uuid.UUID, run_id: uuid.UUID) -> bool:
-        approved_review = db.scalar(
-            select(ReviewTask.id).where(
-                ReviewTask.tenant_id == tenant_id,
-                ReviewTask.run_id == run_id,
-                ReviewTask.status == ReviewTaskStatus.APPROVED,
-            )
-        )
-        if approved_review is not None:
-            return True
-        approved_wf = db.scalar(
-            select(WorkflowApproval.id).where(
-                WorkflowApproval.tenant_id == tenant_id,
-                WorkflowApproval.run_id == run_id,
-                WorkflowApproval.status == WorkflowApprovalStatus.APPROVED,
-            )
-        )
-        return approved_wf is not None
-
-    @classmethod
-    def _run_stripe(
-        cls,
-        db: Session,
-        tenant_id: uuid.UUID,
-        run_id: uuid.UUID,
-        action_type: str,
-        config: dict[str, Any],
-        department_id: uuid.UUID | None = None,
-    ) -> tuple[uuid.UUID, str, dict[str, Any]]:
-        if action_type not in cls._STRIPE_ENDPOINTS:
-            raise ActionError(f"Unsupported Stripe action: {action_type}")
-        if action_type in cls._STRIPE_MONEY_MOVING_ACTIONS and not cls._has_human_approval(
-            db, tenant_id, run_id
-        ):
-            raise ActionError(
-                "Money-moving Stripe action requires an approved ReviewTask or WorkflowApproval and cannot run from an Agent/AI-only path."
-            )
-
-        conn = cls._active_connection(db, tenant_id, "stripe", department_id=department_id)
-        if conn is None:
-            scope_label = f"department {department_id}" if department_id else "company-wide scope"
-            raise ActionError(
-                f"No authorized Stripe connection found for {scope_label}. Cross-department fallback is prohibited."
-            )
-        token_dict = _decrypt_connection_tokens(conn, "Stripe")
-        access_token = token_dict.get("access_token")
-        if not access_token:
-            raise ActionError("Stripe connection has no access token.")
-
-        endpoint = cls._STRIPE_ENDPOINTS[action_type]
-        form_data = {
-            k: str(v)
-            for k, v in config.items()
-            if k not in ("idempotency_key", "provider", "connection_id") and v is not None
-        }
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(
-                f"https://api.stripe.com/v1/{endpoint}",
-                headers={"Authorization": f"Bearer {access_token}"},
-                data=form_data,
-            )
-        if resp.status_code >= 400:
-            raise ActionError(f"Stripe API error ({resp.status_code}): {resp.text[:200]}")
-        data = resp.json() if resp.content else {}
-        ext_id = str(data.get("id") or f"stripe_{uuid.uuid4().hex[:10]}")
-        return conn.id, ext_id, {"ok": True, "id": ext_id, "status": data.get("status")}
+        return any(upper.startswith(prefix) for prefix in cls._APPROVED_COMPOSIO_TOOLKIT_PREFIXES)
 
     @classmethod
     def dispatch(
@@ -830,7 +1364,6 @@ class ActionDispatcher:
         context: dict[str, Any],
         department_id: uuid.UUID | None = None,
     ) -> ActionResult:
-        """Executes an action node and records its audit log idempotently."""
         idempotency_key = (
             config.get("idempotency_key")
             or f"{run_id}:{run_step_id or 'step'}:{action_type}"
@@ -869,11 +1402,7 @@ class ActionDispatcher:
                         else (
                             "google_drive"
                             if action_type.startswith("google_drive.")
-                            else (
-                                "stripe"
-                                if action_type.startswith("stripe.")
-                                else ("slack" if "slack" in action_type else "email")
-                            )
+                            else ("slack" if "slack" in action_type else "email")
                         )
                     )
                 )
@@ -897,23 +1426,19 @@ class ActionDispatcher:
                 )
             elif provider == "hubspot":
                 connection_id, external_ref, response_payload = cls._run_hubspot(
-                    db, tenant_id, action_type, config, department_id=department_id
+                    db, tenant_id, action_type, config, context=context, department_id=department_id
                 )
             elif provider == "zoho_books":
                 connection_id, external_ref, response_payload = cls._run_zoho_books(
-                    db, tenant_id, action_type, config, department_id=department_id
+                    db, tenant_id, action_type, config, context=context, department_id=department_id
                 )
             elif provider == "google_calendar":
                 connection_id, external_ref, response_payload = cls._run_google_calendar(
-                    db, tenant_id, action_type, config, department_id=department_id
+                    db, tenant_id, action_type, config, context=context, department_id=department_id
                 )
             elif provider == "google_drive":
                 connection_id, external_ref, response_payload = cls._run_google_drive(
                     db, tenant_id, action_type, config, department_id=department_id
-                )
-            elif provider == "stripe":
-                connection_id, external_ref, response_payload = cls._run_stripe(
-                    db, tenant_id, run_id, action_type, config, department_id=department_id
                 )
             elif provider in ("email", "gmail"):
                 connection_id, external_ref, response_payload = cls._run_email(
@@ -979,7 +1504,6 @@ class ActionDispatcher:
         run_id: uuid.UUID | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        """Execute an allowlisted Composio tool with money-moving approval gate, idempotency, and audit logging."""
         from app.db.models.audit_log import AuditLog
         from app.services import composio_service
 
@@ -989,22 +1513,28 @@ class ActionDispatcher:
                 f"Composio tool '{clean_slug}' is not in the approved provider allowlist."
             )
 
-        if cls.is_composio_money_moving(clean_slug):
-            if run_id is None or not cls._has_human_approval(db, tenant_id, run_id):
-                raise ActionError(
-                    "Money-moving Stripe tool requires an approved ReviewTask or WorkflowApproval for run_id."
-                )
+        provider = cls.composio_provider_for_tool(clean_slug)
+        if provider is None or cls._active_connection(db, tenant_id, provider, department_id=department_id) is None:
+            scope_label = f"department {department_id}" if department_id else "company-wide scope"
+            raise ActionError(
+                f"No active {provider or 'provider'} connection for {scope_label}; connect it before running this tool."
+            )
 
         scope_user_id = f"{tenant_id}:dept:{department_id}" if department_id else str(tenant_id)
         action_type = f"composio.{clean_slug.lower()}"
         now = datetime.now(UTC)
 
         existing_log: ActionLog | None = None
-        eff_idem_key = idempotency_key or (f"{run_id}:composio:{clean_slug}" if run_id else None)
+        eff_idem_key = (
+            f"composio:{department_id or 'company'}:{run_id}:{idempotency_key or clean_slug}"[:255]
+            if run_id
+            else None
+        )
         if run_id is not None and eff_idem_key:
             existing_log = db.scalar(
                 select(ActionLog).where(
                     ActionLog.tenant_id == tenant_id,
+                    ActionLog.run_id == run_id,
                     ActionLog.idempotency_key == eff_idem_key,
                 )
             )
@@ -1075,7 +1605,11 @@ class ActionDispatcher:
                     action="composio.tool_executed",
                     entity_type="connection",
                     entity_id=str(department_id) if department_id else None,
-                    details={"tool_slug": clean_slug, "department_id": str(department_id) if department_id else None},
+                    details={
+                        "tool_slug": clean_slug,
+                        "department_id": str(department_id) if department_id else None,
+                        "arguments": redact_payload(arguments or {}),
+                    },
                 )
             )
         db.flush()

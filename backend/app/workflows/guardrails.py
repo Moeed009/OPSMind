@@ -46,7 +46,6 @@ EMAIL_PATTERN = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,7}\
 PHONE_PATTERN = re.compile(r"\b(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b")
 
 def _luhn_checksum_valid(number_str: str) -> bool:
-    """Verifies credit card numbers via the Luhn formula to avoid false positives."""
     digits = [int(c) for c in number_str if c.isdigit()]
     if len(digits) < 13 or len(digits) > 19:
         return False
@@ -87,11 +86,9 @@ class GuardrailResult:
     details: dict[str, Any] = field(default_factory=dict)
 
 class EnterpriseGuardrailEngine:
-    """Multi-stage enterprise guardrail engine evaluating inputs and AI outputs against security rules."""
 
     @classmethod
     def evaluate_input(cls, raw_text: str, enable_presidio: bool = True) -> GuardrailResult:
-        """Inspects incoming user or connector text before passing it to AI models."""
         if not raw_text or not raw_text.strip():
             return GuardrailResult(passed=True, sanitized_text=raw_text)
 
@@ -172,7 +169,6 @@ class EnterpriseGuardrailEngine:
         confidence: float | None = None,
         confidence_threshold: float = 0.88,
     ) -> GuardrailResult:
-        """Inspects AI-generated content before external dispatch."""
         if not ai_response_text:
             return GuardrailResult(passed=True, sanitized_text="")
 
@@ -248,7 +244,6 @@ class EnterpriseGuardrailEngine:
         run_step_id: uuid.UUID | None = None,
         layer: str = "input",
     ) -> GuardrailEvent | None:
-        """Persists flagged guardrail interventions into the PostgreSQL guardrail_events table."""
         if not result.decision:
             return None
 

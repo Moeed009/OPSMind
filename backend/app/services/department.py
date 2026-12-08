@@ -1,4 +1,3 @@
-"""Department Management, RBAC Enforcement, Member Assignment, and Operational Dashboard Service."""
 from __future__ import annotations
 
 import re
@@ -21,6 +20,7 @@ from app.db.enums import (
     Role,
     RunStatus,
     UsageMetric,
+    WorkflowApprovalStatus,
     WorkflowVersionStatus,
 )
 from app.db.models import (
@@ -34,6 +34,7 @@ from app.db.models import (
     UsageRecord,
     User,
     Workflow,
+    WorkflowApproval,
     WorkflowVersion,
 )
 from app.schemas.department import (
@@ -44,6 +45,7 @@ from app.schemas.department import (
     DepartmentOperationalMetrics,
     DepartmentOut,
     DepartmentRunItem,
+    DepartmentSettings,
     DepartmentTemplateOut,
     DepartmentUpdate,
     DepartmentWorkflowItem,
@@ -129,12 +131,6 @@ def get_effective_department_role(
     tenant_role: Role,
     department_id: uuid.UUID,
 ) -> Role | None:
-    """Single source of truth for resolving a user's effective role inside a department.
-
-    - Tenant Owner / Admin always retain their tenant role across all departments.
-    - Other users must be assigned to the department; their effective role is
-      department_members.role if set, otherwise their tenant role.
-    """
     if is_company_admin(tenant_role):
         return tenant_role
     dm = db.scalar(
@@ -161,7 +157,6 @@ def require_department_permission(
     permission: Permission,
     require_active: bool = False,
 ) -> tuple[Department, Role]:
-    """Enforces department membership and permission via get_effective_department_role."""
     dept = db.scalar(
         select(Department).where(
             Department.tenant_id == tenant_id,
@@ -188,6 +183,12 @@ def require_department_permission(
             status.HTTP_403_FORBIDDEN,
             "Your role does not allow this action in this department",
         )
+    is_write_perm = not permission.value.endswith(".read")
+    if (require_active or is_write_perm) and dept.status == DepartmentStatus.ARCHIVED:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Cannot modify resources in an archived department; activate it first",
+        )
     if require_active and not is_company_admin(tenant_role) and dept.status != DepartmentStatus.ACTIVE:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -205,7 +206,6 @@ def check_department_access(
     department_id: uuid.UUID,
     require_write: bool = False,
 ) -> Department:
-    """Enforces tenant and department RBAC rules using get_effective_department_role."""
     dept = db.scalar(
         select(Department).where(
             Department.tenant_id == tenant_id,
@@ -228,6 +228,12 @@ def check_department_access(
             "Access denied: you are not assigned to this department",
         )
 
+    if require_write and dept.status == DepartmentStatus.ARCHIVED:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Cannot modify resources in an archived department; activate it first",
+        )
+
     if is_company_admin(role):
         return dept
 
@@ -246,6 +252,115 @@ def check_department_access(
     return dept
 
 
+def _enrich_departments_batch(
+    db: Session,
+    tenant_id: uuid.UUID,
+    depts: list[Department],
+    *,
+    user_id: uuid.UUID | None = None,
+    tenant_role: Role | None = None,
+) -> list[DepartmentOut]:
+    if not depts:
+        return []
+    dept_ids = [d.id for d in depts]
+
+    member_counts = {
+        row[0]: int(row[1] or 0)
+        for row in db.execute(
+            select(DepartmentMember.department_id, func.count(DepartmentMember.id))
+            .where(
+                DepartmentMember.tenant_id == tenant_id,
+                DepartmentMember.department_id.in_(dept_ids),
+            )
+            .group_by(DepartmentMember.department_id)
+        ).all()
+    }
+    connection_counts = {
+        row[0]: int(row[1] or 0)
+        for row in db.execute(
+            select(Connection.department_id, func.count(Connection.id))
+            .where(
+                Connection.tenant_id == tenant_id,
+                Connection.department_id.in_(dept_ids),
+                Connection.status != ConnectionStatus.REVOKED,
+            )
+            .group_by(Connection.department_id)
+        ).all()
+    }
+    workflow_counts = {
+        row[0]: int(row[1] or 0)
+        for row in db.execute(
+            select(Workflow.department_id, func.count(Workflow.id))
+            .where(
+                Workflow.tenant_id == tenant_id,
+                Workflow.department_id.in_(dept_ids),
+                Workflow.archived_at.is_(None),
+            )
+            .group_by(Workflow.department_id)
+        ).all()
+    }
+    active_wf_counts = {
+        row[0]: int(row[1] or 0)
+        for row in db.execute(
+            select(Workflow.department_id, func.count(func.distinct(Workflow.id)))
+            .join(WorkflowVersion, WorkflowVersion.workflow_id == Workflow.id)
+            .where(
+                Workflow.tenant_id == tenant_id,
+                Workflow.department_id.in_(dept_ids),
+                Workflow.archived_at.is_(None),
+                WorkflowVersion.status == WorkflowVersionStatus.PUBLISHED,
+            )
+            .group_by(Workflow.department_id)
+        ).all()
+    }
+
+    user_dept_roles: dict[uuid.UUID, DepartmentRole | None] = {}
+    if user_id is not None and tenant_role is not None and not is_company_admin(tenant_role):
+        for row in db.execute(
+            select(DepartmentMember.department_id, DepartmentMember.role).where(
+                DepartmentMember.tenant_id == tenant_id,
+                DepartmentMember.user_id == user_id,
+                DepartmentMember.department_id.in_(dept_ids),
+            )
+        ).all():
+            user_dept_roles[row[0]] = row[1]
+
+    out: list[DepartmentOut] = []
+    for dept in depts:
+        if tenant_role is not None and is_company_admin(tenant_role):
+            my_eff_role: Role | None = tenant_role
+        elif user_id is not None and tenant_role is not None and dept.id in user_dept_roles:
+            dm_role = user_dept_roles[dept.id]
+            my_eff_role = Role(dm_role.value) if dm_role is not None else tenant_role
+        else:
+            my_eff_role = None
+
+        out.append(
+            DepartmentOut(
+                id=dept.id,
+                tenant_id=dept.tenant_id,
+                name=dept.name,
+                code=dept.code,
+                description=dept.description,
+                template_key=dept.template_key,
+                department_type=dept.department_type,
+                status=dept.status,
+                settings=dept.settings or {},
+                monthly_ai_cost_cap_usd=dept.monthly_ai_cost_cap_usd,
+                timezone=dept.timezone,
+                member_count=member_counts.get(dept.id, 0),
+                connection_count=connection_counts.get(dept.id, 0),
+                workflow_count=workflow_counts.get(dept.id, 0),
+                active_workflow_count=active_wf_counts.get(dept.id, 0),
+                my_effective_role=my_eff_role,
+                created_at=dept.created_at,
+                updated_at=dept.updated_at,
+                archived_at=dept.archived_at,
+            )
+        )
+    return out
+
+
 def _enrich_department(
     db: Session,
     tenant_id: uuid.UUID,
@@ -254,80 +369,9 @@ def _enrich_department(
     user_id: uuid.UUID | None = None,
     tenant_role: Role | None = None,
 ) -> DepartmentOut:
-    member_count = int(
-        db.scalar(
-            select(func.count(DepartmentMember.id)).where(
-                DepartmentMember.tenant_id == tenant_id,
-                DepartmentMember.department_id == dept.id,
-            )
-        )
-        or 0
-    )
-    connection_count = int(
-        db.scalar(
-            select(func.count(Connection.id)).where(
-                Connection.tenant_id == tenant_id,
-                Connection.department_id == dept.id,
-                Connection.status != ConnectionStatus.REVOKED,
-            )
-        )
-        or 0
-    )
-    workflow_count = int(
-        db.scalar(
-            select(func.count(Workflow.id)).where(
-                Workflow.tenant_id == tenant_id,
-                Workflow.department_id == dept.id,
-                Workflow.archived_at.is_(None),
-            )
-        )
-        or 0
-    )
-    active_wf_count = int(
-        db.scalar(
-            select(func.count(func.distinct(Workflow.id)))
-            .join(WorkflowVersion, WorkflowVersion.workflow_id == Workflow.id)
-            .where(
-                Workflow.tenant_id == tenant_id,
-                Workflow.department_id == dept.id,
-                Workflow.archived_at.is_(None),
-                WorkflowVersion.status == WorkflowVersionStatus.PUBLISHED,
-            )
-        )
-        or 0
-    )
-    my_eff_role = (
-        get_effective_department_role(
-            db,
-            tenant_id=tenant_id,
-            user_id=user_id,
-            tenant_role=tenant_role,
-            department_id=dept.id,
-        )
-        if (user_id is not None and tenant_role is not None)
-        else None
-    )
-    return DepartmentOut(
-        id=dept.id,
-        tenant_id=dept.tenant_id,
-        name=dept.name,
-        code=dept.code,
-        description=dept.description,
-        template_key=dept.template_key,
-        department_type=dept.department_type,
-        status=dept.status,
-        settings=dept.settings or {},
-        monthly_ai_cost_cap_usd=dept.monthly_ai_cost_cap_usd,
-        timezone=dept.timezone,
-        member_count=member_count,
-        connection_count=connection_count,
-        workflow_count=workflow_count,
-        active_workflow_count=active_wf_count,
-        my_effective_role=my_eff_role,
-        created_at=dept.created_at,
-        updated_at=dept.updated_at,
-        archived_at=dept.archived_at,
-    )
+    return _enrich_departments_batch(
+        db, tenant_id, [dept], user_id=user_id, tenant_role=tenant_role
+    )[0]
 
 
 def _validate_cost_cap(db: Session, tenant_id: uuid.UUID, cap: Decimal | None) -> None:
@@ -337,7 +381,7 @@ def _validate_cost_cap(db: Session, tenant_id: uuid.UUID, cap: Decimal | None) -
     if tenant and tenant.monthly_ai_cost_cap_usd is not None:
         if cap > tenant.monthly_ai_cost_cap_usd:
             raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
                 f"Department AI cost cap (${cap:.2f}) cannot exceed company monthly entitlement (${tenant.monthly_ai_cost_cap_usd:.2f}).",
             )
 
@@ -349,6 +393,8 @@ def list_departments(
     user_id: uuid.UUID,
     role: Role,
     include_archived: bool = False,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[DepartmentOut]:
     stmt = select(Department).where(Department.tenant_id == tenant_id)
     if not include_archived:
@@ -361,11 +407,14 @@ def list_departments(
         stmt = stmt.where(Department.id.in_(assigned))
 
     stmt = stmt.order_by(Department.created_at.asc(), Department.name.asc())
-    depts = db.scalars(stmt).all()
-    return [
-        _enrich_department(db, tenant_id, d, user_id=user_id, tenant_role=role)
-        for d in depts
-    ]
+    if offset:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    depts = list(db.scalars(stmt).all())
+    return _enrich_departments_batch(
+        db, tenant_id, depts, user_id=user_id, tenant_role=role
+    )
 
 
 def create_department(
@@ -382,7 +431,14 @@ def create_department(
     tpl = DEPARTMENT_TEMPLATES.get((payload.template_key or "").lower().strip())
     code = payload.code or (tpl["code"] if tpl else _slugify_code(payload.name))
     description = payload.description if payload.description is not None else (tpl["description"] if tpl else None)
-    merged_settings = {**(tpl["default_settings"] if tpl else {}), **(payload.settings or {})}
+    raw_override = (
+        payload.settings.model_dump(exclude_unset=True)
+        if isinstance(payload.settings, DepartmentSettings)
+        else dict(payload.settings or {})
+    )
+    merged_settings = DepartmentSettings.model_validate(
+        {**(tpl["default_settings"] if tpl else {}), **raw_override}
+    ).model_dump()
 
     _validate_cost_cap(db, tenant_id, payload.monthly_ai_cost_cap_usd)
 
@@ -435,7 +491,23 @@ def create_department(
             "Department name or code conflicts with an existing department in this company.",
         ) from exc
 
-    return _enrich_department(db, tenant_id, dept)
+    db.add(
+        AuditLog(
+            tenant_id=tenant_id,
+            actor_user_id=actor_id,
+            action="department.created",
+            entity_type="department",
+            entity_id=str(dept.id),
+            details={
+                "name": dept.name,
+                "code": dept.code,
+                "department_type": dept.department_type.value,
+            },
+        )
+    )
+    db.flush()
+
+    return _enrich_department(db, tenant_id, dept, user_id=actor_id, tenant_role=actor_role)
 
 
 def update_department(
@@ -445,6 +517,7 @@ def update_department(
     actor_role: Role,
     department_id: uuid.UUID,
     payload: DepartmentUpdate,
+    actor_id: uuid.UUID | None = None,
 ) -> DepartmentOut:
     if not is_company_admin(actor_role):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only Owner or Admin can update departments")
@@ -454,7 +527,13 @@ def update_department(
     )
     if dept is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Department not found")
+    if dept.status == DepartmentStatus.ARCHIVED:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Cannot update an archived department; activate it first.",
+        )
 
+    changes: dict[str, Any] = {}
     if payload.name is not None and payload.name != dept.name:
         dup = db.scalar(
             select(Department.id).where(
@@ -468,28 +547,62 @@ def update_department(
                 status.HTTP_409_CONFLICT,
                 f"A department named '{payload.name}' already exists in this company.",
             )
+        changes["name"] = {"old": dept.name, "new": payload.name}
         dept.name = payload.name
 
-    if payload.description is not None:
+    if payload.description is not None and payload.description != dept.description:
+        changes["description"] = {"old": dept.description, "new": payload.description}
         dept.description = payload.description
-    if payload.department_type is not None:
+    if payload.department_type is not None and payload.department_type != dept.department_type:
+        changes["department_type"] = {
+            "old": dept.department_type.value,
+            "new": payload.department_type.value,
+        }
         dept.department_type = payload.department_type
     if payload.settings is not None:
-        dept.settings = payload.settings
+        patch = (
+            payload.settings.model_dump(exclude_unset=True)
+            if isinstance(payload.settings, DepartmentSettings)
+            else DepartmentSettings.model_validate(payload.settings).model_dump(exclude_unset=True)
+        )
+        merged = DepartmentSettings.model_validate({**(dept.settings or {}), **patch}).model_dump()
+        if merged != (dept.settings or {}):
+            changes["settings"] = {"old": dept.settings or {}, "new": merged}
+        dept.settings = merged
     if payload.clear_cost_cap:
+        if dept.monthly_ai_cost_cap_usd is not None:
+            changes["monthly_ai_cost_cap_usd"] = {
+                "old": str(dept.monthly_ai_cost_cap_usd),
+                "new": None,
+            }
         dept.monthly_ai_cost_cap_usd = None
     elif payload.monthly_ai_cost_cap_usd is not None:
         _validate_cost_cap(db, tenant_id, payload.monthly_ai_cost_cap_usd)
+        if payload.monthly_ai_cost_cap_usd != dept.monthly_ai_cost_cap_usd:
+            changes["monthly_ai_cost_cap_usd"] = {
+                "old": str(dept.monthly_ai_cost_cap_usd) if dept.monthly_ai_cost_cap_usd is not None else None,
+                "new": str(payload.monthly_ai_cost_cap_usd),
+            }
         dept.monthly_ai_cost_cap_usd = payload.monthly_ai_cost_cap_usd
-    if payload.timezone is not None:
+    if payload.timezone is not None and payload.timezone != dept.timezone:
+        changes["timezone"] = {"old": dept.timezone, "new": payload.timezone}
         dept.timezone = payload.timezone
 
+    db.add(
+        AuditLog(
+            tenant_id=tenant_id,
+            actor_user_id=actor_id,
+            action="department.updated",
+            entity_type="department",
+            entity_id=str(dept.id),
+            details={"changes": changes},
+        )
+    )
     db.flush()
-    return _enrich_department(db, tenant_id, dept)
+    return _enrich_department(db, tenant_id, dept, user_id=actor_id, tenant_role=actor_role)
 
 
 def _pause_department_workflows(db: Session, tenant_id: uuid.UUID, department_id: uuid.UUID) -> int:
-    """Safely pauses all published workflow versions in a department when deactivated or archived."""
     wf_ids = list(
         db.scalars(
             select(Workflow.id).where(
@@ -535,7 +648,6 @@ def pause_workflows_for_connection(
     reason: str = "connection disconnected",
     actor_id: uuid.UUID | None = None,
 ) -> list[dict[str, str]]:
-    """Pauses all published workflow versions referencing `connection_id` (trigger or node config)."""
     rows = db.execute(
         select(WorkflowVersion, Workflow)
         .join(Workflow, WorkflowVersion.workflow_id == Workflow.id)
@@ -601,6 +713,50 @@ def pause_workflows_for_connection(
     return paused
 
 
+def _cancel_department_inflight(
+    db: Session,
+    tenant_id: uuid.UUID,
+    department_id: uuid.UUID,
+    *,
+    reason: str,
+) -> tuple[int, int]:
+    now = datetime.now(UTC)
+    pending_approvals = db.scalars(
+        select(WorkflowApproval).where(
+            WorkflowApproval.tenant_id == tenant_id,
+            WorkflowApproval.department_id == department_id,
+            WorkflowApproval.status == WorkflowApprovalStatus.PENDING,
+        )
+    ).all()
+    for app in pending_approvals:
+        app.status = WorkflowApprovalStatus.EXPIRED
+        app.decided_at = now
+        if app.comment is None:
+            app.comment = reason
+
+    waiting_runs = db.scalars(
+        select(Run).where(
+            Run.tenant_id == tenant_id,
+            Run.department_id == department_id,
+            Run.status.in_(
+                [
+                    RunStatus.WAITING_APPROVAL,
+                    RunStatus.NEEDS_REVIEW,
+                    RunStatus.WAITING_TIMER,
+                ]
+            ),
+        )
+    ).all()
+    for run in waiting_runs:
+        run.status = RunStatus.CANCELLED
+        run.error = reason
+        run.finished_at = now
+
+    if pending_approvals or waiting_runs:
+        db.flush()
+    return len(pending_approvals), len(waiting_runs)
+
+
 def set_department_status(
     db: Session,
     *,
@@ -608,6 +764,7 @@ def set_department_status(
     actor_role: Role,
     department_id: uuid.UUID,
     new_status: DepartmentStatus,
+    actor_id: uuid.UUID | None = None,
 ) -> DepartmentOut:
     if not is_company_admin(actor_role):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only Owner or Admin can change department status")
@@ -618,17 +775,43 @@ def set_department_status(
     if dept is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Department not found")
 
+    old_status = dept.status
     dept.status = new_status
+    paused_workflows = 0
+    expired_approvals = 0
+    cancelled_runs = 0
     if new_status == DepartmentStatus.ARCHIVED:
         dept.archived_at = datetime.now(UTC)
-        _pause_department_workflows(db, tenant_id, department_id)
+        paused_workflows = _pause_department_workflows(db, tenant_id, department_id)
+        expired_approvals, cancelled_runs = _cancel_department_inflight(
+            db, tenant_id, department_id, reason="department archived"
+        )
     elif new_status == DepartmentStatus.INACTIVE:
-        _pause_department_workflows(db, tenant_id, department_id)
+        paused_workflows = _pause_department_workflows(db, tenant_id, department_id)
+        expired_approvals, cancelled_runs = _cancel_department_inflight(
+            db, tenant_id, department_id, reason="department deactivated"
+        )
     elif new_status == DepartmentStatus.ACTIVE:
         dept.archived_at = None
 
+    db.add(
+        AuditLog(
+            tenant_id=tenant_id,
+            actor_user_id=actor_id,
+            action="department.status_changed",
+            entity_type="department",
+            entity_id=str(dept.id),
+            details={
+                "old_status": old_status.value,
+                "new_status": new_status.value,
+                "paused_workflows": paused_workflows,
+                "expired_approvals": expired_approvals,
+                "cancelled_runs": cancelled_runs,
+            },
+        )
+    )
     db.flush()
-    return _enrich_department(db, tenant_id, dept)
+    return _enrich_department(db, tenant_id, dept, user_id=actor_id, tenant_role=actor_role)
 
 
 def list_department_members(
@@ -671,7 +854,10 @@ def list_department_members(
     out: list[DepartmentMemberOut] = []
     for r in rows:
         dept_role = r.department_role
-        eff_role = Role(dept_role.value) if dept_role is not None else r.role
+        if is_company_admin(r.role):
+            eff_role = r.role
+        else:
+            eff_role = Role(dept_role.value) if dept_role is not None else r.role
         out.append(
             DepartmentMemberOut(
                 user_id=r.user_id,
@@ -705,7 +891,7 @@ def _count_other_department_admins(
             DepartmentMember.department_id == department_id,
             DepartmentMember.user_id != exclude_user_id,
             (DepartmentMember.role == DepartmentRole.ADMIN)
-            | (DepartmentMember.role.is_(None) & (Membership.role == Role.ADMIN)),
+            | (DepartmentMember.role.is_(None) & Membership.role.in_([Role.OWNER, Role.ADMIN])),
         )
     )
     return int(count or 0)
@@ -724,6 +910,12 @@ def assign_members_to_department(
     if not is_company_admin(actor_role):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only Owner or Admin can assign department members")
 
+    from app.services.platform_guard import assert_not_super_admin
+
+    unique_uids = list(dict.fromkeys(user_ids))
+    for uid in unique_uids:
+        assert_not_super_admin(db, user_id=uid)
+
     dept = db.scalar(
         select(Department).where(Department.tenant_id == tenant_id, Department.id == department_id)
     )
@@ -732,7 +924,6 @@ def assign_members_to_department(
     if dept.status == DepartmentStatus.ARCHIVED:
         raise HTTPException(status.HTTP_409_CONFLICT, "Cannot assign members to an archived department")
 
-    unique_uids = list(dict.fromkeys(user_ids))
     company_member_uids = set(
         db.scalars(
             select(Membership.user_id).where(
@@ -763,13 +954,14 @@ def assign_members_to_department(
             "User is already assigned to this department.",
         )
 
+    resolved_role = role or DepartmentRole.VIEWER
     for uid in unique_uids:
         db.add(
             DepartmentMember(
                 tenant_id=tenant_id,
                 department_id=department_id,
                 user_id=uid,
-                role=role,
+                role=resolved_role,
                 assigned_by=actor_id,
             )
         )
@@ -784,7 +976,7 @@ def assign_members_to_department(
                     "department_id": str(department_id),
                     "user_id": str(uid),
                     "old_role": None,
-                    "new_role": role.value if role else None,
+                    "new_role": resolved_role.value,
                 },
             )
         )
@@ -808,6 +1000,9 @@ def update_department_member_role(
     target_user_id: uuid.UUID,
     new_role: DepartmentRole,
 ) -> DepartmentMemberOut:
+    from app.services.platform_guard import assert_not_super_admin
+
+    assert_not_super_admin(db, user_id=target_user_id)
     dept = db.scalar(
         select(Department).where(Department.tenant_id == tenant_id, Department.id == department_id)
     )
@@ -829,6 +1024,11 @@ def update_department_member_role(
                 status.HTTP_403_FORBIDDEN,
                 "Only company Owner/Admin or this department's Admin can update member roles",
             )
+        if new_role == DepartmentRole.ADMIN:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Only company Owner or Admin can assign the Department Admin role",
+            )
 
     dm = db.scalar(
         select(DepartmentMember)
@@ -849,9 +1049,22 @@ def update_department_member_role(
         )
     )
     target_tenant_role = target_membership.role if target_membership else Role.VIEWER
+
+    if not is_company_admin(actor_role):
+        if is_company_admin(target_tenant_role):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Department Admins cannot modify company Owner or Admin members",
+            )
+        if dm.role == DepartmentRole.ADMIN:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Department Admins cannot modify another Department Admin",
+            )
+
     is_currently_dept_admin = (
         dm.role == DepartmentRole.ADMIN
-        or (dm.role is None and target_tenant_role == Role.ADMIN)
+        or (dm.role is None and is_company_admin(target_tenant_role))
     )
     if is_currently_dept_admin and new_role != DepartmentRole.ADMIN:
         other_admins = _count_other_department_admins(
@@ -904,8 +1117,19 @@ def remove_member_from_department(
     target_user_id: uuid.UUID,
     actor_id: uuid.UUID | None = None,
 ) -> None:
+    from app.services.platform_guard import assert_not_super_admin
+
+    assert_not_super_admin(db, user_id=target_user_id)
     if not is_company_admin(actor_role):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only Owner or Admin can remove department members")
+
+    dept = db.scalar(
+        select(Department).where(Department.tenant_id == tenant_id, Department.id == department_id)
+    )
+    if dept is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Department not found")
+    if dept.status == DepartmentStatus.ARCHIVED:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Cannot remove members from an archived department")
 
     dm = db.scalar(
         select(DepartmentMember)
@@ -928,7 +1152,7 @@ def remove_member_from_department(
     target_tenant_role = target_membership.role if target_membership else Role.VIEWER
     is_currently_dept_admin = (
         dm.role == DepartmentRole.ADMIN
-        or (dm.role is None and target_tenant_role == Role.ADMIN)
+        or (dm.role is None and is_company_admin(target_tenant_role))
     )
     if is_currently_dept_admin:
         other_admins = _count_other_department_admins(
@@ -1028,15 +1252,22 @@ def get_department_dashboard(
     draft_count = 0
     wf_name_by_version: dict[uuid.UUID, str] = {}
 
-    for wf in wf_rows:
-        versions = db.scalars(
+    versions_by_wf: dict[uuid.UUID, list[WorkflowVersion]] = {}
+    if wf_rows:
+        wf_ids = [wf.id for wf in wf_rows]
+        all_versions = db.scalars(
             select(WorkflowVersion)
             .where(
                 WorkflowVersion.tenant_id == tenant_id,
-                WorkflowVersion.workflow_id == wf.id,
+                WorkflowVersion.workflow_id.in_(wf_ids),
             )
             .order_by(WorkflowVersion.version_number.desc())
         ).all()
+        for v in all_versions:
+            versions_by_wf.setdefault(v.workflow_id, []).append(v)
+
+    for wf in wf_rows:
+        versions = versions_by_wf.get(wf.id, [])
         for v in versions:
             wf_name_by_version[v.id] = wf.name
 
@@ -1099,44 +1330,24 @@ def get_department_dashboard(
         for r in run_rows
     ]
 
-    total_runs = int(
-        db.scalar(
-            select(func.count(Run.id)).where(
+    status_counts = {
+        row[0]: int(row[1] or 0)
+        for row in db.execute(
+            select(Run.status, func.count(Run.id))
+            .where(
                 Run.tenant_id == tenant_id,
                 Run.department_id == department_id,
             )
-        )
-        or 0
-    )
-    succeeded_runs = int(
-        db.scalar(
-            select(func.count(Run.id)).where(
-                Run.tenant_id == tenant_id,
-                Run.department_id == department_id,
-                Run.status.in_([RunStatus.COMPLETED, RunStatus.SUCCEEDED]),
-            )
-        )
-        or 0
-    )
-    failed_runs = int(
-        db.scalar(
-            select(func.count(Run.id)).where(
-                Run.tenant_id == tenant_id,
-                Run.department_id == department_id,
-                Run.status == RunStatus.FAILED,
-            )
-        )
-        or 0
-    )
-    waiting_runs = int(
-        db.scalar(
-            select(func.count(Run.id)).where(
-                Run.tenant_id == tenant_id,
-                Run.department_id == department_id,
-                Run.status.in_([RunStatus.WAITING_HUMAN, RunStatus.WAITING_APPROVAL, RunStatus.NEEDS_REVIEW]),
-            )
-        )
-        or 0
+            .group_by(Run.status)
+        ).all()
+    }
+    total_runs = sum(status_counts.values())
+    succeeded_runs = status_counts.get(RunStatus.COMPLETED, 0) + status_counts.get(RunStatus.SUCCEEDED, 0)
+    failed_runs = status_counts.get(RunStatus.FAILED, 0)
+    waiting_runs = (
+        status_counts.get(RunStatus.WAITING_HUMAN, 0)
+        + status_counts.get(RunStatus.WAITING_APPROVAL, 0)
+        + status_counts.get(RunStatus.NEEDS_REVIEW, 0)
     )
 
     now = datetime.now(UTC)
@@ -1156,6 +1367,17 @@ def get_department_dashboard(
         )
     ).one()
 
+    total_reqs = int(usage_agg.cnt or 0)
+    total_p_tok = int(usage_agg.p_tok or 0)
+    total_c_tok = int(usage_agg.c_tok or 0)
+    total_t_tok = int(usage_agg.t_tok or 0)
+    usage_cost_raw = usage_agg.cost
+    usage_cost = Decimal(str(usage_cost_raw or 0))
+    if usage_cost > Decimal("0"):
+        total_cost = usage_cost
+    else:
+        total_cost = (Decimal(total_t_tok) * Decimal("0.00000015")).quantize(Decimal("0.000001"))
+
     tenant = db.scalar(select(Tenant).where(Tenant.id == tenant_id))
     company_cap = tenant.monthly_ai_cost_cap_usd if tenant and tenant.monthly_ai_cost_cap_usd is not None else Decimal("5.0000")
 
@@ -1171,11 +1393,11 @@ def get_department_dashboard(
         succeeded_runs=succeeded_runs,
         failed_runs=failed_runs,
         waiting_review_runs=waiting_runs,
-        ai_requests_count=int(usage_agg.cnt or 0),
-        ai_prompt_tokens=int(usage_agg.p_tok or 0),
-        ai_completion_tokens=int(usage_agg.c_tok or 0),
-        ai_total_tokens=int(usage_agg.t_tok or 0),
-        ai_cost_usd=Decimal(str(usage_agg.cost or 0)),
+        ai_requests_count=total_reqs,
+        ai_prompt_tokens=total_p_tok,
+        ai_completion_tokens=total_c_tok,
+        ai_total_tokens=total_t_tok,
+        ai_cost_usd=total_cost,
         department_monthly_cap_usd=dept.monthly_ai_cost_cap_usd,
         company_monthly_cap_usd=company_cap,
     )

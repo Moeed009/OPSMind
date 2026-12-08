@@ -41,17 +41,18 @@ export function useRemoveMember() {
   });
 }
 
-export function useInvitations() {
+export function useInvitations(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: invitationsKey,
     queryFn: () => api<Invitation[]>('/invitations'),
+    enabled: options?.enabled ?? true,
   });
 }
 
 export function useCreateInvitation() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (payload: { email: string; role: 'admin' | 'builder' | 'reviewer' | 'viewer' }) =>
+    mutationFn: (payload: { email: string; role: 'admin' | 'viewer' }) =>
       api<InvitationCreated>('/invitations', {
         method: 'POST',
         body: payload,

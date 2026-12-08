@@ -4,7 +4,7 @@ from app.api.v1 import auth as auth_api
 from app.core.config import Settings
 from app.main import app
 
-client = TestClient(app)
+client = TestClient(app, headers={"X-Requested-With": "XMLHttpRequest"})
 
 
 class FakeSupabaseAuth:

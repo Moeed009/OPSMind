@@ -1,4 +1,3 @@
-"""Phase 1 tests: WorkflowDefinition schema, safe condition expressions, and department timezone."""
 from __future__ import annotations
 
 import pytest

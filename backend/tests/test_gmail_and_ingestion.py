@@ -23,7 +23,6 @@ REDIRECT = "http://localhost:5173/cb"
 
 
 class FakeHttp:
-    """Routes by (method, url-suffix); handler(params, form) -> HttpResponse."""
 
     def __init__(self):
         self.routes, self.calls = [], []
@@ -168,7 +167,7 @@ class IngestionTests(unittest.TestCase):
         r = self.poll()
         self.assertEqual((r.status, r.fetched, r.inserted), (ConnectionStatus.CONNECTED, 2, 2))
         self.assertEqual(self.repo.conns[self.cid].sync_cursor, "2")
-        r2 = self.poll()  # same events again -> dedup
+        r2 = self.poll()
         self.assertEqual((r2.fetched, r2.inserted), (2, 0))
         self.assertEqual(len(self.repo.events), 2)
 
@@ -184,7 +183,7 @@ class IngestionTests(unittest.TestCase):
         self.assertIsNone(self.repo.conns[self.cid].sync_cursor)
         self.assertEqual(len(self.repo.events), 0)
         self.repo.fail_commit = False
-        self.assertEqual(self.poll().inserted, 1)  # retried safely
+        self.assertEqual(self.poll().inserted, 1)
 
     def test_lock_blocks_concurrent_poll(self):
         self.repo.locked.add(self.cid)
@@ -198,7 +197,7 @@ class IngestionTests(unittest.TestCase):
 
     def test_expired_token_refreshed_and_persisted(self):
         self.put(TokenSet("old", "ref", 1000.0))
-        r = self.poll(now=lambda: 990.0)  # within 60s skew
+        r = self.poll(now=lambda: 990.0)
         self.assertEqual(r.status, ConnectionStatus.CONNECTED)
         c = self.repo.conns[self.cid]
         saved = crypto.decrypt_json(c.credentials_ciphertext, c.credentials_key_id,
@@ -219,7 +218,6 @@ class IngestionTests(unittest.TestCase):
         self.put(TokenSet("a", "r"), cursor="5")
         self.conn.expired_cursor = True
         self.conn.pending_events = [Event("m9", "e")]
-        # fake raises CursorExpired only when a cursor is given; resync passes None
         try:
             r = self.poll()
         finally:

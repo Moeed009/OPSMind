@@ -1,4 +1,3 @@
-"""Shared Google Sheets OAuth2 connector and spreadsheet action methods."""
 from __future__ import annotations
 
 import time
@@ -28,7 +27,6 @@ USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
 
 @register("google_sheets")
 class GoogleSheetsConnector(OAuth2Connector):
-    """Shared Google Sheets connector reusing OpsMind's OAuth2Connector framework."""
 
     auth_endpoint = "https://accounts.google.com/o/oauth2/v2/auth"
     token_endpoint = "https://oauth2.googleapis.com/token"
@@ -169,9 +167,6 @@ class GoogleSheetsConnector(OAuth2Connector):
         except ConnectorError as exc:
             return Health(status=ConnectionStatus.ERROR, last_error=str(exc))
 
-    # ------------------------------------------------------------------
-    # Google Sheets v4 API operations
-    # ------------------------------------------------------------------
 
     async def create_spreadsheet(
         self,

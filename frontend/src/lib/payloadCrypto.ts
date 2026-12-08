@@ -43,10 +43,6 @@ async function getPublicKey(): Promise<CryptoKey> {
   return cachedRsaKey;
 }
 
-/**
- * Encrypts authentication credentials using hybrid RSA-OAEP + AES-256-GCM
- * so that plaintext passwords and emails never appear in browser Network inspector.
- */
 export async function encryptAuthPayload(data: Record<string, any>): Promise<string> {
   const rsaKey = await getPublicKey();
 

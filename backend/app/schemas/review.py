@@ -1,4 +1,3 @@
-"""Pydantic schemas for Review Tasks and Human-in-the-Loop Decisions."""
 from __future__ import annotations
 
 import uuid

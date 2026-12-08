@@ -1,5 +1,3 @@
-"""Tenant context dependency (FR-1.5, NFR-6): real DB, opsmind_app role, RLS ON."""
-
 import uuid
 from typing import Annotated
 
@@ -71,10 +69,10 @@ def seed(owner_engine):
         "s": s,
         "tenant_a": uuid.uuid4(),
         "tenant_b": uuid.uuid4(),
-        "user_a": uuid.uuid4(),  # builder in A
-        "user_b": uuid.uuid4(),  # owner in B
-        "orphan": uuid.uuid4(),  # no membership
-        "inactive": uuid.uuid4(),  # member of A but is_active = false
+        "user_a": uuid.uuid4(),
+        "user_b": uuid.uuid4(),
+        "orphan": uuid.uuid4(),
+        "inactive": uuid.uuid4(),
     }
     with owner_engine.begin() as conn:
         for side in ("a", "b"):

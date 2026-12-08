@@ -22,7 +22,6 @@ UNAUTHORIZED_TOOL_EXECUTION_PATTERNS = [
 
 
 class OutputGuardrail:
-    """Validates and inspects AI model outputs before returning them to callers or workflows."""
 
     @classmethod
     def inspect_output(

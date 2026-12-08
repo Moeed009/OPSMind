@@ -1,13 +1,3 @@
-"""Safe, auditable backfill script for `doc_chunks.embedding` (F-07b).
-
-Default mode is `--dry-run` (read-only):
-- Prints total `doc_chunks` with `embedding IS NULL` and a tenant-wise breakdown.
-- Makes ZERO calls to Gemini and rolls back the transaction with 0 writes.
-
-To apply backfill:
-- Pass `--apply --confirm-count <N>` where `<N>` matches the exact count of `doc_chunks`
-  with `embedding IS NULL`.
-"""
 from __future__ import annotations
 
 import argparse
@@ -51,7 +41,6 @@ def run_backfill(
     embedding_service: GeminiEmbeddingService | None = None,
     session: Session | None = None,
 ) -> BackfillReport:
-    """Inspect or backfill `doc_chunks` rows where `embedding IS NULL`."""
     owns_engine = session is None
     engine = create_engine(database_url, pool_pre_ping=True) if owns_engine else None
 

@@ -32,7 +32,6 @@ class TenantOut(BaseModel):
 
     @classmethod
     def from_tenant(cls, tenant: "Tenant", role: Role) -> "TenantOut":
-        """Build the response for `tenant` as seen by a member holding `role`."""
         return cls(
             id=tenant.id,
             name=tenant.name,

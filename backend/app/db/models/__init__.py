@@ -13,10 +13,29 @@ from app.db.models.event import Event
 from app.db.models.guardrail_event import GuardrailEvent
 from app.db.models.invitation import Invitation
 from app.db.models.membership import Membership
+from app.db.models.notification import Notification
 from app.db.models.oauth_state import OAuthState
+from app.db.models.platform_admin import (
+    PlatformAdmin,
+    PlatformAdminMfaChallenge,
+    PlatformAdminRecoveryCode,
+    PlatformAdminSession,
+)
+from app.db.models.platform_ai_control import PlatformAiControl
+from app.db.models.platform_alert import PlatformAlert, PlatformHeartbeat
+from app.db.models.platform_billing import BillingInvoice, BillingRefund, TenantLimitOverride
+from app.db.models.platform_security_log import PlatformSecurityLog
+from app.db.models.platform_settings import (
+    PlatformAnnouncement,
+    PlatformMetricSnapshot,
+    PlatformSettings,
+)
 from app.db.models.review_task import ReviewTask
 from app.db.models.run import Run
+from app.db.models.run_cancel_request import RunCancelRequest
 from app.db.models.run_step import RunStep
+from app.db.models.storage_cleanup_job import StorageCleanupJob
+from app.db.models.stripe_webhook_event import StripeWebhookEvent
 from app.db.models.subscription import Subscription
 from app.db.models.tenant import Tenant
 from app.db.models.usage_record import UsageRecord
@@ -43,10 +62,28 @@ __all__ = [
     "GuardrailEvent",
     "Invitation",
     "Membership",
+    "Notification",
     "OAuthState",
+    "PlatformAdmin",
+    "PlatformAdminMfaChallenge",
+    "PlatformAdminRecoveryCode",
+    "PlatformAdminSession",
+    "PlatformSecurityLog",
     "ReviewTask",
     "Run",
+    "PlatformAiControl",
+    "BillingInvoice",
+    "BillingRefund",
+    "PlatformAlert",
+    "PlatformAnnouncement",
+    "PlatformMetricSnapshot",
+    "PlatformSettings",
+    "TenantLimitOverride",
+    "PlatformHeartbeat",
+    "RunCancelRequest",
+    "StorageCleanupJob",
     "RunStep",
+    "StripeWebhookEvent",
     "Subscription",
     "Tenant",
     "UsageRecord",

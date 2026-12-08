@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import os
@@ -13,7 +12,6 @@ from app.core.config import get_settings
 
 
 class ProviderRegistry:
-    """Central registry managing configured free-tier AI provider instances (Groq & Gemini)."""
 
     def __init__(
         self,

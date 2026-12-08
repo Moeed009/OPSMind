@@ -1,6 +1,6 @@
 import { getTenantId } from './tenant';
 
-const BASE = '';
+const BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '');
 
 export class ApiError extends Error {
   readonly status: number;
@@ -16,24 +16,25 @@ type Json = Record<string, unknown> | unknown[];
 
 export interface ApiOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
-  body?: Json;
+  body?: Json | FormData;
   tenantId?: string;
 }
 
 function send(path: string, { method = 'GET', body, tenantId }: ApiOptions): Promise<Response> {
-  const headers = new Headers({ Accept: 'application/json' });
-  if (body !== undefined) headers.set('Content-Type', 'application/json');
+  const headers = new Headers({ Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' });
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
+  if (body !== undefined && !isFormData) headers.set('Content-Type', 'application/json');
   const tenant = tenantId ?? getTenantId();
   if (tenant) headers.set('X-Tenant-ID', tenant);
   return fetch(`${BASE}${path}`, {
     method,
     headers,
     credentials: 'include',
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? undefined : isFormData ? body : JSON.stringify(body),
   });
 }
 
-async function readError(res: Response): Promise<string> {
+export async function readError(res: Response): Promise<string> {
   try {
     const data: unknown = await res.json();
     if (data && typeof data === 'object' && 'detail' in data) {
@@ -56,7 +57,11 @@ async function readError(res: Response): Promise<string> {
 let refreshInFlight: Promise<boolean> | null = null;
 
 function refreshSession(): Promise<boolean> {
-  refreshInFlight ??= fetch(`${BASE}/auth/refresh`, { method: 'POST', credentials: 'include' })
+  refreshInFlight ??= fetch(`${BASE}/auth/refresh`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+  })
     .then((res) => res.ok)
     .catch(() => false)
     .finally(() => {
@@ -79,4 +84,23 @@ export function getErrorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   if (error instanceof TypeError) return 'Cannot reach the server. Check your connection.';
   return 'Something went wrong. Please try again.';
+}
+
+export function isSafeRelativePath(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.startsWith('/') &&
+    !value.startsWith('//') &&
+    !value.startsWith('/\\')
+  );
+}
+
+export function resolveSafeRedirect(state: unknown, search = ''): string {
+  const stateFrom = (state as { from?: unknown } | null)?.from;
+  if (isSafeRelativePath(stateFrom)) return stateFrom;
+  if (search) {
+    const queryFrom = new URLSearchParams(search).get('from');
+    if (isSafeRelativePath(queryFrom)) return queryFrom;
+  }
+  return '/';
 }

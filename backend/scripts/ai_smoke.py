@@ -1,8 +1,3 @@
-"""Optional live smoke check for Groq/Gemini providers when keys are configured in local .env.
-
-Usage (from backend/):
-    uv run python scripts/ai_smoke.py
-"""
 from __future__ import annotations
 
 import asyncio

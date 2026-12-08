@@ -1,9 +1,3 @@
-"""extend workflows/runs for dept workflow lifecycle and add workflow_approvals
-
-Revision ID: e6f1a4b3c0d5
-Revises: d5e0f3a2b9c4
-Create Date: 2026-11-17 12:00:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa

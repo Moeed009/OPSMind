@@ -29,13 +29,13 @@ class MemberOut(BaseModel):
 class MemberRoleUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    role: Role
+    role: Literal["owner", "admin", "viewer"]
 
 class InvitationCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     email: str = Field(max_length=320, pattern=EMAIL_PATTERN)
-    role: Literal["admin", "builder", "reviewer", "viewer"]
+    role: Literal["admin", "viewer"]
 
     @field_validator("email")
     @classmethod
@@ -51,7 +51,6 @@ class InvitationOut(BaseModel):
     expired: bool
 
 class InvitationCreated(InvitationOut):
-    """Creation response. The raw token is returned only here; the DB stores its hash."""
 
     token: str
     email_sent: bool = True

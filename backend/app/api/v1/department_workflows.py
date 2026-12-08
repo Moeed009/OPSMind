@@ -112,7 +112,7 @@ def submit_review(
     workflow_id: uuid.UUID,
     tc: TenantCtx,
 ) -> DeptWorkflowOut:
-    return svc.submit_workflow_for_review(
+    res = svc.submit_workflow_for_review(
         tc.db,
         tenant_id=tc.tenant_id,
         user_id=tc.user.id,
@@ -120,6 +120,22 @@ def submit_review(
         department_id=department_id,
         workflow_id=workflow_id,
     )
+    from app.db.enums import Role
+    from app.services.notifications import notify_roles
+
+    notify_roles(
+        tc.db,
+        tenant_id=tc.tenant_id,
+        roles=[Role.OWNER, Role.ADMIN, Role.REVIEWER],
+        type="workflow_review",
+        severity="info",
+        title=f"Workflow Submitted for Review: {res.name}",
+        body="A department workflow is ready for review and activation.",
+        link_url=f"/departments/{department_id}/workflows/{workflow_id}",
+        department_id=department_id,
+        exclude_user_id=tc.user.id,
+    )
+    return res
 
 
 @router.post("/workflows/{workflow_id}/review", response_model=DeptWorkflowOut)
@@ -146,6 +162,22 @@ def activate_workflow(
     workflow_id: uuid.UUID,
     tc: TenantCtx,
 ) -> DeptWorkflowOut:
+    from sqlalchemy import select
+
+    from app.db.enums import WorkflowVersionStatus
+    from app.db.models import WorkflowVersion
+    from app.services.billing import enforce_plan_limit
+
+    already_published = tc.db.scalar(
+        select(WorkflowVersion.id).where(
+            WorkflowVersion.tenant_id == tc.tenant_id,
+            WorkflowVersion.workflow_id == workflow_id,
+            WorkflowVersion.status == WorkflowVersionStatus.PUBLISHED,
+        )
+    )
+    if already_published is None:
+        enforce_plan_limit(tc.db, tc.tenant_id, "active_workflows")
+
     return svc.activate_department_workflow(
         tc.db,
         tenant_id=tc.tenant_id,
@@ -207,6 +239,7 @@ def run_now(
         department_id=department_id,
         workflow_id=workflow_id,
         payload=payload or DeptWorkflowRunNowRequest(),
+        execute_inline=True,
     )
 
 
@@ -260,6 +293,7 @@ class DeptApprovalDecisionRequest(BaseModel):
 
     decision: Literal["approve", "reject"]
     comment: str | None = None
+    edited_text: str | None = None
 
 
 @router.get("/approvals", response_model=list[DeptApprovalOut])
@@ -285,7 +319,14 @@ def list_department_approvals(
         .order_by(WorkflowApproval.created_at.desc())
     )
     if status_filter != "all":
-        stmt = stmt.where(WorkflowApproval.status == WorkflowApprovalStatus(status_filter))
+        try:
+            parsed_status = WorkflowApprovalStatus(status_filter)
+        except ValueError as exc:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                f"Invalid status_filter: {status_filter}",
+            ) from exc
+        stmt = stmt.where(WorkflowApproval.status == parsed_status)
     rows = tc.db.scalars(stmt).all()
     return [
         DeptApprovalOut(
@@ -320,6 +361,7 @@ def decide_department_approval_endpoint(
         approval_id=approval_id,
         decision=payload.decision,
         comment=payload.comment,
+        edited_text=payload.edited_text,
     )
     return DeptApprovalOut(
         id=app.id,
@@ -499,6 +541,40 @@ def use_department_workflow_template(
     )
 
 
+@router.get("/workflows/{workflow_id}/versions")
+def list_workflow_versions_endpoint(
+    department_id: uuid.UUID,
+    workflow_id: uuid.UUID,
+    tc: TenantCtx,
+) -> list[dict[str, Any]]:
+    return svc.list_workflow_versions(
+        tc.db,
+        tenant_id=tc.tenant_id,
+        user_id=tc.user.id,
+        tenant_role=tc.role,
+        department_id=department_id,
+        workflow_id=workflow_id,
+    )
+
+
+@router.post("/workflows/{workflow_id}/versions/{version_id}/restore", response_model=DeptWorkflowOut)
+def restore_workflow_version_endpoint(
+    department_id: uuid.UUID,
+    workflow_id: uuid.UUID,
+    version_id: uuid.UUID,
+    tc: TenantCtx,
+) -> DeptWorkflowOut:
+    return svc.restore_workflow_version(
+        tc.db,
+        tenant_id=tc.tenant_id,
+        user_id=tc.user.id,
+        tenant_role=tc.role,
+        department_id=department_id,
+        workflow_id=workflow_id,
+        version_id=version_id,
+    )
+
+
 @router.post("/workflows/{workflow_id}/eval")
 def evaluate_department_workflow_endpoint(
     department_id: uuid.UUID,
@@ -521,10 +597,14 @@ def replay_department_run_endpoint(
     run_id: uuid.UUID,
     tc: TenantCtx,
 ) -> DeptWorkflowRunDetailOut:
-    from app.core.permissions import Permission, has_permission
-
-    if not has_permission(tc.role, Permission.RUNS_REPLAY):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Missing permission: runs.replay")
+    svc._require_dept_role(
+        tc.db,
+        tenant_id=tc.tenant_id,
+        user_id=tc.user.id,
+        tenant_role=tc.role,
+        department_id=department_id,
+        allowed_roles=svc._ADMIN_ROLES,
+    )
     run = replay_department_run(
         tc.db,
         tenant_id=tc.tenant_id,

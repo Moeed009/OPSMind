@@ -1,4 +1,3 @@
-"""Per-provider and per-user Redis rate limiters with in-memory fallback for tests."""
 from __future__ import annotations
 
 import threading
@@ -9,7 +8,6 @@ from app.ai.exceptions import AIRateLimitError
 
 
 class RedisRateLimiter:
-    """Fixed-minute sliding/window counter backed by Redis (falls back to in-memory)."""
 
     def __init__(self, redis_client=None) -> None:
         self._redis = redis_client
@@ -17,7 +15,14 @@ class RedisRateLimiter:
         self._mem_counts: dict[str, int] = defaultdict(int)
 
     def _check_memory(self, key: str, limit: int) -> None:
+        current_bucket = int(time.time() // 60)
         with self._lock:
+            stale = [
+                k for k in self._mem_counts
+                if k.rsplit(":", 1)[-1].isdigit() and int(k.rsplit(":", 1)[-1]) < current_bucket - 2
+            ]
+            for k in stale:
+                del self._mem_counts[k]
             self._mem_counts[key] += 1
             if self._mem_counts[key] > limit:
                 raise AIRateLimitError(

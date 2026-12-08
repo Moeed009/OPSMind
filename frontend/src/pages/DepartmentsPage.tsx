@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, Building2, PauseCircle, Plug, Plus, Search, Sparkles, Users } from 'lucide-react';
+import { Building2, PauseCircle, Plug, Plus, Search, Users, Workflow } from 'lucide-react';
 import {
   Alert,
   Badge,
@@ -11,25 +11,44 @@ import {
   Input,
   PageHeader,
   RoleBadge,
+  Select,
   Skeleton,
-} from '../components/ui';
+} from '../components/kit';
 import { getErrorMessage } from '../lib/api';
 import {
   useCreateDepartment,
   useDepartments,
   useDepartmentTemplates,
   type DepartmentTemplate,
+  type DepartmentType,
 } from '../lib/departmentsApi';
+import { departmentIcon } from '../lib/departmentIcons';
 import { useActiveTenant } from '../lib/hooks';
 import { useAllDeptWorkflows } from '../lib/deptWorkflowsApi';
 
-const GRADIENT_STRIPS = [
-  'from-indigo-500 to-purple-500',
-  'from-sky-500 to-cyan-500',
-  'from-emerald-500 to-teal-500',
-  'from-orange-500 to-amber-500',
-  'from-rose-500 to-pink-500',
+const DEPT_TYPE_CHOICES: { value: DepartmentType; label: string }[] = [
+  { value: 'support', label: 'Customer Support' },
+  { value: 'finance', label: 'Finance & Accounts' },
+  { value: 'sales', label: 'Sales & CRM' },
+  { value: 'legal', label: 'Legal & Compliance' },
+  { value: 'operations', label: 'Internal Operations' },
 ];
+
+const TIMEZONE_CHOICES = [
+  'Asia/Karachi',
+  'UTC',
+  'Asia/Dubai',
+  'Asia/Singapore',
+  'Asia/Tokyo',
+  'Europe/London',
+  'Europe/Berlin',
+  'America/New_York',
+  'America/Chicago',
+  'America/Los_Angeles',
+  'Australia/Sydney',
+];
+
+const CODE_REGEX = /^[a-z0-9-]+$/;
 
 export default function DepartmentsPage() {
   const navigate = useNavigate();
@@ -42,8 +61,11 @@ export default function DepartmentsPage() {
 
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
+  const [codeError, setCodeError] = useState<string | null>(null);
   const [description, setDescription] = useState('');
   const [selectedTemplate, setSelectedTemplate] = useState('');
+  const [departmentType, setDepartmentType] = useState<DepartmentType>('operations');
+  const [timezone, setTimezone] = useState('Asia/Karachi');
   const [costCap, setCostCap] = useState('');
 
   const { data: departments, isLoading, error, refetch } = useDepartments(showArchived);
@@ -76,15 +98,22 @@ export default function DepartmentsPage() {
   const applyTemplate = (tpl: DepartmentTemplate) => {
     setSelectedTemplate(tpl.key);
     setName(tpl.name);
-    setCode(tpl.code);
+    setCode(tpl.code.toLowerCase());
+    setCodeError(null);
     setDescription(tpl.description);
+    if (DEPT_TYPE_CHOICES.some((c) => c.value === tpl.key)) {
+      setDepartmentType(tpl.key as DepartmentType);
+    }
   };
 
   const resetModal = () => {
     setName('');
     setCode('');
+    setCodeError(null);
     setDescription('');
     setSelectedTemplate('');
+    setDepartmentType('operations');
+    setTimezone('Asia/Karachi');
     setCostCap('');
     setCreateOpen(false);
   };
@@ -92,19 +121,27 @@ export default function DepartmentsPage() {
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    const trimmedCode = code.trim();
+    if (trimmedCode && !CODE_REGEX.test(trimmedCode)) {
+      setCodeError('Department code must contain only lowercase letters, numbers, and hyphens.');
+      return;
+    }
+    setCodeError(null);
+
     const parsedCap = costCap.trim() ? Number(costCap) : null;
     try {
       const created = await createMutation.mutateAsync({
         name: name.trim(),
-        code: code.trim() || undefined,
+        code: trimmedCode || undefined,
         description: description.trim() || undefined,
         template_key: selectedTemplate || undefined,
+        department_type: departmentType,
+        timezone: timezone.trim() || 'Asia/Karachi',
         monthly_ai_cost_cap_usd: parsedCap !== null && !Number.isNaN(parsedCap) ? parsedCap : null,
       });
       resetModal();
       navigate(`/departments/${created.id}`);
     } catch {
-      // handled by createMutation.error
     }
   };
 
@@ -112,53 +149,43 @@ export default function DepartmentsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Departments"
-        description="Isolate members, mailboxes, workflows, and AI budgets by department."
-        badge={
-          <Badge variant="primary" size="sm">
-            <Building2 className="h-3 w-3" />
-            Operational Scopes
-          </Badge>
-        }
+        description="Each department keeps its own members, mailboxes, workflows and AI budget."
         actions={
           canManage ? (
-            <button
-              onClick={() => setCreateOpen(true)}
-              className="inline-flex items-center gap-2 rounded-[var(--radius-lg)] bg-gradient-to-r from-[var(--primary)] to-purple-500 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:opacity-90 transition-opacity"
-            >
+            <Button onClick={() => setCreateOpen(true)}>
               <Plus className="h-4 w-4" />
-              New Department
-            </button>
+              New department
+            </Button>
           ) : undefined
         }
       />
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="relative w-full sm:max-w-sm">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-subtle)]" />
+          <Search className="pointer-events-none absolute z-10 left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-subtle)]" />
           <Input
             aria-label="Search departments"
-            placeholder="Search departments..."
+            placeholder="Search departments"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="pl-9 h-10 rounded-[var(--radius-xl)]"
+            className="pl-9"
           />
         </div>
 
-        <label className="inline-flex items-center gap-2 text-xs text-[var(--text-muted)] cursor-pointer select-none">
+        <label className="inline-flex cursor-pointer select-none items-center gap-2 text-[13px] text-[var(--text-muted)]">
           <input
             type="checkbox"
             checked={showArchived}
             onChange={(e) => setShowArchived(e.target.checked)}
-            className="rounded border-[var(--border)] bg-[var(--surface)] text-[var(--primary)]"
           />
-          Show archived departments
+          Show archived
         </label>
       </div>
 
       {isLoading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5" aria-label="Loading departments">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3" aria-label="Loading departments">
           {[1, 2, 3].map((i) => (
-            <div key={i} className="rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] overflow-hidden space-y-4 p-5">
+            <div key={i} className="space-y-4 rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--surface)] p-5">
               <Skeleton className="h-5 w-2/3" />
               <Skeleton className="h-4 w-full" />
               <div className="flex gap-2">
@@ -187,91 +214,100 @@ export default function DepartmentsPage() {
           }
           action={
             canManage && !searchQuery ? (
-              <button
-                onClick={() => setCreateOpen(true)}
-                className="inline-flex items-center gap-2 rounded-[var(--radius-lg)] bg-gradient-to-r from-[var(--primary)] to-purple-500 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:opacity-90 transition-opacity"
-              >
+              <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
                 <Plus className="h-4 w-4" />
-                New Department
-              </button>
+                New department
+              </Button>
             ) : undefined
           }
         />
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {filtered.map((dept, idx) => {
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          {filtered.map((dept) => {
+            const Icon = departmentIcon(dept.department_type);
             const pausedCount = pausedByDept.get(dept.id) ?? 0;
             const myRole = dept.my_effective_role ?? active?.role;
+            const statusLower = String(dept.status).toLowerCase();
             const statusVariant =
-              dept.status === 'active'
+              statusLower === 'active'
                 ? 'success'
-                : dept.status === 'inactive'
+                : statusLower === 'inactive'
                   ? 'warning'
                   : 'neutral';
-            const gradientClass = GRADIENT_STRIPS[idx % GRADIENT_STRIPS.length];
 
             return (
               <div
                 key={dept.id}
-                className="group rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:-translate-y-1 transition-all duration-200 overflow-hidden cursor-pointer flex flex-col justify-between"
+                role="link"
+                tabIndex={0}
+                aria-label={`Open ${dept.name} department`}
+                className="flex cursor-pointer flex-col rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-xs)] transition-[border-color,box-shadow] duration-150 hover:border-[var(--border-hover)] hover:shadow-[var(--shadow-md)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
                 onClick={() => navigate(`/departments/${dept.id}`)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    navigate(`/departments/${dept.id}`);
+                  }
+                }}
               >
-                {/* Colored top strip */}
-                <div className={`h-[3px] w-full bg-gradient-to-r ${gradientClass}`} />
-
-                <div className="p-5 space-y-3 flex-1">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <h3 className="truncate text-base font-bold text-[var(--text)]">{dept.name}</h3>
-                      <span className="mt-1 inline-block font-mono text-[11px] text-[var(--text-subtle)]">
-                        {dept.code}
-                      </span>
+                <div className="flex-1 p-5">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-lg)] bg-[var(--primary-soft)] text-[var(--primary)]">
+                      <Icon className="h-[18px] w-[18px]" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="truncate text-[15px] font-semibold text-[var(--text)]">
+                        {dept.name}
+                      </h3>
+                      <span className="font-mono text-xs text-[var(--text-subtle)]">{dept.code}</span>
                     </div>
-                    <Badge variant={statusVariant} size="xs" className="capitalize shrink-0">
+                    <Badge variant={statusVariant} className="shrink-0 capitalize">
                       {dept.status}
                     </Badge>
                   </div>
 
                   {dept.description && (
-                    <p className="line-clamp-2 text-xs text-[var(--text-muted)]">
+                    <p className="mt-3 line-clamp-2 text-[13px] leading-relaxed text-[var(--text-muted)]">
                       {dept.description}
                     </p>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="neutral" size="xs">
-                      <Users className="h-3 w-3" />
-                      {dept.member_count} {dept.member_count === 1 ? 'member' : 'members'}
+                  {pausedCount > 0 && (
+                    <Badge variant="warning" className="mt-3">
+                      <PauseCircle className="h-3 w-3" />
+                      {pausedCount} paused
                     </Badge>
-
-                    <Badge
-                      variant={dept.connection_count > 0 ? 'success' : 'neutral'}
-                      size="xs"
-                    >
-                      <Plug className="h-3 w-3" />
-                      {dept.connection_count > 0
-                        ? `${dept.connection_count} mailbox${dept.connection_count > 1 ? 'es' : ''}`
-                        : 'No mailbox'}
-                    </Badge>
-
-                    {pausedCount > 0 && (
-                      <Badge variant="warning" size="xs">
-                        <PauseCircle className="h-3 w-3" />
-                        {pausedCount} paused
-                      </Badge>
-                    )}
-                  </div>
+                  )}
                 </div>
 
-                <div className="flex items-center justify-between border-t border-[var(--border)] px-5 py-3 text-xs">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[var(--text-subtle)]">My role:</span>
-                    {myRole && <RoleBadge role={myRole} />}
+                <div className="flex items-center justify-between gap-3 border-t border-[var(--border)] px-5 py-3 text-xs text-[var(--text-muted)]">
+                  <div className="flex items-center gap-4 tabular-nums">
+                    <span
+                      className="inline-flex items-center gap-1.5"
+                      title={`${dept.member_count} ${dept.member_count === 1 ? 'member' : 'members'}`}
+                    >
+                      <Users className="h-3.5 w-3.5 text-[var(--text-subtle)]" aria-label="Members" />
+                      {dept.member_count}
+                    </span>
+                    <span
+                      className="inline-flex items-center gap-1.5"
+                      title={`${dept.connection_count} connections`}
+                    >
+                      <Plug className="h-3.5 w-3.5 text-[var(--text-subtle)]" aria-label="Connections" />
+                      {dept.connection_count}
+                    </span>
+                    <span
+                      className="inline-flex items-center gap-1.5"
+                      title={`${dept.active_workflow_count} of ${dept.workflow_count} workflows active`}
+                    >
+                      <Workflow
+                        className="h-3.5 w-3.5 text-[var(--text-subtle)]"
+                        aria-label="Active workflows"
+                      />
+                      {dept.active_workflow_count}/{dept.workflow_count}
+                    </span>
                   </div>
-                  <span className="inline-flex items-center gap-1 font-semibold text-[var(--primary)] opacity-0 group-hover:opacity-100 transition-opacity">
-                    Open
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </span>
+                  {myRole && <RoleBadge role={myRole} />}
                 </div>
               </div>
             );
@@ -285,14 +321,14 @@ export default function DepartmentsPage() {
           if (!open) resetModal();
           else setCreateOpen(true);
         }}
-        title="Create Department"
-        description="Start from a recommended template or create a custom operational scope."
+        title="Create department"
+        description="Start from a recommended template or create a custom one."
       >
         <form onSubmit={handleCreate} className="space-y-4">
           {templates && templates.length > 0 && (
             <div className="space-y-1.5">
-              <span className="block text-xs font-medium text-[var(--text-muted)]">
-                Starter Templates
+              <span className="block text-[13px] font-medium text-[var(--text)]">
+                Starter templates
               </span>
               <div className="flex flex-wrap gap-1.5">
                 {templates.map((tpl) => {
@@ -302,13 +338,13 @@ export default function DepartmentsPage() {
                       key={tpl.key}
                       type="button"
                       onClick={() => applyTemplate(tpl)}
-                      className={`inline-flex items-center gap-1 rounded-[var(--radius-md)] border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                      aria-pressed={selected}
+                      className={`inline-flex h-8 items-center rounded-[var(--radius-md)] border px-2.5 text-[13px] transition-colors cursor-pointer ${
                         selected
                           ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
-                          : 'border-[var(--border)] bg-[var(--surface-muted)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                          : 'border-[var(--border)] text-[var(--text-muted)] hover:border-[var(--border-hover)] hover:text-[var(--text)]'
                       }`}
                     >
-                      <Sparkles className="h-3 w-3" />
                       {tpl.name}
                     </button>
                   );
@@ -320,21 +356,50 @@ export default function DepartmentsPage() {
           {createMutation.isError && (
             <Alert kind="error">{getErrorMessage(createMutation.error)}</Alert>
           )}
+          {codeError && <Alert kind="error">{codeError}</Alert>}
 
           <Input
-            label="Department Name"
+            label="Department name"
             required
             placeholder="e.g. Customer Support"
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
           <Input
-            label="Department Code (optional)"
+            label="Department code (optional)"
             placeholder="e.g. support"
             hint="Lowercase letters, numbers, or hyphens. Unique per company."
+            error={codeError ?? undefined}
             value={code}
-            onChange={(e) => setCode(e.target.value)}
+            onChange={(e) => {
+              setCode(e.target.value);
+              if (codeError) setCodeError(null);
+            }}
           />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Select
+              label="Department type"
+              value={departmentType}
+              onChange={(e) => setDepartmentType(e.target.value as DepartmentType)}
+            >
+              {DEPT_TYPE_CHOICES.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </Select>
+            <Select
+              label="Timezone"
+              value={timezone}
+              onChange={(e) => setTimezone(e.target.value)}
+            >
+              {TIMEZONE_CHOICES.map((tz) => (
+                <option key={tz} value={tz}>
+                  {tz}
+                </option>
+              ))}
+            </Select>
+          </div>
           <Input
             label="Description (optional)"
             placeholder="What workflows and mailboxes belong here?"
@@ -342,7 +407,7 @@ export default function DepartmentsPage() {
             onChange={(e) => setDescription(e.target.value)}
           />
           <Input
-            label="Monthly AI Cost Cap USD (optional)"
+            label="Monthly AI cost cap in USD (optional)"
             type="number"
             min="0"
             step="0.01"
@@ -352,10 +417,10 @@ export default function DepartmentsPage() {
           />
 
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" size="sm" onClick={resetModal}>
+            <Button type="button" variant="secondary" onClick={resetModal}>
               Cancel
             </Button>
-            <Button type="submit" size="sm" loading={createMutation.isPending}>
+            <Button type="submit" loading={createMutation.isPending}>
               Create department
             </Button>
           </div>

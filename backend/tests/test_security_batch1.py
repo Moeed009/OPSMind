@@ -1,8 +1,3 @@
-"""Batch 1 Security Regression Tests (F-01, F-02, F-03/F-04, F-05, F-13).
-
-All tests in this file run purely in-memory or inside rolled-back transactions —
-ZERO commits to the real database.
-"""
 from __future__ import annotations
 
 import time
@@ -24,6 +19,7 @@ from app.connectors.oauth import InMemoryOAuthStateStore, sign_state
 from app.connectors.service import ConnectionService, ConnectionView
 from app.db.enums import (
     ActionStatus,
+    ConnectionStatus,
     DepartmentRole,
     DepartmentStatus,
     DepartmentType,
@@ -40,6 +36,7 @@ from app.db.enums import (
 )
 from app.db.models import (
     ActionLog,
+    Connection,
     Department,
     DepartmentMember,
     Document,
@@ -59,7 +56,6 @@ from app.main import app
 
 @pytest.fixture()
 def rolled_back_db():
-    """Real Postgres session wrapped in an outer transaction that ALWAYS rolls back."""
     engine = get_engine()
     conn = engine.connect()
     outer_tx = conn.begin()
@@ -73,7 +69,6 @@ def rolled_back_db():
 
 
 class _FakeAdminRepo:
-    """In-memory AdminRepo for testing ConnectionService without any DB writes."""
 
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
@@ -156,11 +151,6 @@ class _FakeUser:
         self.email = "admin@example.com"
 
 
-# ---------------------------------------------------------------------------
-# F-01: Composio OAuth Callback — Signed, Single-Use State Verification
-# ---------------------------------------------------------------------------
-
-
 def test_f01_composio_oauth_callback_rejects_missing_forged_and_replayed_state(monkeypatch) -> None:
     from app.services import composio_service
     from app.services import department as department_service
@@ -208,7 +198,6 @@ def test_f01_composio_oauth_callback_rejects_missing_forged_and_replayed_state(m
     try:
         client = TestClient(app)
 
-        # 1. Start Composio OAuth -> callback_url must carry signed state and NOT raw tenant_id/department_id
         r_start = client.post(
             f"/connections/oauth/start/gmail?department_id={real_dept_id}",
             headers={"Accept": "application/json"},
@@ -222,7 +211,6 @@ def test_f01_composio_oauth_callback_rejects_missing_forged_and_replayed_state(m
         assert "department_id" not in qs
         valid_state = qs["state"][0]
 
-        # 2. Missing state -> rejected with 400
         r_missing = client.get(
             f"/connections/oauth/callback?composio=1&composio_provider=gmail&tenant_id={attacker_tenant_id}",
             headers={"Accept": "application/json"},
@@ -230,7 +218,6 @@ def test_f01_composio_oauth_callback_rejects_missing_forged_and_replayed_state(m
         assert r_missing.status_code == 400, r_missing.text
         assert len(repo.rows) == 0
 
-        # 3. Forged state (signed with wrong secret) -> rejected with 400
         forged_state = sign_state(
             nonce="forged-nonce-12345",
             provider="gmail",
@@ -246,7 +233,6 @@ def test_f01_composio_oauth_callback_rejects_missing_forged_and_replayed_state(m
         assert r_forged.status_code == 400, r_forged.text
         assert len(repo.rows) == 0
 
-        # 4. Valid state + attacker-injected query params -> succeeds using ONLY verified state claims
         r_ok = client.get(
             f"/connections/oauth/callback?composio=1&state={urllib.parse.quote(valid_state)}"
             f"&tenant_id={attacker_tenant_id}&department_id={attacker_dept_id}&composio_provider=stripe",
@@ -260,7 +246,6 @@ def test_f01_composio_oauth_callback_rejects_missing_forged_and_replayed_state(m
         assert stored["provider"] == "gmail"
         assert audits[-1][2] == str(real_user_id)
 
-        # 5. Replayed state -> rejected with 400
         r_replay = client.get(
             f"/connections/oauth/callback?composio=1&state={urllib.parse.quote(valid_state)}",
             headers={"Accept": "application/json"},
@@ -271,12 +256,7 @@ def test_f01_composio_oauth_callback_rejects_missing_forged_and_replayed_state(m
         app.dependency_overrides.clear()
 
 
-# ---------------------------------------------------------------------------
-# F-02: POST /connections/composio/execute — Allowlist, Approval Gate & Idempotency
-# ---------------------------------------------------------------------------
-
-
-def test_f02_composio_execute_blocks_unapproved_and_money_moving_without_approval(
+def test_f02_composio_execute_blocks_unapproved_and_stripe_tools(
     rolled_back_db: Session, monkeypatch
 ) -> None:
     from app.services import composio_service
@@ -347,7 +327,6 @@ def test_f02_composio_execute_blocks_unapproved_and_money_moving_without_approva
     rolled_back_db.add(step)
     rolled_back_db.flush()
 
-    # Pending (unapproved) ReviewTask — must NOT satisfy money-moving gate
     rolled_back_db.add(
         ReviewTask(
             id=uuid.uuid4(),
@@ -378,7 +357,6 @@ def test_f02_composio_execute_blocks_unapproved_and_money_moving_without_approva
     try:
         client = TestClient(app)
 
-        # 1. Unapproved provider tool -> 403
         r_unapproved = client.post(
             "/connections/composio/execute",
             json={
@@ -390,33 +368,6 @@ def test_f02_composio_execute_blocks_unapproved_and_money_moving_without_approva
         assert r_unapproved.status_code == 403, r_unapproved.text
         assert len(execute_calls) == 0
 
-        # 2. Money-moving Stripe tool without run_id -> 403
-        r_no_run = client.post(
-            "/connections/composio/execute",
-            json={
-                "tool_slug": "STRIPE_CREATE_REFUND",
-                "arguments": {"charge": "ch_1"},
-                "department_id": str(finance.id),
-            },
-        )
-        assert r_no_run.status_code == 403, r_no_run.text
-        assert len(execute_calls) == 0
-
-        # 3. Money-moving Stripe tool with run_id that only has OPEN ReviewTask -> 403
-        r_unapproved_run = client.post(
-            "/connections/composio/execute",
-            json={
-                "tool_slug": "STRIPE_CREATE_REFUND",
-                "arguments": {"charge": "ch_1"},
-                "department_id": str(finance.id),
-                "run_id": str(run.id),
-                "idempotency_key": "stripe-refund-key-1",
-            },
-        )
-        assert r_unapproved_run.status_code == 403, r_unapproved_run.text
-        assert len(execute_calls) == 0
-
-        # 4. Approve via WorkflowApproval -> succeeds, writes ActionLog, and replays idempotently
         rolled_back_db.add(
             WorkflowApproval(
                 id=uuid.uuid4(),
@@ -429,15 +380,64 @@ def test_f02_composio_execute_blocks_unapproved_and_money_moving_without_approva
             )
         )
         rolled_back_db.flush()
+        for slug in ("STRIPE_CREATE_REFUND", "STRIPE_LIST_CHARGES"):
+            r_stripe = client.post(
+                "/connections/composio/execute",
+                json={
+                    "tool_slug": slug,
+                    "arguments": {"charge": "ch_1"},
+                    "department_id": str(finance.id),
+                    "run_id": str(run.id),
+                    "idempotency_key": f"stripe-{slug}",
+                },
+            )
+            assert r_stripe.status_code == 403, r_stripe.text
+            assert "allowlist" in r_stripe.text
+        assert len(execute_calls) == 0
+
+        r_destructive = client.post(
+            "/connections/composio/execute",
+            json={
+                "tool_slug": "GMAIL_DELETE_MESSAGE",
+                "arguments": {"message_id": "m1"},
+                "department_id": str(finance.id),
+            },
+        )
+        assert r_destructive.status_code == 403, r_destructive.text
+        assert len(execute_calls) == 0
+
+        r_no_conn = client.post(
+            "/connections/composio/execute",
+            json={
+                "tool_slug": "SLACK_SEND_MESSAGE",
+                "arguments": {"channel": "#finance", "text": "hello"},
+                "department_id": str(finance.id),
+            },
+        )
+        assert r_no_conn.status_code == 403, r_no_conn.text
+        assert len(execute_calls) == 0
+
+        rolled_back_db.add(
+            Connection(
+                id=uuid.uuid4(),
+                tenant_id=tenant.id,
+                department_id=finance.id,
+                provider="slack",
+                display_name="Finance Slack (Composio)",
+                external_account_id="ca_finance_slack",
+                status=ConnectionStatus.HEALTHY,
+            )
+        )
+        rolled_back_db.flush()
 
         r_ok = client.post(
             "/connections/composio/execute",
             json={
-                "tool_slug": "STRIPE_CREATE_REFUND",
-                "arguments": {"charge": "ch_1"},
+                "tool_slug": "SLACK_SEND_MESSAGE",
+                "arguments": {"channel": "#finance", "text": "hello"},
                 "department_id": str(finance.id),
                 "run_id": str(run.id),
-                "idempotency_key": "stripe-refund-key-1",
+                "idempotency_key": "slack-msg-key-1",
             },
         )
         assert r_ok.status_code == 200, r_ok.text
@@ -446,32 +446,27 @@ def test_f02_composio_execute_blocks_unapproved_and_money_moving_without_approva
         log_row = rolled_back_db.scalar(
             select(ActionLog).where(
                 ActionLog.tenant_id == tenant.id,
-                ActionLog.idempotency_key == "stripe-refund-key-1",
+                ActionLog.run_id == run.id,
+                ActionLog.idempotency_key == f"composio:{finance.id}:{run.id}:slack-msg-key-1",
             )
         )
         assert log_row is not None
         assert log_row.status == ActionStatus.SUCCEEDED
 
-        # Second call with same idempotency_key -> replayed without calling Composio again
         r_replay = client.post(
             "/connections/composio/execute",
             json={
-                "tool_slug": "STRIPE_CREATE_REFUND",
-                "arguments": {"charge": "ch_1"},
+                "tool_slug": "SLACK_SEND_MESSAGE",
+                "arguments": {"channel": "#finance", "text": "hello"},
                 "department_id": str(finance.id),
                 "run_id": str(run.id),
-                "idempotency_key": "stripe-refund-key-1",
+                "idempotency_key": "slack-msg-key-1",
             },
         )
         assert r_replay.status_code == 200, r_replay.text
         assert len(execute_calls) == 1
     finally:
         app.dependency_overrides.clear()
-
-
-# ---------------------------------------------------------------------------
-# F-03 & F-04: Knowledge Hub Department Scoping (Separate API-Level Tests)
-# ---------------------------------------------------------------------------
 
 
 def _seed_two_dept_knowledge(rolled_back_db: Session):
@@ -571,14 +566,12 @@ def test_f03_knowledge_list_scopes_private_docs_by_department(rolled_back_db: Se
     try:
         client = TestClient(app)
 
-        # Support builder sees ONLY company_shared + Support private (NEVER Finance private)
         r_sup_list = client.get("/knowledge")
         assert r_sup_list.status_code == 200, r_sup_list.text
         titles = {d["title"] for d in r_sup_list.json()}
         assert titles == {"Company Handbook", "Support Runbook"}
         assert "Finance Confidential POs" not in titles
 
-        # Company OWNER sees all documents across all departments
         active_tc["tc"] = TenantContext(
             user=owner,
             tenant_id=tenant.id,
@@ -611,19 +604,15 @@ def test_f04_knowledge_delete_enforces_department_write_and_admin_shared(
     try:
         client = TestClient(app)
 
-        # Support builder CANNOT delete Finance private doc -> 403
         r_del_fin = client.delete(f"/knowledge/{finance_doc.id}")
         assert r_del_fin.status_code == 403, r_del_fin.text
 
-        # Support builder CANNOT delete company_shared doc -> 403 (owner/admin only)
         r_del_shared = client.delete(f"/knowledge/{shared_doc.id}")
         assert r_del_shared.status_code == 403, r_del_shared.text
 
-        # Support builder CAN delete Support private doc -> 204
         r_del_sup = client.delete(f"/knowledge/{support_doc.id}")
         assert r_del_sup.status_code == 204, r_del_sup.text
 
-        # Company OWNER CAN delete company_shared doc -> 204
         active_tc["tc"] = TenantContext(
             user=owner,
             tenant_id=tenant.id,
@@ -634,11 +623,6 @@ def test_f04_knowledge_delete_enforces_department_write_and_admin_shared(
         assert r_own_del_shared.status_code == 204, r_own_del_shared.text
     finally:
         app.dependency_overrides.clear()
-
-
-# ---------------------------------------------------------------------------
-# F-05: GET /reviews & POST /reviews/{id}/decide Department RBAC
-# ---------------------------------------------------------------------------
 
 
 def test_f05_reviews_support_reviewer_blocked_from_finance_list_and_decide(
@@ -703,7 +687,7 @@ def test_f05_reviews_support_reviewer_blocked_from_finance_list_and_decide(
     )
     rolled_back_db.flush()
 
-    def _make_review_task(dept_id: uuid.UUID | None, name: str) -> ReviewTask:
+    def _make_approval(dept_id: uuid.UUID, name: str) -> WorkflowApproval:
         wf = Workflow(id=uuid.uuid4(), tenant_id=tenant.id, department_id=dept_id, name=name)
         rolled_back_db.add(wf)
         rolled_back_db.flush()
@@ -713,7 +697,11 @@ def test_f05_reviews_support_reviewer_blocked_from_finance_list_and_decide(
             workflow_id=wf.id,
             version_number=1,
             status=WorkflowVersionStatus.PUBLISHED,
-            definition={"trigger": {"type": "manual"}, "nodes": [], "edges": []},
+            definition={
+                "trigger": {"type": "manual"},
+                "nodes": [{"id": "approve_1", "type": "approval", "role": "reviewer"}],
+                "edges": [],
+            },
         )
         rolled_back_db.add(ver)
         rolled_back_db.flush()
@@ -724,40 +712,46 @@ def test_f05_reviews_support_reviewer_blocked_from_finance_list_and_decide(
             workflow_id=wf.id,
             workflow_version_id=ver.id,
             trigger_source=TriggerSource.MANUAL,
-            status=RunStatus.WAITING_HUMAN,
+            status=RunStatus.WAITING_APPROVAL,
             trace_id=uuid.uuid4().hex,
             input={},
         )
         rolled_back_db.add(run)
         rolled_back_db.flush()
-        step = RunStep(
+        rolled_back_db.add(
+            RunStep(
+                id=uuid.uuid4(),
+                tenant_id=tenant.id,
+                run_id=run.id,
+                step_index=0,
+                node_id="approve_1",
+                step_type="approval",
+                status=RunStepStatus.COMPLETED,
+            )
+        )
+        rolled_back_db.flush()
+        appr = WorkflowApproval(
             id=uuid.uuid4(),
             tenant_id=tenant.id,
+            department_id=dept_id,
             run_id=run.id,
-            step_index=0,
-            node_id="review_1",
-            step_type="approval",
-            status=RunStepStatus.COMPLETED,
+            node_id="approve_1",
+            required_role="reviewer",
+            status=WorkflowApprovalStatus.PENDING,
+            payload={"note": name},
         )
-        rolled_back_db.add(step)
+        rolled_back_db.add(appr)
         rolled_back_db.flush()
-        rt = ReviewTask(
-            id=uuid.uuid4(),
-            tenant_id=tenant.id,
-            run_id=run.id,
-            run_step_id=step.id,
-            status=ReviewTaskStatus.OPEN,
-            risk_reason=f"Review for {name}",
-            proposal={"note": name},
-            deadline_at=datetime.now(UTC) + timedelta(hours=24),
-        )
-        rolled_back_db.add(rt)
-        rolled_back_db.flush()
-        return rt
+        return appr
 
-    support_task = _make_review_task(support.id, "Support Flow")
-    finance_task = _make_review_task(finance.id, "Finance Flow")
-    legacy_task = _make_review_task(None, "Legacy Flow")
+    support_appr = _make_approval(support.id, "Support Flow")
+    finance_appr = _make_approval(finance.id, "Finance Flow")
+
+    def decide(dept_id: uuid.UUID, appr_id: uuid.UUID):
+        return client.post(
+            f"/departments/{dept_id}/approvals/{appr_id}/decide",
+            json={"decision": "approve", "comment": "test"},
+        )
 
     active_tc: dict[str, TenantContext] = {
         "tc": TenantContext(
@@ -771,77 +765,44 @@ def test_f05_reviews_support_reviewer_blocked_from_finance_list_and_decide(
     try:
         client = TestClient(app)
 
-        # 1. Support reviewer lists reviews -> sees Support + Legacy read-only, NEVER Finance
-        r_sup_list = client.get("/reviews?status=open")
+        r_sup_list = client.get("/reviews")
         assert r_sup_list.status_code == 200, r_sup_list.text
-        ids = {item["id"] for item in r_sup_list.json()}
-        assert str(support_task.id) in ids
-        assert str(legacy_task.id) in ids
-        assert str(finance_task.id) not in ids
+        ids = {item["id"] for item in r_sup_list.json()["items"]}
+        assert ids == {str(support_appr.id)}
 
-        # 2. Support reviewer CANNOT decide Finance task -> 403
-        r_sup_fin = client.post(
-            f"/reviews/{finance_task.id}/decide",
-            json={"decision": "approved", "reason": "cross-dept attempt"},
-        )
-        assert r_sup_fin.status_code == 403, r_sup_fin.text
+        assert decide(finance.id, finance_appr.id).status_code == 403
+        assert decide(support.id, finance_appr.id).status_code == 404
 
-        # 3. Legacy task stays read-only -> 409
-        r_leg = client.post(
-            f"/reviews/{legacy_task.id}/decide",
-            json={"decision": "approved", "reason": "legacy attempt"},
-        )
-        assert r_leg.status_code == 409, r_leg.text
-
-        # 4. Support reviewer CAN decide Support task -> 200
-        r_sup_ok = client.post(
-            f"/reviews/{support_task.id}/decide",
-            json={"decision": "approved", "reason": "looks good"},
-        )
+        r_sup_ok = decide(support.id, support_appr.id)
         assert r_sup_ok.status_code == 200, r_sup_ok.text
         assert r_sup_ok.json()["status"] == "approved"
 
-        # 5. Finance member with VIEWER dept role cannot list or decide Finance task
         active_tc["tc"] = TenantContext(
             user=finance_viewer,
             tenant_id=tenant.id,
             role=Role.REVIEWER,
             db=rolled_back_db,
         )
-        r_fv_list = client.get("/reviews?status=open&exclude_legacy=true")
+        r_fv_list = client.get("/reviews")
         assert r_fv_list.status_code == 200, r_fv_list.text
-        assert r_fv_list.json() == []
+        assert r_fv_list.json() == {"items": [], "total": 0}
+        assert decide(finance.id, finance_appr.id).status_code == 403
 
-        r_fv_dec = client.post(
-            f"/reviews/{finance_task.id}/decide",
-            json={"decision": "approved", "reason": "viewer attempt"},
-        )
-        assert r_fv_dec.status_code == 403, r_fv_dec.text
-
-        # 6. Company OWNER can list and decide Finance task -> 200
         active_tc["tc"] = TenantContext(
             user=owner,
             tenant_id=tenant.id,
             role=Role.OWNER,
             db=rolled_back_db,
         )
-        r_own_list = client.get("/reviews?status=open&exclude_legacy=true")
+        r_own_list = client.get("/reviews")
         assert r_own_list.status_code == 200, r_own_list.text
-        assert {item["id"] for item in r_own_list.json()} == {str(finance_task.id)}
-
-        r_own_dec = client.post(
-            f"/reviews/{finance_task.id}/decide",
-            json={"decision": "approved", "reason": "owner approved"},
-        )
+        assert {item["id"] for item in r_own_list.json()["items"]} == {str(finance_appr.id)}
+        r_own_dec = decide(finance.id, finance_appr.id)
         assert r_own_dec.status_code == 200, r_own_dec.text
         assert r_own_dec.json()["status"] == "approved"
+        assert decide(finance.id, finance_appr.id).status_code == 409
     finally:
         app.dependency_overrides.clear()
-
-
-# ---------------------------------------------------------------------------
-# F-13 (Security): Fail-closed APP_DATABASE_URL & Active Department Check in Celery Task
-# ---------------------------------------------------------------------------
 
 
 def test_f13_connectors_build_service_fails_closed_without_app_database_url(monkeypatch) -> None:
@@ -926,6 +887,12 @@ def test_f13_execute_workflow_run_task_blocks_inactive_and_archived_department(
                     yield
                 finally:
                     nested.rollback()
+
+            def commit(self_inner):
+                return None
+
+            def rollback(self_inner):
+                return None
 
             def __getattr__(self_inner, item):
                 return getattr(rolled_back_db, item)

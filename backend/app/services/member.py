@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.db.enums import Role
 from app.db.models import AuditLog, Department, DepartmentMember, Membership, User
 from app.schemas.member import MemberDepartmentSummary, MemberOut
+from app.services.platform_guard import assert_not_super_admin
 
 ADMIN_MANAGEABLE = frozenset({Role.BUILDER, Role.REVIEWER, Role.VIEWER})
 LAST_OWNER_MESSAGE = "A company must keep at least one Owner"
@@ -24,7 +25,6 @@ def forbidden() -> HTTPException:
     return HTTPException(status.HTTP_403_FORBIDDEN, "Your role does not allow this action")
 
 def _lock_owner_ids(db: Session, tenant_id: uuid.UUID) -> list[uuid.UUID]:
-    """Lock the Owner rows so two concurrent requests cannot both remove the last Owner."""
     return list(
         db.scalars(
             select(Membership.user_id)
@@ -131,6 +131,7 @@ def change_role(
     target_id: uuid.UUID,
     new_role: Role,
 ) -> MemberOut:
+    assert_not_super_admin(db, user_id=target_id)
     owners = _lock_owner_ids(db, tenant_id)
     membership = _get_membership(db, tenant_id, target_id)
     if not can_manage(actor_role, membership.role, new_role):
@@ -163,6 +164,7 @@ def remove_member(
     actor_role: Role,
     target_id: uuid.UUID,
 ) -> None:
+    assert_not_super_admin(db, user_id=target_id)
     owners = _lock_owner_ids(db, tenant_id)
     membership = _get_membership(db, tenant_id, target_id)
     is_self = target_id == actor_id

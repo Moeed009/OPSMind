@@ -1,4 +1,3 @@
-"""Dynamic, configuration-driven AI model router."""
 from __future__ import annotations
 
 from typing import Any
@@ -12,7 +11,6 @@ FAST_TASK_TYPES = {"classify", "extract", "summarize", "generate"}
 
 
 class ModelRouter:
-    """Selects provider and model based on task, complexity, latency, cost, tenant policy, and availability."""
 
     @classmethod
     def route(
@@ -106,7 +104,6 @@ class ModelRouter:
             choose_pro = True
             reasons.append(f"large context ({input_length} chars / ~{estimated_tokens} tokens)")
 
-        # Cost and latency constraints can downgrade Pro to Fast unless tenant forces Pro
         if choose_pro and not tenant_cfg.get("force_pro"):
             if max_latency_ms is not None and max_latency_ms < 1500:
                 choose_pro = False
@@ -183,7 +180,6 @@ class ModelRouter:
         priority: str = "normal",
         **kwargs: Any,
     ) -> RoutingDecision:
-        """Selects model and returns a RoutingDecision (which also compares equal to ModelTier)."""
         return cls.route(
             task_type=task_type,
             input_length=input_length,

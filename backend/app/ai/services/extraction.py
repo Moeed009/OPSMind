@@ -73,7 +73,6 @@ def _validate_field_type(field_name: str, value: Any, expected_type: str) -> Any
 
 
 class ExtractionService:
-    """Extracts structured fields from messages/documents without fabricating missing values."""
 
     @classmethod
     def extract_offline(
@@ -83,7 +82,6 @@ class ExtractionService:
         fields: list[str | FieldSpec | dict[str, Any]],
         correlation_id: str | None = None,
     ) -> AIExtractionResult:
-        """Rule-based extraction from actual input text only; missing values are None (never fabricated)."""
         t0 = time.perf_counter()
         specs = _normalize_field_specs(fields or ["title", "summary"])
         extracted: dict[str, Any] = {}

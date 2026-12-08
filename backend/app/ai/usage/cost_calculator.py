@@ -1,4 +1,3 @@
-"""Centralized, configurable AI token cost calculator."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,7 +6,6 @@ from decimal import ROUND_HALF_UP, Decimal
 
 @dataclass(frozen=True)
 class ModelPricing:
-    """Per-1M token pricing in USD."""
 
     input_per_million_usd: Decimal
     output_per_million_usd: Decimal
@@ -35,7 +33,6 @@ class CostCalculation:
 
 
 class CostCalculator:
-    """Calculates actual or estimated USD cost from token counts and configurable model pricing."""
 
     _custom_pricing: dict[str, ModelPricing] = {}
 

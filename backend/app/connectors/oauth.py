@@ -1,8 +1,3 @@
-"""Generic OAuth orchestration: PKCE, signed state (JWS), single-use server-side nonce.
-
-The server-side OAuthStateStore row is the trust anchor (tenant + user recorded while the
-user was authenticated). The JWS only carries nonce/provider/exp.
-"""
 from __future__ import annotations
 
 import base64
@@ -41,12 +36,9 @@ class OAuthStateStore(Protocol):
     async def save(self, record: StateRecord) -> None: ...
 
     async def consume(self, nonce: str) -> StateRecord | None:
-        """Atomically mark consumed and return the record, or None if missing/expired/consumed.
-        SQL: UPDATE oauth_states SET consumed_at = now()
-             WHERE nonce = $1 AND consumed_at IS NULL AND expires_at > now() RETURNING *"""
+        pass
 
 class InMemoryOAuthStateStore:
-    """For unit tests / local dev only."""
 
     def __init__(self, clock: Callable[[], float] = time.time):
         self._rows: dict[str, StateRecord] = {}
@@ -79,7 +71,6 @@ def sign_state(
     return jwt.encode(payload, secret, algorithm="HS256")
 
 def verify_state(token: str, *, secret: str, clock: Callable[[], float] = time.time) -> dict:
-    """Verify signature and expiry (expiry checked against an injectable clock)."""
     try:
         claims = jwt.decode(
             token, secret, algorithms=["HS256"],
@@ -102,7 +93,6 @@ async def start_authorization(
     department_id: str | None = None,
     clock: Callable[[], float] = time.time,
 ) -> str:
-    """Caller must already have verified CONNECTIONS_MANAGE. Returns the provider authorize URL."""
     nonce = secrets.token_urlsafe(32)
     verifier = new_code_verifier()
     exp = clock() + STATE_TTL_SECONDS
@@ -136,8 +126,6 @@ async def complete_authorization(
     redirect_uri: str,
     clock: Callable[[], float] = time.time,
 ) -> CallbackResult:
-    """Verify state, consume nonce (single use), exchange code. Persisting (upsert + encrypt +
-    audit) is done by the service layer using the returned tenant/user/account."""
     claims = verify_state(state, secret=state_secret, clock=clock)
     if claims["provider"] != connector.provider:
         raise InvalidOAuthState("provider mismatch")

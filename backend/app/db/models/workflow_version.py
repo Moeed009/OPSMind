@@ -72,3 +72,7 @@ class WorkflowVersion(UUIDPrimaryKeyMixin, TimestampMixin, TenantScopedMixin, Ba
         Uuid, ForeignKey("users.id", ondelete="SET NULL")
     )
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL")
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

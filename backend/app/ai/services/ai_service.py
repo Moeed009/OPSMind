@@ -1,4 +1,3 @@
-"""Provider-independent AIService orchestrating guardrails, routing, services, and usage tracking."""
 from __future__ import annotations
 
 import logging
@@ -42,7 +41,6 @@ logger = logging.getLogger("opsmind.ai.service")
 
 
 class AIService:
-    """High-level AI integration facade independent of provider-specific HTTP transport."""
 
     def __init__(
         self,
@@ -266,7 +264,6 @@ class AIService:
         correlation_id: str | None = None,
     ) -> AIExtractionResult:
         corr_id = correlation_id or uuid.uuid4().hex[:16]
-        # Scan for prompt injection on input while preserving structured identifiers (invoices/order IDs)
         guard_in = InputGuardrail.inspect_and_sanitize(
             text,
             enable_presidio=False,

@@ -1,4 +1,3 @@
-"""Comprehensive automated test suite for the OpsMind AI Integration Architecture."""
 from __future__ import annotations
 
 import asyncio
@@ -58,7 +57,6 @@ def _gemini_json_response(
 
 
 class TestProvidersAndReliability:
-    """1. Provider Tests: Gemini, auth errors, timeouts, rate limits, malformed responses, circuit breaker."""
 
     def test_successful_gemini_provider_request(self):
         def handler(request: httpx.Request) -> httpx.Response:
@@ -162,7 +160,6 @@ class TestProvidersAndReliability:
 
 
 class TestClassificationService:
-    """2. Classification Tests: valid category, invalid category, low confidence, unknown category, offline."""
 
     def test_correct_classification_with_provider(self):
         payload = json.dumps(
@@ -258,7 +255,6 @@ class TestClassificationService:
 
 
 class TestExtractionService:
-    """3. Extraction Tests: valid extraction, missing fields as None, invalid JSON, invalid types, zero fabrication."""
 
     def test_correct_field_extraction_with_evidence(self):
         payload = json.dumps(
@@ -295,7 +291,6 @@ class TestExtractionService:
         assert res.missing_required_fields == []
 
     def test_missing_fields_represented_as_null_never_fabricated(self):
-        # Offline extraction on text that has NO order_id and NO customer_name must return None, never '#INV-4029'
         res = ExtractionService.extract_offline(
             text="The dashboard is loading slowly today.",
             fields=["customer_name", "order_id", "amount"],
@@ -337,7 +332,6 @@ class TestExtractionService:
 
 
 class TestGenerationAndSummarization:
-    """4. Generation & Summarization Tests: successful drafts, empty output, context, draft-only, escalation."""
 
     def test_successful_email_and_slack_draft_generation(self):
         captured_prompts: list[str] = []
@@ -418,7 +412,6 @@ class TestGenerationAndSummarization:
 
 
 class TestAISecurityAndGuardrails:
-    """5. Security Tests: PII redaction before provider, prompt injection block, unsafe output block, fail-closed."""
 
     def test_pii_redacted_before_sending_to_external_provider(self):
         sent_text = ""
@@ -492,22 +485,18 @@ class TestAISecurityAndGuardrails:
 
 
 class TestUsageTrackingCostAndRouting:
-    """6. Usage & Routing Tests: token tracking, cost calculation, estimated vs actual, tenant budget & concurrency."""
 
     def test_centralized_cost_calculator_actual_and_estimated(self):
-        # Gemini 2.5 Flash: $0.15 / 1M input, $0.60 / 1M output
         calc = CostCalculator.calculate(
             model="gemini-2.5-flash",
             prompt_tokens=100_000,
             completion_tokens=50_000,
             usage_is_estimated=False,
         )
-        # 0.1 * 0.15 + 0.05 * 0.60 = 0.015 + 0.030 = 0.045000
         assert calc.cost_usd == Decimal("0.045000")
         assert calc.is_estimated is False
         assert calc.total_tokens == 150_000
 
-        # Unknown model -> falls back and flags is_estimated=True
         est = CostCalculator.calculate(
             model="custom-experimental-llm",
             prompt_tokens=10_000,
@@ -518,12 +507,8 @@ class TestUsageTrackingCostAndRouting:
     def test_tenant_usage_limit_and_concurrent_enforcement(self):
         tenant_id = uuid.uuid4()
         UsageTracker.reset_in_memory_state(tenant_id)
-        # Set a strict cap of $0.001000
         UsageTracker.set_in_memory_cap(tenant_id, Decimal("0.001000"))
 
-        # Each call with 2000 input + 1000 output tokens on gemini-2.5-flash costs:
-        # (2000 * 0.15 + 1000 * 0.60) / 1,000,000 = $0.000900
-        # Wait: if cap is $0.002000, at most 2 calls ($0.001800) can succeed; the remaining 6 must fail!
         UsageTracker.set_in_memory_cap(tenant_id, Decimal("0.002000"))
 
         payload = json.dumps({"category": "Billing", "confidence": 0.95, "reasoning": "Valid."})
@@ -558,28 +543,23 @@ class TestUsageTrackingCostAndRouting:
         monkeypatch.setattr(settings, "groq_fast_model", "llama-3.1-8b-instant")
         monkeypatch.setattr(settings, "groq_pro_model", "llama-3.3-70b-versatile")
         reg = ProviderRegistry(gemini_api_key="test-gemini", groq_api_key="")
-        # 1. Fast task
         d_fast = ModelRouter.route("classify", input_length=180, registry=reg)
         assert d_fast == ModelTier.FAST
         assert d_fast.provider == "gemini"
         assert "flash" in d_fast.model
 
-        # 2. Complex/Pro task
         d_pro = ModelRouter.route("agent", input_length=500, registry=reg)
         assert d_pro == ModelTier.PRO
         assert "pro" in d_pro.model
 
-        # 3. Latency budget downgrades Pro to Fast
         d_lat = ModelRouter.route("agent", input_length=500, max_latency_ms=800, registry=reg)
         assert d_lat == ModelTier.FAST
         assert "latency budget" in d_lat.reason
 
-        # 4. Unconfigured Groq falls back to available Gemini
         d_fb = ModelRouter.route("classify", preferred_provider="groq", registry=reg)
         assert d_fb.provider == "gemini"
         assert d_fb.is_fallback is True
 
-        # 5. Hybrid Gemini Pro + Groq routing when both are configured
         hybrid_reg = ProviderRegistry(gemini_api_key="test-gemini", groq_api_key="test-groq")
         d_hybrid_fast = ModelRouter.route("classify", input_length=120, registry=hybrid_reg)
         assert d_hybrid_fast.provider == "groq"

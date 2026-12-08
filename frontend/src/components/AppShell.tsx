@@ -1,9 +1,9 @@
+import * as RadixDialog from '@radix-ui/react-dialog';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   BookOpen,
   Building2,
-  ChevronDown,
-  Inbox,
+  ChevronsUpDown,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -12,106 +12,183 @@ import {
   PanelLeftClose,
   Plug,
   Settings,
-  Sparkles,
   Sun,
   Users,
   X,
 } from 'lucide-react';
-import { useEffect, useState, type ComponentType } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState, type ComponentType } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../lib/api';
+import { departmentIcon } from '../lib/departmentIcons';
+import { useDepartments } from '../lib/departmentsApi';
 import { useActiveTenant, useMe } from '../lib/hooks';
-import { fetchReviews } from '../lib/reviewsApi';
 import { setTenantId } from '../lib/tenant';
 import { useTheme } from '../lib/themeContext';
+import { REGION_LABELS } from '../lib/types';
+import Breadcrumbs from './shell/Breadcrumbs';
+import CommandMenu from './shell/CommandMenu';
+import NotificationBell from './NotificationBell';
 import TenantSwitcher from './TenantSwitcher';
-import { Badge, RoleBadge, Tooltip } from './ui';
+import { Avatar, Brand, BrandMark, RoleBadge, StatusDot, Tooltip } from './kit';
 
 interface NavItem {
   label: string;
   to: string;
   icon: ComponentType<{ className?: string }>;
-  badge?: number;
   adminOnly?: boolean;
 }
 
-function SidebarLogo({ collapsed }: { collapsed: boolean }) {
-  return (
-    <div
-      className={`flex h-14 items-center gap-2.5 border-b border-[var(--sidebar-border)] ${
-        collapsed ? 'justify-center px-2' : 'px-4'
-      }`}
-    >
-      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-lg)] bg-gradient-to-br from-[var(--primary)] to-violet-500 text-white shadow-sm shadow-[var(--primary-glow)]">
-        <Sparkles className="h-4 w-4" />
-      </div>
-      {!collapsed && (
-        <div className="min-w-0 flex-1">
-          <span className="font-display block text-sm font-bold tracking-tight text-[var(--text)]">
-            OpsMind
-          </span>
-          <span className="block text-[10px] font-medium text-[var(--text-subtle)]">
-            Automation Studio
-          </span>
-        </div>
-      )}
-    </div>
-  );
-}
+const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
+  {
+    label: 'Workspace',
+    items: [
+      { label: 'Overview', to: '/', icon: LayoutDashboard },
+      { label: 'Departments', to: '/departments', icon: Building2 },
+    ],
+  },
+  {
+    label: 'Resources',
+    items: [
+      { label: 'Connectors', to: '/connectors', icon: Plug },
+      { label: 'Knowledge Base', to: '/knowledge', icon: BookOpen },
+    ],
+  },
+  {
+    label: 'Company',
+    items: [
+      { label: 'Members', to: '/members', icon: Users },
+      { label: 'Settings', to: '/settings', icon: Settings, adminOnly: true },
+    ],
+  },
+];
 
-function NavItemEl({
+const ICON_BUTTON =
+  'inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--text)]';
+
+const MENU_ITEM =
+  'flex h-8 cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 text-[13px] text-[var(--text)] outline-none data-[highlighted]:bg-[var(--surface-muted)]';
+
+function NavRow({
   item,
   collapsed,
-  activeRoute,
+  active,
+  trailing,
   onClick,
 }: {
   item: NavItem;
   collapsed: boolean;
-  activeRoute: boolean;
+  active: boolean;
+  trailing?: React.ReactNode;
   onClick?: () => void;
 }) {
   const Icon = item.icon;
-
   const link = (
     <NavLink
       to={item.to}
       onClick={onClick}
-      className={`group relative flex items-center gap-2.5 rounded-[var(--radius-lg)] py-2 text-[13px] font-medium transition-all duration-150 ${
-        collapsed ? 'justify-center px-2' : 'px-3'
+      aria-label={collapsed ? item.label : undefined}
+      className={`flex h-8 items-center gap-2.5 rounded-[var(--radius-md)] text-[13px] transition-colors ${
+        collapsed ? 'justify-center' : 'px-2.5'
       } ${
-        activeRoute
-          ? 'bg-[var(--primary-soft)] text-[var(--primary)] font-semibold shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--primary)_22%,transparent)]'
-          : 'text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)]'
+        active
+          ? 'bg-[var(--surface)] font-medium text-[var(--text)] shadow-[inset_2px_0_0_var(--signal),var(--shadow-xs)] ring-1 ring-[var(--border)]'
+          : 'text-[var(--text-muted)] hover:bg-[color-mix(in_srgb,var(--text)_5%,transparent)] hover:text-[var(--text)]'
       }`}
     >
       <Icon
-        className={`h-4 w-4 shrink-0 transition-transform duration-150 ${
-          activeRoute ? 'text-[var(--primary)]' : 'group-hover:scale-105'
-        }`}
+        className={`h-4 w-4 shrink-0 ${active ? 'text-[var(--primary)]' : 'text-[var(--text-subtle)]'}`}
       />
-      {!collapsed && <span className="flex-1 truncate">{item.label}</span>}
-      {item.badge !== undefined && item.badge > 0 && (
-        <Badge
-          variant="warning"
-          size="xs"
-          className={collapsed ? 'absolute -right-1 -top-1' : ''}
-        >
-          {item.badge}
-        </Badge>
-      )}
+      {!collapsed && <span className="min-w-0 flex-1 truncate">{item.label}</span>}
+      {!collapsed && trailing}
     </NavLink>
   );
+  return (
+    <li>
+      {collapsed ? (
+        <Tooltip content={item.label} side="right">
+          {link}
+        </Tooltip>
+      ) : (
+        link
+      )}
+    </li>
+  );
+}
 
-  if (collapsed) {
-    return (
-      <li>
-        <Tooltip content={item.label}>{link}</Tooltip>
-      </li>
-    );
-  }
+function SidebarNav({
+  label,
+  collapsed,
+  isAdmin,
+  onNavigate,
+}: {
+  label: string;
+  collapsed: boolean;
+  isAdmin: boolean;
+  onNavigate?: () => void;
+}) {
+  const { pathname } = useLocation();
+  const { data } = useDepartments();
+  const departments = (Array.isArray(data) ? data : []).filter((d) => d.status !== 'archived');
 
-  return <li>{link}</li>;
+  const isActive = (to: string) =>
+    to === '/'
+      ? pathname === '/'
+      : to === '/departments'
+        ? pathname === to ||
+          (pathname.startsWith(`${to}/`) && !departments.some((d) => pathname.startsWith(`${to}/${d.id}`)))
+        : pathname.startsWith(to);
+
+  return (
+    <nav aria-label={label} className="space-y-5">
+      {NAV_GROUPS.map((group) => (
+        <div key={group.label}>
+          {!collapsed && (
+            <p className="px-2.5 pb-1.5 font-mono text-[10.5px] font-medium uppercase tracking-[0.1em] text-[var(--text-subtle)]">{group.label}</p>
+          )}
+          <ul className="space-y-0.5">
+            {group.items
+              .filter((item) => !item.adminOnly || isAdmin)
+              .map((item) => (
+                <NavRow
+                  key={item.to}
+                  item={item}
+                  collapsed={collapsed}
+                  active={isActive(item.to)}
+                  onClick={onNavigate}
+                />
+              ))}
+            {group.label === 'Workspace' && departments.length > 0 && (
+              <li>
+                <ul
+                  aria-label="Departments"
+                  className={`space-y-0.5 ${collapsed ? 'pt-0.5' : 'ml-[17px] border-l border-[var(--border)] pl-2 pt-0.5'}`}
+                >
+                  {departments.map((dept) => {
+                    const to = `/departments/${dept.id}`;
+                    return (
+                      <NavRow
+                        key={dept.id}
+                        item={{ label: dept.name, to, icon: departmentIcon(dept.department_type) }}
+                        collapsed={collapsed}
+                        active={pathname === to || pathname.startsWith(`${to}/`)}
+                        onClick={onNavigate}
+                        trailing={
+                          dept.status === 'inactive' ? (
+                            <span className="text-[11px] text-[var(--text-subtle)]">Off</span>
+                          ) : undefined
+                        }
+                      />
+                    );
+                  })}
+                </ul>
+              </li>
+            )}
+          </ul>
+        </div>
+      ))}
+    </nav>
+  );
 }
 
 export default function AppShell() {
@@ -123,19 +200,9 @@ export default function AppShell() {
   const location = useLocation();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
-  useEffect(() => {
-    if (!mobileMenuOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMobileMenuOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mobileMenuOpen]);
-
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
-    return window.localStorage.getItem('opsmind_sidebar_collapsed') === 'true';
-  });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () => window.localStorage.getItem('opsmind_sidebar_collapsed') === 'true',
+  );
 
   const toggleSidebar = () => {
     setSidebarCollapsed((prev) => {
@@ -145,30 +212,13 @@ export default function AppShell() {
     });
   };
 
-  const { data: openReviews } = useQuery({
-    queryKey: ['reviews', 'open', active?.id],
-    queryFn: () => fetchReviews('open'),
-    enabled: Boolean(active?.id),
-    refetchInterval: 15000,
-  });
-
-  const pendingCount = openReviews?.length ?? 0;
   const isAdminOrOwner = active?.role === 'owner' || active?.role === 'admin';
-
-  const navItems: NavItem[] = [
-    { label: 'Overview', to: '/', icon: LayoutDashboard },
-    { label: 'Departments', to: '/departments', icon: Building2 },
-    { label: 'Review Inbox', to: '/reviews', icon: Inbox, badge: pendingCount },
-    { label: 'Knowledge Base', to: '/knowledge', icon: BookOpen },
-    { label: 'Connectors', to: '/connectors', icon: Plug },
-    { label: 'Members', to: '/members', icon: Users },
-    { label: 'Settings', to: '/settings', icon: Settings, adminOnly: true },
-  ];
-
-  const visibleNav = navItems.filter((item) => !item.adminOnly || isAdminOrOwner);
 
   const logout = useMutation({
     mutationFn: () => api('/auth/logout', { method: 'POST' }),
+    onMutate: () => {
+      void queryClient.cancelQueries();
+    },
     onSettled: () => {
       setTenantId(null);
       queryClient.clear();
@@ -176,144 +226,100 @@ export default function AppShell() {
     },
   });
 
-  const userInitials = me?.full_name
-    ? me.full_name
-        .split(' ')
-        .map((part) => part[0])
-        .join('')
-        .toUpperCase()
-        .slice(0, 2)
-    : (me?.email?.[0] ?? 'U').toUpperCase();
+  const displayName = me?.full_name || me?.email || 'User';
 
-  const isRouteActive = (to: string) =>
-    to === '/' ? location.pathname === '/' : location.pathname.startsWith(to);
+  const isCanvasRoute = /^\/departments\/[^/]+\/workflows\/[^/]+/.test(location.pathname);
 
-  // Full-bleed studio layout for workflow canvas pages
-  const isCanvasRoute =
-    /^\/departments\/[^/]+\/workflows\/[^/]+/.test(location.pathname) ||
-    /^\/workflows\/[^/]+/.test(location.pathname);
+  const commandPages = NAV_GROUPS.flatMap((group) => group.items).filter(
+    (item) => !item.adminOnly || isAdminOrOwner,
+  );
+
+  const ThemeIcon = theme === 'dark' ? Sun : Moon;
+  const SidebarIcon = sidebarCollapsed ? PanelLeft : PanelLeftClose;
 
   return (
     <div className="flex min-h-screen w-full overflow-x-clip bg-[var(--bg)] text-[var(--text)]">
-      {/* ── Desktop Sidebar ─────────────────────────────────────────── */}
+      <a
+        href="#main-content"
+        className="sr-only z-50 rounded-[var(--radius-md)] bg-[var(--surface)] px-3 py-2 text-sm font-medium focus:not-sr-only focus:fixed focus:left-3 focus:top-3"
+      >
+        Skip to content
+      </a>
+
       <aside
         aria-label="Sidebar navigation"
-        className={`hidden md:flex shrink-0 flex-col border-r border-[var(--sidebar-border)] bg-[var(--sidebar-bg)] transition-[width] duration-200 sticky top-0 h-screen ${
-          sidebarCollapsed ? 'w-16' : 'w-60'
+        className={`sticky top-0 hidden h-screen shrink-0 flex-col border-r border-[var(--sidebar-border)] bg-[var(--sidebar-bg)] transition-[width] duration-200 md:flex ${
+          sidebarCollapsed ? 'w-[60px]' : 'w-60'
         }`}
       >
-        <SidebarLogo collapsed={sidebarCollapsed} />
+        <NavLink
+          to="/"
+          aria-label="OpsMind home"
+          className={`flex h-14 shrink-0 items-center ${sidebarCollapsed ? 'justify-center' : 'px-4'}`}
+        >
+          {sidebarCollapsed ? <BrandMark /> : <Brand />}
+        </NavLink>
 
-        <div className="flex flex-1 flex-col justify-between overflow-y-auto px-2.5 py-3">
-          <nav aria-label="Primary navigation">
-            {!sidebarCollapsed && (
-              <div className="px-2.5 pb-2 pt-1 text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--text-subtle)]">
-                Platform
-              </div>
-            )}
-            <ul className="space-y-1">
-              {visibleNav.map((item) => (
-                <NavItemEl
-                  key={item.to}
-                  item={item}
-                  collapsed={sidebarCollapsed}
-                  activeRoute={isRouteActive(item.to)}
-                />
-              ))}
-            </ul>
-          </nav>
-
-          {!sidebarCollapsed && active && (
-            <div className="mt-4 rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--surface-muted)]/60 p-3">
-              <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                <span className="font-medium">Workspace</span>
-                <span className="rounded bg-[var(--primary-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-[var(--primary)]">
-                  {active.region}
-                </span>
-              </div>
-              <div className="mt-1.5 truncate text-xs font-semibold text-[var(--text)]">
-                {active.name}
-              </div>
-            </div>
-          )}
-
-          {sidebarCollapsed && active && (
-            <div className="mt-4 flex justify-center">
-              <Tooltip content={active.name}>
-                <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] bg-[var(--primary-soft)] text-xs font-bold text-[var(--primary)] cursor-default">
-                  {active.name?.[0]?.toUpperCase() ?? 'W'}
-                </div>
-              </Tooltip>
-            </div>
-          )}
+        <div className="flex-1 overflow-y-auto px-3 py-3">
+          <SidebarNav
+            label="Primary navigation"
+            collapsed={sidebarCollapsed}
+            isAdmin={isAdminOrOwner}
+          />
         </div>
+
+        {!sidebarCollapsed && active && (
+          <div className="flex items-center gap-2 border-t border-[var(--sidebar-border)] px-5 py-3 text-xs text-[var(--text-subtle)]">
+            <StatusDot tone="success" />
+            <span className="truncate">{REGION_LABELS[active.region] ?? active.region} data region</span>
+          </div>
+        )}
       </aside>
 
-      {/* ── Right Column (Header + Main) ───────────────────────────── */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 glass border-b border-[var(--border)]">
-          <div className="flex h-14 items-center justify-between gap-2 px-3 sm:px-5">
-            {/* Left side */}
+        <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[color-mix(in_srgb,var(--bg)_88%,transparent)] backdrop-blur-md">
+          <div className="flex h-14 items-center justify-between gap-3 px-3 sm:px-4">
             <div className="flex min-w-0 flex-1 items-center gap-2">
-              {/* Mobile menu toggle */}
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen((prev) => !prev)}
                 aria-label="Toggle navigation menu"
                 aria-expanded={mobileMenuOpen}
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)] transition-colors md:hidden cursor-pointer"
+                className={`${ICON_BUTTON} md:hidden`}
               >
-                {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+                <Menu className="h-[18px] w-[18px]" />
               </button>
-
-              {/* Desktop sidebar toggle */}
-              <Tooltip content={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
+              <Tooltip content={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} side="bottom">
                 <button
                   type="button"
                   onClick={toggleSidebar}
                   aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-                  className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)] transition-colors md:inline-flex cursor-pointer"
+                  className={`${ICON_BUTTON} max-md:hidden`}
                 >
-                  {sidebarCollapsed ? (
-                    <PanelLeft className="h-4 w-4" />
-                  ) : (
-                    <PanelLeftClose className="h-4 w-4" />
-                  )}
+                  <SidebarIcon className="h-4 w-4" />
                 </button>
               </Tooltip>
-
-              {/* Mobile-only logo */}
-              <NavLink to="/" className="flex shrink-0 items-center gap-2 md:hidden">
-                <div className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-md)] bg-gradient-to-br from-[var(--primary)] to-violet-500 text-white shadow-xs">
-                  <Sparkles className="h-3.5 w-3.5" />
-                </div>
-                <span className="hidden xs:inline font-display text-sm font-bold tracking-tight text-[var(--text)]">
-                  OpsMind
-                </span>
-              </NavLink>
-
-              <div className="mx-0.5 hidden h-4 w-px bg-[var(--border)] sm:block" />
-              <div className="min-w-0 max-w-[160px] sm:max-w-xs">
-                <TenantSwitcher />
-              </div>
+              <TenantSwitcher />
+              <span className="hidden text-[var(--border-hover)] md:inline" aria-hidden="true">
+                /
+              </span>
+              <Breadcrumbs />
             </div>
 
-            {/* Right side */}
-            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-              {active && (
-                <div className="hidden sm:block">
-                  <RoleBadge role={active.role} />
-                </div>
-              )}
-
-              <Tooltip content={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
+            <div className="flex shrink-0 items-center gap-1">
+              <CommandMenu pages={commandPages} />
+              <NotificationBell />
+              <Tooltip
+                content={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                side="bottom"
+              >
                 <button
                   type="button"
                   onClick={toggleTheme}
                   aria-label="Toggle theme"
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
+                  className={ICON_BUTTON}
                 >
-                  {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                  <ThemeIcon className="h-4 w-4" />
                 </button>
               </Tooltip>
 
@@ -322,60 +328,41 @@ export default function AppShell() {
                   <button
                     type="button"
                     aria-label="User menu"
-                    className="flex max-w-[calc(100vw-1rem)] lg:max-w-[200px] items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-1.5 sm:px-2 py-1 text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-muted)] transition-colors cursor-pointer overflow-hidden"
+                    className="ml-1 flex cursor-pointer items-center gap-1 rounded-full transition-colors hover:bg-[var(--surface-muted)] lg:pr-1.5"
                   >
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--primary-soft)] text-[11px] font-semibold text-[var(--primary)]">
-                      {userInitials}
-                    </span>
-                    <span className="hidden truncate text-[var(--text-muted)] lg:inline">
-                      {me?.email}
-                    </span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
+                    <Avatar name={displayName} />
+                    <ChevronsUpDown className="hidden h-3.5 w-3.5 text-[var(--text-subtle)] lg:block" />
                   </button>
                 </DropdownMenu.Trigger>
-
                 <DropdownMenu.Portal>
                   <DropdownMenu.Content
                     align="end"
-                    sideOffset={6}
-                    className="z-50 w-56 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-[var(--shadow-md)]"
+                    sideOffset={8}
+                    className="ws-pop z-50 w-60 rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--surface-elevated)] p-1.5 shadow-[var(--shadow-md)]"
                   >
-                    <div className="mb-1 border-b border-[var(--border)] px-2.5 py-2">
-                      <p className="truncate text-xs font-semibold text-[var(--text)]">
-                        {me?.full_name || 'Workspace User'}
-                      </p>
-                      <p className="truncate text-[11px] text-[var(--text-muted)]">{me?.email}</p>
+                    <div className="flex items-start justify-between gap-3 px-2.5 py-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-[var(--text)]">
+                          {me?.full_name || 'Workspace user'}
+                        </p>
+                        <p className="truncate text-xs text-[var(--text-muted)]">{me?.email}</p>
+                      </div>
+                      {active && <RoleBadge role={active.role} scope="company" />}
                     </div>
-
+                    <DropdownMenu.Separator className="my-1 h-px bg-[var(--border)]" />
                     {isAdminOrOwner && (
-                      <DropdownMenu.Item
-                        onSelect={() => navigate('/settings')}
-                        className="flex items-center gap-2 rounded-[var(--radius-md)] px-2.5 py-1.5 text-xs text-[var(--text)] hover:bg-[var(--surface-muted)] focus:bg-[var(--surface-muted)] focus:outline-none cursor-pointer"
-                      >
-                        <Settings className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                      <DropdownMenu.Item onSelect={() => navigate('/settings')} className={MENU_ITEM}>
+                        <Settings className="h-4 w-4 text-[var(--text-subtle)]" />
                         Settings
                       </DropdownMenu.Item>
                     )}
-
-                    <DropdownMenu.Item
-                      onSelect={toggleTheme}
-                      className="flex items-center gap-2 rounded-[var(--radius-md)] px-2.5 py-1.5 text-xs text-[var(--text)] hover:bg-[var(--surface-muted)] focus:bg-[var(--surface-muted)] focus:outline-none cursor-pointer"
-                    >
-                      {theme === 'dark' ? (
-                        <Sun className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                      ) : (
-                        <Moon className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                      )}
+                    <DropdownMenu.Item onSelect={toggleTheme} className={MENU_ITEM}>
+                      <ThemeIcon className="h-4 w-4 text-[var(--text-subtle)]" />
                       {theme === 'dark' ? 'Light mode' : 'Dark mode'}
                     </DropdownMenu.Item>
-
                     <DropdownMenu.Separator className="my-1 h-px bg-[var(--border)]" />
-
-                    <DropdownMenu.Item
-                      onSelect={() => logout.mutate()}
-                      className="flex items-center gap-2 rounded-[var(--radius-md)] px-2.5 py-1.5 text-xs text-[var(--danger)] hover:bg-[var(--danger-soft)] focus:bg-[var(--danger-soft)] focus:outline-none cursor-pointer"
-                    >
-                      <LogOut className="h-3.5 w-3.5" />
+                    <DropdownMenu.Item onSelect={() => logout.mutate()} className={MENU_ITEM}>
+                      <LogOut className="h-4 w-4 text-[var(--text-subtle)]" />
                       Log out
                     </DropdownMenu.Item>
                   </DropdownMenu.Content>
@@ -385,89 +372,59 @@ export default function AppShell() {
           </div>
         </header>
 
-        {/* ── Mobile Drawer ───────────────────────────────────────────── */}
-        {mobileMenuOpen && (
-          <div className="fixed inset-0 z-40 md:hidden">
-            <div
-              className="fixed inset-0 bg-black/60 backdrop-blur-sm"
-              onClick={() => setMobileMenuOpen(false)}
-            />
-
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-label="Mobile navigation"
-              className="fixed inset-y-0 left-0 z-50 flex w-[min(20rem,88vw)] flex-col justify-between border-r border-[var(--sidebar-border)] bg-[var(--sidebar-bg)] shadow-[var(--shadow-lg)]"
+        <RadixDialog.Root open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
+          <RadixDialog.Portal>
+            <RadixDialog.Overlay className="ws-fade fixed inset-0 z-40 bg-black/45 md:hidden" />
+            <RadixDialog.Content
+              aria-describedby={undefined}
+              className="ws-slide-left fixed inset-y-0 left-0 z-50 flex w-[min(18rem,86vw)] flex-col border-r border-[var(--sidebar-border)] bg-[var(--sidebar-bg)] shadow-[var(--shadow-lg)] focus:outline-none md:hidden"
             >
-              <div className="flex min-h-0 flex-1 flex-col">
-                <div className="flex h-14 items-center justify-between border-b border-[var(--sidebar-border)] px-4">
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-md)] bg-gradient-to-br from-[var(--primary)] to-violet-500 text-white">
-                      <Sparkles className="h-3.5 w-3.5" />
-                    </div>
-                    <span className="font-display text-sm font-bold text-[var(--text)]">OpsMind</span>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label="Close navigation menu"
-                    onClick={() => setMobileMenuOpen(false)}
-                    className="rounded-[var(--radius-md)] p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)] cursor-pointer"
-                  >
+              <RadixDialog.Title className="sr-only">Mobile navigation</RadixDialog.Title>
+              <div className="flex h-14 shrink-0 items-center justify-between px-4">
+                <Brand />
+                <RadixDialog.Close asChild>
+                  <button type="button" aria-label="Close navigation menu" className={ICON_BUTTON}>
                     <X className="h-4 w-4" />
                   </button>
-                </div>
-
-                <div className="flex-1 overflow-y-auto px-3 pt-3">
-                  <div className="px-2.5 pb-2 text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--text-subtle)]">
-                    Platform
-                  </div>
-                  <nav aria-label="Mobile primary navigation">
-                    <ul className="space-y-1">
-                      {visibleNav.map((item) => (
-                        <NavItemEl
-                          key={item.to}
-                          item={item}
-                          collapsed={false}
-                          activeRoute={isRouteActive(item.to)}
-                          onClick={() => setMobileMenuOpen(false)}
-                        />
-                      ))}
-                    </ul>
-                  </nav>
-                </div>
+                </RadixDialog.Close>
               </div>
-
-              <div className="space-y-3 border-t border-[var(--sidebar-border)] px-4 py-4">
-                <div className="flex items-center gap-2.5">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--primary-soft)] text-xs font-semibold text-[var(--primary)]">
-                    {userInitials}
-                  </span>
-                  <div className="min-w-0">
-                    <p className="truncate text-xs font-semibold text-[var(--text)]">
-                      {me?.email}
+              <div className="flex-1 overflow-y-auto px-3 py-3">
+                <SidebarNav
+                  label="Mobile primary navigation"
+                  collapsed={false}
+                  isAdmin={isAdminOrOwner}
+                  onNavigate={() => setMobileMenuOpen(false)}
+                />
+              </div>
+              <div className="flex items-center gap-2.5 border-t border-[var(--sidebar-border)] px-4 py-3">
+                <Avatar name={displayName} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13px] font-medium text-[var(--text)]">{displayName}</p>
+                  {active && (
+                    <p className="text-xs capitalize text-[var(--text-muted)]">
+                      {active.role === 'viewer' ? 'Member' : active.role}
                     </p>
-                    {active && <RoleBadge role={active.role} />}
-                  </div>
+                  )}
                 </div>
                 <button
                   type="button"
+                  aria-label="Log out"
                   onClick={() => logout.mutate()}
-                  className="flex w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface-muted)] px-3 py-2 text-xs font-medium text-[var(--text)] hover:bg-[var(--border)] cursor-pointer"
+                  className={ICON_BUTTON}
                 >
-                  <LogOut className="h-3.5 w-3.5" />
-                  Log out
+                  <LogOut className="h-4 w-4" />
                 </button>
               </div>
-            </div>
-          </div>
-        )}
+            </RadixDialog.Content>
+          </RadixDialog.Portal>
+        </RadixDialog.Root>
 
-        {/* ── Main content ────────────────────────────────────────────── */}
         <main
+          id="main-content"
           className={
             isCanvasRoute
-              ? 'w-full min-w-0 flex-1 flex flex-col'
-              : 'mx-auto w-full max-w-7xl min-w-0 flex-1 p-4 sm:p-6 lg:p-8 animate-fade-in'
+              ? 'flex w-full min-w-0 flex-1 flex-col'
+              : 'reveal-page mx-auto w-full min-w-0 max-w-[1240px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8'
           }
         >
           <Outlet />

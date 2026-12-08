@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Alert, AuthLayout, Button, Input } from '../components/ui';
+import { Alert, AuthLayout, Button, Input } from '../components/kit';
 import { api, getErrorMessage } from '../lib/api';
 import { encryptAuthPayload } from '../lib/payloadCrypto';
 import { MIN_PASSWORD_LENGTH, type SignupResult } from '../lib/types';
@@ -141,7 +141,7 @@ export default function SignupPage() {
             if (fieldErrors.confirm) setFieldErrors((prev) => ({ ...prev, confirm: undefined }));
           }}
         />
-        <Button type="submit" className="w-full" loading={signup.isPending || signup.isSuccess}>
+        <Button type="submit" size="lg" className="w-full" loading={signup.isPending || signup.isSuccess}>
           Create account
         </Button>
       </form>

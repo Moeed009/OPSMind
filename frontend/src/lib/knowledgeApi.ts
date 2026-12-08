@@ -9,6 +9,8 @@ export interface KnowledgeDocument {
   source: string;
   status: string;
   source_url: string | null;
+  mime_type?: string | null;
+  storage_path?: string | null;
   size_bytes: number | null;
   chunk_count: number;
   preview: string;
@@ -34,8 +36,40 @@ export function createKnowledgeDocument(payload: {
   });
 }
 
+export function uploadKnowledgeDocumentFile(payload: {
+  file: File;
+  title?: string;
+  source_url?: string;
+  department_id?: string | null;
+  scope?: 'company_shared' | 'department_private';
+}): Promise<KnowledgeDocument> {
+  const form = new FormData();
+  form.append('file', payload.file);
+  if (payload.title && payload.title.trim()) form.append('title', payload.title.trim());
+  if (payload.source_url && payload.source_url.trim()) form.append('source_url', payload.source_url.trim());
+  form.append('scope', payload.scope ?? 'company_shared');
+  if (payload.department_id) form.append('department_id', payload.department_id);
+  return api<KnowledgeDocument>('/knowledge/upload', {
+    method: 'POST',
+    body: form,
+  });
+}
+
 export function deleteKnowledgeDocument(id: string): Promise<void> {
   return api<void>(`/knowledge/${id}`, {
     method: 'DELETE',
+  });
+}
+
+export interface SyncKnowledgeResult {
+  connection_id: string;
+  provider: string;
+  scope: string;
+  synced_count: number;
+}
+
+export function syncConnectionKnowledge(connectionId: string): Promise<SyncKnowledgeResult> {
+  return api<SyncKnowledgeResult>(`/knowledge/sync/${connectionId}`, {
+    method: 'POST',
   });
 }

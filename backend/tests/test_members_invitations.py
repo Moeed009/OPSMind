@@ -1,5 +1,3 @@
-"""Members + invitations (FR-1.4, AC-2): real DB, opsmind_app role, RLS ON."""
-
 import hashlib
 import uuid
 from typing import Annotated
@@ -31,7 +29,6 @@ def fake_user(
 
 
 class World:
-    """Owner connection se seed/inspect (RLS bypass); requests opsmind_app se jati hain."""
 
     def __init__(self, engine):
         self.engine = engine
@@ -62,17 +59,17 @@ class World:
         )
         return uid, email
 
-    def company(self, roles=ROLES) -> dict:
+    def company(self, roles=ROLES, plan: str = "pro") -> dict:
         tid = uuid.uuid4()
         TENANTS.append(tid)
         users = {}
         with self.engine.begin() as conn:
             conn.execute(
                 text(
-                    "insert into tenants (id, name, slug, region) "
-                    "values (:i, 'MI Co', :s, 'eu')"
+                    "insert into tenants (id, name, slug, region, plan) "
+                    "values (:i, 'MI Co', :s, 'eu', :p)"
                 ),
-                {"i": tid, "s": f"mi-{tid.hex[:12]}"},
+                {"i": tid, "s": f"mi-{tid.hex[:12]}", "p": plan},
             )
             for role in roles:
                 uid = self.new_user_id()
@@ -138,7 +135,6 @@ def world(owner_engine):
 
 @pytest.fixture(scope="module")
 def shared(world):
-    """Sirf read-only / non-mutating tests ke liye ek common company."""
     return world.company()
 
 
@@ -165,7 +161,7 @@ def remove(actor, tenant, target):
     return client.delete(f"/members/{target}", headers=h(actor, tenant))
 
 
-def invite(actor, tenant, email, role="builder"):
+def invite(actor, tenant, email, role="viewer"):
     return client.post(
         "/invitations", json={"email": email, "role": role}, headers=h(actor, tenant)
     )
@@ -179,9 +175,6 @@ def accept(uid, email, token):
     return client.post(
         "/invitations/accept", json={"token": token}, headers=h(uid, email=email)
     )
-
-
-# ------------------------------------------------------------------ members
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -204,18 +197,18 @@ def test_low_roles_cannot_change_or_remove_others(world, shared, role):
 def test_owner_changes_role_and_it_is_audited(world):
     c = world.company(("owner", "viewer"))
     tenant, owner, viewer = c["tenant"], c["users"]["owner"], c["users"]["viewer"]
-    r = patch_role(owner, tenant, viewer, "builder")
+    r = patch_role(owner, tenant, viewer, "admin")
     assert r.status_code == 200
-    assert r.json()["role"] == "builder"
-    assert world.role_of(tenant, viewer) == "builder"
+    assert r.json()["role"] == "admin"
+    assert world.role_of(tenant, viewer) == "admin"
     assert world.audit(tenant, "member.role_changed") == 1
 
 
 def test_admin_can_manage_lower_roles(world):
     c = world.company(("owner", "admin", "viewer", "builder"))
     tenant, users = c["tenant"], c["users"]
-    assert patch_role(users["admin"], tenant, users["viewer"], "reviewer").status_code == 200
-    assert world.role_of(tenant, users["viewer"]) == "reviewer"
+    assert patch_role(users["admin"], tenant, users["builder"], "viewer").status_code == 200
+    assert world.role_of(tenant, users["builder"]) == "viewer"
     assert remove(users["admin"], tenant, users["builder"]).status_code == 204
     assert world.role_of(tenant, users["builder"]) is None
 
@@ -304,14 +297,11 @@ def test_invalid_role_payload_is_422(shared, body):
     assert r.status_code == 422
 
 
-# -------------------------------------------------------------- invitations
-
-
 def test_owner_creates_invitation_and_token_is_hashed(world):
     c = world.company(("owner",))
     tenant, owner = c["tenant"], c["users"]["owner"]
     email = new_email()
-    r = invite(owner, tenant, email, "builder")
+    r = invite(owner, tenant, email, "viewer")
     assert r.status_code == 201
     body = r.json()
     token = body["token"]
@@ -322,7 +312,7 @@ def test_owner_creates_invitation_and_token_is_hashed(world):
     )
     assert row.token_hash == hashlib.sha256(token.encode()).hexdigest()
     assert row.token_hash != token
-    assert (row.email, row.role) == (email, "builder")
+    assert (row.email, row.role) == (email, "viewer")
     assert world.audit(tenant, "invitation.created") == 1
 
 
@@ -331,7 +321,7 @@ def test_owner_creates_invitation_and_token_is_hashed(world):
     [
         ("owner", "admin", 201),
         ("owner", "viewer", 201),
-        ("admin", "builder", 201),
+        ("admin", "viewer", 201),
         ("admin", "admin", 403),
         ("builder", "viewer", 403),
         ("reviewer", "viewer", 403),
@@ -341,6 +331,15 @@ def test_owner_creates_invitation_and_token_is_hashed(world):
 def test_invite_role_rules(shared, actor, role, expected):
     r = invite(shared["users"][actor], shared["tenant"], new_email(), role)
     assert r.status_code == expected
+
+
+def test_free_plan_seat_limit_blocks_invites_with_402(world):
+    c = world.company(("owner", "viewer"), plan="free")
+    tenant, owner = c["tenant"], c["users"]["owner"]
+    assert invite(owner, tenant, new_email()).status_code == 201
+    r = invite(owner, tenant, new_email())
+    assert r.status_code == 402
+    assert "plan allows up to 3" in r.json()["detail"]
 
 
 def test_cannot_invite_as_owner(shared):
@@ -401,9 +400,9 @@ def test_revoke_rules(world):
     c = world.company(("owner", "admin"))
     tenant, owner, admin = c["tenant"], c["users"]["owner"], c["users"]["admin"]
     inv = invite(owner, tenant, new_email(), "admin").json()
-    assert revoke(admin, tenant, inv["id"]).status_code == 403  # admin invite = Owner ka haq
+    assert revoke(admin, tenant, inv["id"]).status_code == 403
     assert revoke(owner, tenant, inv["id"]).status_code == 204
-    assert revoke(owner, tenant, inv["id"]).status_code == 204  # idempotent
+    assert revoke(owner, tenant, inv["id"]).status_code == 204
     assert revoke(owner, tenant, uuid.uuid4()).status_code == 404
     assert client.get("/invitations", headers=h(owner, tenant)).json() == []
 
@@ -412,14 +411,14 @@ def test_accept_invitation_happy_path(world):
     c = world.company(("owner",))
     tenant, owner = c["tenant"], c["users"]["owner"]
     email = new_email()
-    token = invite(owner, tenant, email, "reviewer").json()["token"]
-    invitee = world.new_user_id()  # users row abhi nahi: accept ke waqt banegi
+    token = invite(owner, tenant, email, "viewer").json()["token"]
+    invitee = world.new_user_id()
 
     r = accept(invitee, email, token)
     assert r.status_code == 200
     assert r.json()["id"] == str(tenant)
-    assert r.json()["role"] == "reviewer"
-    assert world.role_of(tenant, invitee) == "reviewer"
+    assert r.json()["role"] == "viewer"
+    assert world.role_of(tenant, invitee) == "viewer"
     row = world.row(
         "select accepted_at, accepted_by from invitations where tenant_id = :t", t=tenant
     )
@@ -430,7 +429,7 @@ def test_accept_invitation_happy_path(world):
     assert client.get("/tenant", headers=h(invitee, tenant)).status_code == 200
     me = client.get("/current_user", headers=h(invitee, email=email)).json()
     assert [t["id"] for t in me["tenants"]] == [str(tenant)]
-    assert accept(invitee, email, token).status_code == 410  # token dobara nahi chalta
+    assert accept(invitee, email, token).status_code == 410
 
 
 def test_accept_with_wrong_email_is_403_and_changes_nothing(world):
@@ -484,7 +483,7 @@ def test_accept_respects_company_limit(world):
     pending = world.scalar(
         "select accepted_at is null from invitations where tenant_id = :t", t=tenant
     )
-    assert pending is True  # transaction rollback: invite consume nahi hui
+    assert pending is True
 
 
 def test_accept_when_already_member_is_409(world):

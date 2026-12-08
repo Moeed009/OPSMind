@@ -1,9 +1,3 @@
-"""add legal department_type and department_id/scope to documents
-
-Revision ID: b2c3d4e5f6a7
-Revises: a1b2c3d4e5f6
-Create Date: 2026-11-19 10:00:00
-"""
 from __future__ import annotations
 
 import sqlalchemy as sa

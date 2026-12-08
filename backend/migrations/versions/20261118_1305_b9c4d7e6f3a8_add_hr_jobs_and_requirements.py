@@ -1,9 +1,3 @@
-"""add hr_jobs and hr_job_requirements tables with tenant isolation and RLS
-
-Revision ID: b9c4d7e6f3a8
-Revises: a8b3c6d5e2f7
-Create Date: 2026-11-18 13:05:00.000000
-"""
 from collections.abc import Sequence
 
 import sqlalchemy as sa

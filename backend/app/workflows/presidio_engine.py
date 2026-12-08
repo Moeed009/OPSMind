@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import logging
@@ -19,7 +18,6 @@ class PresidioScanResult:
     entity_counts: dict[str, int] = field(default_factory=dict)
 
 class PresidioPIIEngine:
-    """Singleton Microsoft Presidio analyzer and anonymizer pipeline."""
 
     _analyzer: AnalyzerEngine | None = None
     _anonymizer: AnonymizerEngine | None = None
@@ -45,7 +43,6 @@ class PresidioPIIEngine:
         entities: list[str] | None = None,
         language: str = "en",
     ) -> PresidioScanResult:
-        """Scans input text for sensitive PII and returns anonymized sanitized text."""
         if not text or not text.strip():
             return PresidioScanResult(
                 original_text=text,

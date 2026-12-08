@@ -15,6 +15,7 @@ from app.db.rls import set_rls_context
 from app.schemas.member import InvitationInfoOut, InvitationOut
 from app.schemas.tenant import TenantOut
 from app.services.member import can_manage, forbidden
+from app.services.platform_guard import assert_not_super_admin
 from app.services.tenant import MAX_TENANTS_PER_USER, ensure_user
 
 INVITE_TTL = timedelta(days=7)
@@ -54,10 +55,11 @@ def create_invitation(
     email: str,
     role: Role,
 ) -> tuple[InvitationOut, str]:
-    """Create an invitation. The raw token is returned only from here; the DB stores its hash."""
+    
     if not can_manage(actor_role, role):
         raise forbidden()
 
+    assert_not_super_admin(db, email=email)
     already_member = db.scalar(
         select(Membership.id)
         .join(User, User.id == Membership.user_id)
@@ -65,6 +67,10 @@ def create_invitation(
     )
     if already_member is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "This person is already a member")
+
+    from app.services.billing import enforce_plan_limit
+
+    enforce_plan_limit(db, tenant_id, "members")
 
     
     now = datetime.now(UTC)
@@ -104,6 +110,19 @@ def create_invitation(
     _audit(
         db, tenant_id, actor_id, "invitation.created", invitation.id,
         {"email": email, "role": role.value},
+    )
+    from app.services.notifications import notify_roles
+
+    notify_roles(
+        db,
+        tenant_id=tenant_id,
+        roles=[Role.OWNER, Role.ADMIN],
+        type="member_invited",
+        severity="info",
+        title="Team Member Invited",
+        body=f"{email} was invited with role '{role.value}'.",
+        link_url="/members",
+        exclude_user_id=actor_id,
     )
     db.flush()
     return to_out(invitation), token
@@ -149,6 +168,16 @@ def revoke_invitation(
     )
     db.flush()
 
+def mask_email(email: str) -> str:
+    cleaned = (email or "").strip()
+    local, sep, domain = cleaned.partition("@")
+    if not sep or not domain:
+        return "***"
+    if not local:
+        return f"***@{domain}"
+    return f"{local[0]}***@{domain}"
+
+
 def get_invitation_info(db: Session, token: str) -> InvitationInfoOut:
     found = db.execute(
         text(
@@ -164,12 +193,13 @@ def get_invitation_info(db: Session, token: str) -> InvitationInfoOut:
     is_expired = found.expires_at <= now
     is_valid = not found.revoked_at and not found.accepted_at and not is_expired
 
+    set_rls_context(db, tenant_id=found.tenant_id)
     tenant = db.get(Tenant, found.tenant_id)
     tenant_name = tenant.name if tenant else "Unknown Company"
 
     return InvitationInfoOut(
         id=found.id,
-        email=found.email,
+        email=mask_email(found.email),
         role=Role(found.role),
         tenant_name=tenant_name,
         expires_at=found.expires_at,
@@ -178,7 +208,6 @@ def get_invitation_info(db: Session, token: str) -> InvitationInfoOut:
     )
 
 def accept_invitation(db: Session, user: AuthUser, token: str) -> TenantOut:
-    """Accept an invitation as the logged-in invitee; the JWT email must match the invited email."""
     found = db.execute(
         text(
             "select id, tenant_id, email, role, expires_at, accepted_at, revoked_at "
@@ -190,11 +219,12 @@ def accept_invitation(db: Session, user: AuthUser, token: str) -> TenantOut:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Invitation not found")
 
     user_email = (user.email or "").strip().lower()
+    assert_not_super_admin(db, user_id=user.id, email=user_email)
     invited_email = (found.email or "").strip().lower()
     if not user_email or user_email != invited_email:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
-            f"This invitation was sent to {found.email}, but you are signed in as {user.email or 'an unknown account'}. Please switch accounts to accept.",
+            f"This invitation was sent to {mask_email(found.email)}, but you are signed in as a different account. Please switch accounts to accept.",
         )
     gone = HTTPException(status.HTTP_410_GONE, "This invitation is no longer valid")
     if found.revoked_at or found.accepted_at or found.expires_at <= datetime.now(UTC):

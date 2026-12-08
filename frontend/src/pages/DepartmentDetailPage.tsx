@@ -1,11 +1,15 @@
 import { useState, type FormEvent } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   Archive,
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   Cpu,
+  MoreHorizontal,
   Edit3,
   PauseCircle,
   Play,
@@ -19,29 +23,38 @@ import {
 } from 'lucide-react';
 import {
   Alert,
+  Avatar,
   Badge,
   Button,
   Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
   ConfirmDialog,
   Dialog,
   EmptyState,
   ErrorState,
   Input,
+  Meter,
   PageHeader,
+  PanelEmpty,
+  PanelHeader,
   RoleBadge,
   Select,
   Skeleton,
   StatCard,
+  StatGrid,
+  StatusDot,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
   Tabs,
   TabsContent,
   TabsList,
   TabsTrigger,
   Tooltip,
   useToast,
-} from '../components/ui';
+} from '../components/kit';
 import { DeptApprovalsPanel } from '../components/DeptApprovalsPanel';
 import { DeptTemplateGallery } from '../components/DeptTemplateGallery';
 import { getErrorMessage } from '../lib/api';
@@ -59,23 +72,72 @@ import {
   useRemoveDepartmentMember,
   useUpdateDepartment,
   useUpdateDepartmentMemberRole,
+  type DepartmentType,
 } from '../lib/departmentsApi';
-import { useActiveTenant } from '../lib/hooks';
+import { useActiveTenant, useMe } from '../lib/hooks';
+import { formatProvider } from '../lib/providers';
+import { formatDuration, runTone, statusLabel, timeAgo } from '../lib/runStatus';
+import { syncConnectionKnowledge } from '../lib/knowledgeApi';
 import { useMembers } from '../lib/membersApi';
 import type { DepartmentRole } from '../lib/types';
-import { useCreateDeptWorkflow, useResumeDeptWorkflow } from '../lib/deptWorkflowsApi';
+import {
+  useCreateDeptWorkflow,
+  useDeleteDeptWorkflow,
+  useDeptApprovals,
+  useResumeDeptWorkflow,
+} from '../lib/deptWorkflowsApi';
+
+const DEPT_TYPE_CHOICES: { value: DepartmentType; label: string }[] = [
+  { value: 'support', label: 'Customer Support' },
+  { value: 'finance', label: 'Finance & Accounts' },
+  { value: 'sales', label: 'Sales & CRM' },
+  { value: 'legal', label: 'Legal & Compliance' },
+  { value: 'operations', label: 'Internal Operations' },
+];
+
+const TIMEZONE_CHOICES = [
+  'Asia/Karachi',
+  'UTC',
+  'Asia/Dubai',
+  'Asia/Singapore',
+  'Asia/Tokyo',
+  'Europe/London',
+  'Europe/Berlin',
+  'America/New_York',
+  'America/Chicago',
+  'America/Los_Angeles',
+  'Australia/Sydney',
+];
+
+const KB_SYNCABLE_PROVIDERS = new Set(['hubspot', 'zoho_books', 'google_drive']);
+
+interface DeptGovernanceSettings {
+  require_human_review: boolean;
+  mandatory_human_approval: boolean;
+  financial_policy_strict: boolean;
+  auto_triage_enabled: boolean;
+}
+
+const MENU_ITEM =
+  'flex h-8 cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 text-[13px] text-[var(--text)] outline-none data-[highlighted]:bg-[var(--surface-muted)]';
+
+const TAB_VALUES = ['overview', 'runs', 'members', 'connections', 'templates', 'approvals'];
 
 export default function DepartmentDetailPage() {
   const { id } = useParams<{ id: string }>();
   const departmentId = id ?? '';
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { active } = useActiveTenant();
+  const { data: me } = useMe();
   const { toast } = useToast();
 
   const isAdminOrOwner = active?.role === 'owner' || active?.role === 'admin';
+  const currentUserId = me?.id;
 
   const { data: dashboard, isLoading, error, refetch } = useDepartmentDashboard(departmentId);
   const { data: companyMembers } = useMembers();
+  const pendingApprovalsQuery = useDeptApprovals(departmentId, 'pending');
 
   const updateDept = useUpdateDepartment(departmentId);
   const statusMutation = useChangeDepartmentStatus();
@@ -89,9 +151,22 @@ export default function DepartmentDetailPage() {
   const revokeConn = useRevoke();
   const deleteConn = useDeleteConnection();
   const createWorkflow = useCreateDeptWorkflow(departmentId);
+  const deleteWorkflow = useDeleteDeptWorkflow(departmentId);
   const resumeWorkflow = useResumeDeptWorkflow(departmentId);
 
-  const [activeTab, setActiveTab] = useState('overview');
+  const [deleteWfTarget, setDeleteWfTarget] = useState<{ id: string; name: string } | null>(null);
+  const [confirmStatusAction, setConfirmStatusAction] = useState<'deactivate' | 'archive' | null>(
+    null,
+  );
+  const [statusLoadingAction, setStatusLoadingAction] = useState<
+    'activate' | 'deactivate' | 'archive' | null
+  >(null);
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = searchParams.get('tab') ?? 'overview';
+  const setActiveTab = (tab: string) => {
+    setSearchParams(tab === 'overview' ? {} : { tab }, { replace: true });
+  };
   const [assignModalOpen, setAssignModalOpen] = useState(false);
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [assignRole, setAssignRole] = useState<DepartmentRole | ''>('');
@@ -105,15 +180,31 @@ export default function DepartmentDetailPage() {
     id: string;
     label: string;
   } | null>(null);
+  const [deleteConnTarget, setDeleteConnTarget] = useState<{
+    id: string;
+    label: string;
+  } | null>(null);
+  const [pollingConnId, setPollingConnId] = useState<string | null>(null);
+  const [syncingConnId, setSyncingConnId] = useState<string | null>(null);
 
   const [wfModalOpen, setWfModalOpen] = useState(false);
   const [wfName, setWfName] = useState('');
   const [wfDesc, setWfDesc] = useState('');
+  const [wfCreateError, setWfCreateError] = useState<string | null>(null);
 
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editName, setEditName] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [editCap, setEditCap] = useState('');
+  const [editDeptType, setEditDeptType] = useState<DepartmentType>('operations');
+  const [editTimezone, setEditTimezone] = useState('Asia/Karachi');
+  const [editSettings, setEditSettings] = useState<DeptGovernanceSettings>({
+    require_human_review: false,
+    mandatory_human_approval: false,
+    financial_policy_strict: false,
+    auto_triage_enabled: false,
+  });
+  const [editError, setEditError] = useState<string | null>(null);
 
   if (isLoading) {
     return (
@@ -140,7 +231,7 @@ export default function DepartmentDetailPage() {
         <div className="text-center">
           <Button variant="secondary" size="sm" onClick={() => navigate('/departments')}>
             <ArrowLeft className="h-4 w-4" />
-            Back to Departments
+            Back to departments
           </Button>
         </div>
       </div>
@@ -151,6 +242,7 @@ export default function DepartmentDetailPage() {
   const isDeptAdmin = isAdminOrOwner || dept.my_effective_role === 'admin';
   const canWriteWorkflows = isDeptAdmin || dept.my_effective_role === 'builder';
   const myRole = dept.my_effective_role ?? active?.role;
+  const pendingApprovalsCount = pendingApprovalsQuery.data?.length ?? 0;
 
   const assignedSet = new Set(members.map((m) => m.user_id));
   const unassignedCompanyMembers = (companyMembers ?? []).filter(
@@ -159,23 +251,82 @@ export default function DepartmentDetailPage() {
   const pausedWorkflows = workflows.filter((w) => w.latest_version_status === 'paused');
 
   const openEditModal = () => {
+    setEditError(null);
     setEditName(dept.name);
     setEditDesc(dept.description ?? '');
     setEditCap(dept.monthly_ai_cost_cap_usd != null ? String(dept.monthly_ai_cost_cap_usd) : '');
+    setEditDeptType((dept.department_type as DepartmentType | undefined) ?? 'operations');
+    setEditTimezone(dept.timezone || 'Asia/Karachi');
+    const rawSettings = dept.settings ?? {};
+    setEditSettings({
+      require_human_review: Boolean(rawSettings.require_human_review),
+      mandatory_human_approval: Boolean(rawSettings.mandatory_human_approval),
+      financial_policy_strict: Boolean(rawSettings.financial_policy_strict),
+      auto_triage_enabled: Boolean(rawSettings.auto_triage_enabled),
+    });
     setEditModalOpen(true);
   };
 
   const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
+    setEditError(null);
     const capVal = editCap.trim() ? Number(editCap) : null;
-    await updateDept.mutateAsync({
-      name: editName.trim() || dept.name,
-      description: editDesc.trim(),
-      monthly_ai_cost_cap_usd: capVal,
-      clear_cost_cap: !editCap.trim(),
-    });
-    setEditModalOpen(false);
-    toast({ title: 'Department updated', variant: 'success' });
+    try {
+      await updateDept.mutateAsync({
+        name: editName.trim() || dept.name,
+        description: editDesc.trim(),
+        department_type: editDeptType,
+        timezone: editTimezone.trim() || 'Asia/Karachi',
+        settings: {
+          ...(dept.settings ?? {}),
+          ...editSettings,
+        },
+        monthly_ai_cost_cap_usd: capVal,
+        clear_cost_cap: !editCap.trim(),
+      });
+      setEditModalOpen(false);
+      toast({ title: 'Department updated', variant: 'success' });
+    } catch (err) {
+      setEditError(getErrorMessage(err));
+    }
+  };
+
+  const handleStatusAction = async (action: 'activate' | 'deactivate' | 'archive') => {
+    setStatusLoadingAction(action);
+    try {
+      if (statusMutation.mutateAsync) {
+        await statusMutation.mutateAsync({ departmentId, action });
+      } else {
+        await new Promise<void>((resolve, reject) => {
+          statusMutation.mutate(
+            { departmentId, action },
+            {
+              onSuccess: () => resolve(),
+              onError: (err) => reject(err),
+            },
+          );
+        });
+      }
+      toast({
+        title:
+          action === 'activate'
+            ? 'Department activated'
+            : action === 'deactivate'
+              ? 'Department deactivated'
+              : 'Department archived',
+        variant: 'success',
+      });
+      setConfirmStatusAction(null);
+      void refetch();
+    } catch (err) {
+      toast({
+        title: `Could not ${action} department`,
+        description: getErrorMessage(err),
+        variant: 'danger',
+      });
+    } finally {
+      setStatusLoadingAction(null);
+    }
   };
 
   const handleAssignSubmit = async (e: FormEvent) => {
@@ -212,7 +363,6 @@ export default function DepartmentDetailPage() {
       toast({ title: 'Connection added', variant: 'success' });
       void refetch();
     } catch {
-      // handled by directConnect.error
     }
   };
 
@@ -230,14 +380,19 @@ export default function DepartmentDetailPage() {
   const handleCreateDeptWorkflow = async (e: FormEvent) => {
     e.preventDefault();
     if (!wfName.trim()) return;
-    const created = await createWorkflow.mutateAsync({
-      name: wfName.trim(),
-      description: wfDesc.trim() || undefined,
-    });
-    setWfName('');
-    setWfDesc('');
-    setWfModalOpen(false);
-    navigate(`/departments/${departmentId}/workflows/${created.id}`);
+    setWfCreateError(null);
+    try {
+      const created = await createWorkflow.mutateAsync({
+        name: wfName.trim(),
+        description: wfDesc.trim() || undefined,
+      });
+      setWfName('');
+      setWfDesc('');
+      setWfModalOpen(false);
+      navigate(`/departments/${departmentId}/workflows/${created.id}`);
+    } catch (err) {
+      setWfCreateError(getErrorMessage(err));
+    }
   };
 
   const handleResumeWorkflow = async (workflowId: string, workflowName: string) => {
@@ -255,6 +410,51 @@ export default function DepartmentDetailPage() {
         description: getErrorMessage(err),
         variant: 'danger',
       });
+    }
+  };
+
+  const handlePollConnection = async (connId: string) => {
+    setPollingConnId(connId);
+    try {
+      const res = await pollConn.mutateAsync(connId);
+      toast({
+        title: 'Poll complete',
+        description:
+          res?.inserted && res.inserted > 0
+            ? `Ingested ${res.inserted} new event(s).`
+            : 'No new events found.',
+        variant: 'success',
+      });
+      void refetch();
+    } catch (err) {
+      toast({
+        title: 'Poll failed',
+        description: getErrorMessage(err),
+        variant: 'danger',
+      });
+    } finally {
+      setPollingConnId(null);
+    }
+  };
+
+  const handleSyncToKb = async (connId: string, providerName: string) => {
+    setSyncingConnId(connId);
+    try {
+      const res = await syncConnectionKnowledge(connId);
+      void queryClient.invalidateQueries({ queryKey: ['knowledge'] });
+      toast({
+        title: 'Synced to Knowledge Base',
+        description: `Indexed ${res.synced_count} record(s) from ${formatProvider(providerName)}.`,
+        variant: 'success',
+      });
+    } catch (err) {
+      toast({
+        title: 'Knowledge sync failed',
+        description: getErrorMessage(err),
+        variant: 'danger',
+      });
+    } finally {
+      setSyncingConnId(null);
     }
   };
 
@@ -282,85 +482,133 @@ export default function DepartmentDetailPage() {
     }
   };
 
+  const handleConfirmDeleteConnection = async () => {
+    if (!deleteConnTarget) return;
+    try {
+      const res = await deleteConn.mutateAsync(deleteConnTarget.id);
+      const count = res?.paused_workflows?.length ?? 0;
+      toast({
+        title: 'Connection deleted',
+        description:
+          count > 0
+            ? `Paused ${count} dependent workflow(s).`
+            : `${deleteConnTarget.label} was permanently deleted.`,
+        variant: count > 0 ? 'warning' : 'success',
+      });
+      setDeleteConnTarget(null);
+      void refetch();
+    } catch (err) {
+      toast({
+        title: 'Delete failed',
+        description: getErrorMessage(err),
+        variant: 'danger',
+      });
+    }
+  };
+
   const statusVariant =
     dept.status === 'active' ? 'success' : dept.status === 'inactive' ? 'warning' : 'neutral';
 
+  const canSeeApprovals = isDeptAdmin || myRole === 'reviewer' || isAdminOrOwner;
+  const activeTab =
+    TAB_VALUES.includes(requestedTab) && (requestedTab !== 'approvals' || canSeeApprovals)
+      ? requestedTab
+      : 'overview';
+  const aiSpend = Number(metrics.ai_cost_usd);
+
+  const timezoneOptions = TIMEZONE_CHOICES.includes(editTimezone)
+    ? TIMEZONE_CHOICES
+    : [editTimezone, ...TIMEZONE_CHOICES];
+
   return (
     <div className="space-y-6">
-      <div className="space-y-4">
+      <div>
         <button
           type="button"
           onClick={() => navigate('/departments')}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+          className="mb-3 inline-flex cursor-pointer items-center gap-1.5 rounded text-[13px] text-[var(--text-muted)] hover:text-[var(--text)] md:hidden"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
-          Back to Departments
+          Departments
         </button>
 
         <PageHeader
           title={dept.name}
-          description={dept.description || 'Department operational workspace'}
+          description={dept.description || undefined}
           badge={
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <Badge variant="primary" size="xs" className="font-mono">
-                {dept.code}
-              </Badge>
-              <Badge variant={statusVariant} size="xs" className="capitalize">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant={statusVariant} className="capitalize">
                 {dept.status}
               </Badge>
+              <span className="font-mono text-xs text-[var(--text-subtle)]">{dept.code}</span>
               {myRole && <RoleBadge role={myRole} />}
             </div>
           }
           actions={
-            <div className="flex items-center gap-2 flex-wrap">
-              <Button variant="secondary" size="sm" onClick={() => void refetch()}>
-                <RefreshCw className="h-3.5 w-3.5" />
-                Refresh
+            <>
+              <Button
+                variant="ghost"
+                aria-label="Refresh"
+                className="px-2.5"
+                onClick={() => void refetch()}
+              >
+                <RefreshCw className="h-4 w-4" />
               </Button>
               {isAdminOrOwner && (
                 <>
-                  <Button variant="outline" size="sm" onClick={openEditModal}>
-                    <Edit3 className="h-3.5 w-3.5" />
+                  <Button variant="secondary" onClick={openEditModal}>
+                    <Edit3 className="h-4 w-4" />
                     Edit
                   </Button>
-                  {dept.status === 'active' ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        statusMutation.mutate({ departmentId, action: 'deactivate' })
-                      }
-                    >
-                      <PauseCircle className="h-3.5 w-3.5" />
-                      Deactivate
-                    </Button>
-                  ) : (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        statusMutation.mutate({ departmentId, action: 'activate' })
-                      }
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      Activate
-                    </Button>
-                  )}
-                  {dept.status !== 'archived' && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() =>
-                        statusMutation.mutate({ departmentId, action: 'archive' })
-                      }
-                    >
-                      <Archive className="h-3.5 w-3.5" />
-                      Archive
-                    </Button>
-                  )}
+                  <DropdownMenu.Root>
+                    <DropdownMenu.Trigger asChild>
+                      <Button
+                        variant="secondary"
+                        aria-label="More department actions"
+                        className="px-2.5"
+                        loading={Boolean(statusLoadingAction)}
+                      >
+                        <MoreHorizontal className="h-4 w-4" />
+                      </Button>
+                    </DropdownMenu.Trigger>
+                    <DropdownMenu.Portal>
+                      <DropdownMenu.Content
+                        align="end"
+                        sideOffset={6}
+                        className="ws-pop z-50 w-48 rounded-[var(--radius-xl)] border border-[var(--border)] bg-[var(--surface-elevated)] p-1.5 shadow-[var(--shadow-md)]"
+                      >
+                        {dept.status === 'active' ? (
+                          <DropdownMenu.Item
+                            onSelect={() => setConfirmStatusAction('deactivate')}
+                            className={MENU_ITEM}
+                          >
+                            <PauseCircle className="h-4 w-4 text-[var(--text-subtle)]" />
+                            Deactivate
+                          </DropdownMenu.Item>
+                        ) : (
+                          <DropdownMenu.Item
+                            onSelect={() => void handleStatusAction('activate')}
+                            className={MENU_ITEM}
+                          >
+                            <CheckCircle2 className="h-4 w-4 text-[var(--text-subtle)]" />
+                            Activate
+                          </DropdownMenu.Item>
+                        )}
+                        {dept.status !== 'archived' && (
+                          <DropdownMenu.Item
+                            onSelect={() => setConfirmStatusAction('archive')}
+                            className={`${MENU_ITEM} !text-[var(--danger)]`}
+                          >
+                            <Archive className="h-4 w-4" />
+                            Archive
+                          </DropdownMenu.Item>
+                        )}
+                      </DropdownMenu.Content>
+                    </DropdownMenu.Portal>
+                  </DropdownMenu.Root>
                 </>
               )}
-            </div>
+            </>
           }
         />
       </div>
@@ -374,16 +622,16 @@ export default function DepartmentDetailPage() {
               </p>
               <ul className="mt-1 space-y-1">
                 {pausedWorkflows.map((wf) => (
-                  <li key={wf.id} className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+                  <li key={wf.id} className="flex flex-wrap items-center gap-2 text-[var(--text-muted)]">
                     <span className="font-medium text-[var(--text)]">{wf.name}</span>
-                    {wf.pause_reason && <span>— {wf.pause_reason}</span>}
-                    {(isDeptAdmin || canWriteWorkflows) && (
+                    {wf.pause_reason && <span>{wf.pause_reason}</span>}
+                    {isDeptAdmin && (
                       <Button
                         size="sm"
                         variant="secondary"
                         loading={resumeWorkflow.isPending && resumeWorkflow.variables === wf.id}
                         onClick={() => void handleResumeWorkflow(wf.id, wf.name)}
-                        className="ml-2 h-6 px-2 text-[11px]"
+                        className="h-7 px-2 text-xs"
                       >
                         <Play className="h-3 w-3" />
                         Resume
@@ -397,406 +645,558 @@ export default function DepartmentDetailPage() {
         </Alert>
       )}
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <StatGrid>
         <StatCard
           title="Members"
           value={metrics.total_members}
           subtitle={`Assigned to ${dept.code}`}
           icon={Users}
-          colorScheme="indigo"
         />
         <StatCard
           title="Connections"
           value={`${metrics.healthy_connections}/${metrics.total_connections}`}
-          subtitle="Healthy / Total"
+          subtitle="Healthy / total"
           icon={Plug}
-          colorScheme="emerald"
         />
         <StatCard
           title="Workflows"
           value={metrics.total_workflows}
-          subtitle={`${metrics.published_workflows} active · ${metrics.paused_workflows} paused`}
+          subtitle={`${metrics.published_workflows} active, ${metrics.paused_workflows} paused`}
           icon={Workflow}
-          colorScheme="sky"
         />
         <StatCard
-          title="AI Spend (Month)"
+          title="AI spend this month"
           value={`$${Number(metrics.ai_cost_usd).toFixed(4)}`}
           subtitle={`${metrics.ai_total_tokens.toLocaleString()} tokens`}
           icon={Cpu}
-          colorScheme="purple"
         />
-      </div>
+      </StatGrid>
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="runs">Runs ({metrics.total_runs})</TabsTrigger>
           <TabsTrigger value="members">Members ({members.length})</TabsTrigger>
           <TabsTrigger value="connections">Connections ({connections.length})</TabsTrigger>
           <TabsTrigger value="templates">Templates</TabsTrigger>
-          {(isDeptAdmin || myRole === 'reviewer' || isAdminOrOwner) && (
-            <TabsTrigger value="approvals">Approvals</TabsTrigger>
+          {canSeeApprovals && (
+            <TabsTrigger value="approvals">
+              <span className="inline-flex items-center gap-1.5">
+                Approvals
+                {pendingApprovalsCount > 0 && (
+                  <Badge variant="warning" size="xs">
+                    {pendingApprovalsCount}
+                  </Badge>
+                )}
+              </span>
+            </TabsTrigger>
           )}
         </TabsList>
 
         <TabsContent value="overview">
           <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-3">
-            <Card className="lg:col-span-2">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
-                <div className="flex items-center gap-2">
-                  <Workflow className="h-4 w-4 text-[var(--primary)]" />
-                  <h3 className="text-sm font-semibold text-[var(--text)]">
-                    Department Workflows ({workflows.length})
-                  </h3>
-                </div>
-                {canWriteWorkflows && (
-                  <Button size="sm" onClick={() => setWfModalOpen(true)}>
-                    <Plus className="h-3.5 w-3.5" />
-                    New Workflow
-                  </Button>
-                )}
-              </div>
-
-              <CardContent className="pt-4">
-                {workflows.length === 0 ? (
-                  <EmptyState
-                    icon={Workflow}
-                    title="No workflows in this department"
-                    description="Create a workflow scoped to this department's connections."
-                  />
-                ) : (
-                  <div className="space-y-2.5">
-                    {workflows.map((wf) => (
-                      <div
-                        key={wf.id}
-                        className="flex flex-col gap-3 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--bg)]/50 p-3.5 transition-colors hover:border-[var(--border-hover)] hover:bg-[var(--surface-muted)]/50 sm:flex-row sm:items-center sm:justify-between"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-sm font-semibold text-[var(--text)]">{wf.name}</span>
-                            <Badge
-                              variant={
-                                wf.latest_version_status === 'published'
-                                  ? 'success'
-                                  : wf.latest_version_status === 'paused'
-                                    ? 'warning'
-                                    : 'neutral'
-                              }
-                              size="xs"
-                            >
-                              {wf.latest_version_status}
-                            </Badge>
-                          </div>
-                          <p className="mt-1 text-xs text-[var(--text-muted)]">
-                            {wf.description || 'Department DAG pipeline'}
-                          </p>
-                          {wf.latest_version_status === 'paused' && wf.pause_reason && (
-                            <p className="mt-1 text-xs text-[var(--warning)]">
-                              Paused: {wf.pause_reason}
-                            </p>
-                          )}
+            <Card className="min-w-0 overflow-hidden lg:col-span-2">
+              <PanelHeader
+                title="Workflows"
+                count={workflows.length}
+                action={
+                  canWriteWorkflows ? (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setWfCreateError(null);
+                        setWfModalOpen(true);
+                      }}
+                    >
+                      <Plus className="h-4 w-4" />
+                      New workflow
+                    </Button>
+                  ) : undefined
+                }
+              />
+              {workflows.length === 0 ? (
+                <PanelEmpty
+                  icon={Workflow}
+                  title="No workflows in this department"
+                  action={
+                    canWriteWorkflows ? (
+                      <Button size="sm" variant="secondary" onClick={() => setActiveTab('templates')}>
+                        Browse templates
+                      </Button>
+                    ) : undefined
+                  }
+                >
+                  Build one from scratch or start from a template.
+                </PanelEmpty>
+              ) : (
+                <ul className="divide-y divide-[var(--border)]">
+                  {workflows.map((wf) => (
+                    <li
+                      key={wf.id}
+                      className="flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-[var(--surface-muted)]/50 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-medium text-[var(--text)]">{wf.name}</span>
+                          <Badge
+                            variant={
+                              wf.latest_version_status === 'published'
+                                ? 'success'
+                                : wf.latest_version_status === 'paused'
+                                  ? 'warning'
+                                  : 'neutral'
+                            }
+                          >
+                            {statusLabel(wf.latest_version_status)}
+                          </Badge>
+                          <span className="text-xs tabular-nums text-[var(--text-subtle)]">
+                            v{wf.latest_version_number}
+                          </span>
                         </div>
+                        <p className="mt-0.5 text-[13px] text-[var(--text-muted)]">
+                          {wf.description || 'No description'}
+                        </p>
+                        {wf.latest_version_status === 'paused' && wf.pause_reason && (
+                          <p className="mt-0.5 text-[13px] text-[var(--warning)]">
+                            Paused: {wf.pause_reason}
+                          </p>
+                        )}
+                      </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
-                          {wf.latest_version_status === 'paused' && isDeptAdmin && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              loading={resumeWorkflow.isPending && resumeWorkflow.variables === wf.id}
-                              onClick={() => void handleResumeWorkflow(wf.id, wf.name)}
-                            >
-                              <Play className="h-3.5 w-3.5" />
-                              Resume
-                            </Button>
-                          )}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {wf.latest_version_status === 'paused' && isDeptAdmin && (
                           <Button
                             size="sm"
                             variant="secondary"
-                            onClick={() => navigate(`/departments/${departmentId}/workflows/${wf.id}`)}
+                            loading={resumeWorkflow.isPending && resumeWorkflow.variables === wf.id}
+                            onClick={() => void handleResumeWorkflow(wf.id, wf.name)}
                           >
-                            Open Builder
+                            <Play className="h-3.5 w-3.5" />
+                            Resume
                           </Button>
-                        </div>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => navigate(`/departments/${departmentId}/workflows/${wf.id}`)}
+                        >
+                          Open builder
+                        </Button>
+                        {isDeptAdmin && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="px-2 hover:text-[var(--danger)]"
+                            aria-label={`Delete ${wf.name}`}
+                            onClick={() => setDeleteWfTarget({ id: wf.id, name: wf.name })}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        )}
                       </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </Card>
 
-            <div className="space-y-6">
-              <Card className="space-y-3">
-                <CardHeader className="pb-0">
-                  <CardTitle className="flex items-center gap-2">
-                    <Activity className="h-4 w-4 text-[var(--primary)]" />
-                    Recent Runs ({recent_runs.length})
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  {recent_runs.length === 0 ? (
-                    <p className="py-4 text-xs text-[var(--text-muted)]">
-                      No workflow runs executed yet.
-                    </p>
-                  ) : (
-                    <div className="divide-y divide-[var(--border)]">
-                      {recent_runs.slice(0, 5).map((r) => (
-                        <div key={r.id} className="flex items-center justify-between py-2.5 text-xs">
-                          <div className="min-w-0">
-                            <p className="truncate font-medium text-[var(--text)]">
-                              {r.workflow_name || 'Department Workflow'}
-                            </p>
-                            <p className="font-mono text-[11px] text-[var(--text-subtle)]">
-                              {r.trace_id.slice(0, 10)}
-                            </p>
-                          </div>
-                          <Badge
-                            variant={
-                              r.status === 'completed'
-                                ? 'success'
-                                : r.status === 'failed'
-                                  ? 'danger'
-                                  : 'warning'
-                            }
-                            size="xs"
-                          >
-                            {r.status}
-                          </Badge>
+            <div className="min-w-0 space-y-6">
+              <Card className="overflow-hidden">
+                <PanelHeader
+                  title="Recent runs"
+                  action={
+                    recent_runs.length > 0 ? (
+                      <Button size="sm" variant="ghost" onClick={() => setActiveTab('runs')}>
+                        View all
+                      </Button>
+                    ) : undefined
+                  }
+                />
+                {recent_runs.length === 0 ? (
+                  <PanelEmpty icon={Activity} title="No runs yet" />
+                ) : (
+                  <ul className="divide-y divide-[var(--border)]">
+                    {recent_runs.slice(0, 5).map((r) => (
+                      <li key={r.id} className="flex items-center gap-3 px-4 py-2.5 sm:px-5">
+                        <StatusDot tone={runTone(r.status)} pulse={r.status === 'running'} />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[13px] font-medium text-[var(--text)]">
+                            {r.workflow_name || 'Department workflow'}
+                          </p>
+                          <p className="text-xs text-[var(--text-subtle)]">
+                            {timeAgo(r.finished_at ?? r.started_at) || 'Not started'}
+                          </p>
                         </div>
-                      ))}
-                    </div>
-                  )}
-                </CardContent>
+                        <span className="text-xs text-[var(--text-muted)]">{statusLabel(r.status)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </Card>
 
-              <Card className="space-y-3 text-xs">
-                <CardHeader className="pb-0">
-                  <CardTitle>AI &amp; Isolation Policy</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-2.5">
-                  <div className="flex justify-between py-1.5 border-b border-[var(--border)]">
-                    <span className="text-[var(--text-muted)]">Department Cap</span>
-                    <span className="font-mono text-[var(--text)]">
-                      {metrics.department_monthly_cap_usd != null
-                        ? `$${Number(metrics.department_monthly_cap_usd).toFixed(2)}`
-                        : 'Shared Company Cap'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between py-1.5 border-b border-[var(--border)]">
-                    <span className="text-[var(--text-muted)]">Company Cap</span>
-                    <span className="font-mono text-[var(--text)]">
-                      ${Number(metrics.company_monthly_cap_usd).toFixed(2)}
-                    </span>
-                  </div>
-                  <p className="rounded-[var(--radius-md)] bg-[var(--primary-soft)] p-2.5 text-[11px] text-[var(--text-muted)]">
-                    Workflows in <strong className="text-[var(--text)]">{dept.name}</strong> can
-                    only reference connections assigned to{' '}
-                    <strong className="text-[var(--text)]">{dept.code}</strong>.
+              <Card className="overflow-hidden">
+                <PanelHeader title="AI usage this month" />
+                <div className="space-y-4 px-4 py-4 sm:px-5">
+                  <Meter
+                    label="Department cap"
+                    used={aiSpend}
+                    limit={
+                      metrics.department_monthly_cap_usd != null
+                        ? Number(metrics.department_monthly_cap_usd)
+                        : null
+                    }
+                    format={(v) => `$${v.toFixed(2)}`}
+                    unlimitedLabel="Shared company cap"
+                  />
+                  <dl className="space-y-2 text-[13px]">
+                    {[
+                      ['Company cap', `$${Number(metrics.company_monthly_cap_usd).toFixed(2)}`],
+                      ['AI requests', metrics.ai_requests_count.toLocaleString()],
+                      ['Prompt tokens', metrics.ai_prompt_tokens.toLocaleString()],
+                      ['Completion tokens', metrics.ai_completion_tokens.toLocaleString()],
+                    ].map(([label, value]) => (
+                      <div key={label} className="flex justify-between gap-3">
+                        <dt className="text-[var(--text-muted)]">{label}</dt>
+                        <dd className="tabular-nums text-[var(--text)]">{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <p className="border-t border-[var(--border)] pt-3 text-xs leading-relaxed text-[var(--text-subtle)]">
+                    Workflows here can only use connections assigned to {dept.code}.
                   </p>
-                </CardContent>
+                </div>
               </Card>
             </div>
           </div>
         </TabsContent>
 
-        <TabsContent value="members">
-          <Card className="space-y-4 p-5">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <h3 className="text-sm font-semibold text-[var(--text)]">Department Members</h3>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Per-department roles override company roles for operations inside {dept.name}.
-                </p>
+        <TabsContent value="runs">
+          {recent_runs.length === 0 ? (
+            <EmptyState
+              icon={Activity}
+              title="No runs yet"
+              description="Runs appear here once a workflow in this department is triggered."
+            />
+          ) : (
+            <div className="space-y-4">
+              <div className="flex flex-wrap gap-x-6 gap-y-1 text-[13px] text-[var(--text-muted)]">
+                {[
+                  ['Total', metrics.total_runs, 'neutral'],
+                  ['Succeeded', metrics.succeeded_runs, 'success'],
+                  ['Failed', metrics.failed_runs, 'danger'],
+                  ['Waiting on review', metrics.waiting_review_runs, 'warning'],
+                ].map(([label, value, tone]) => (
+                  <span key={label} className="inline-flex items-center gap-2">
+                    <StatusDot tone={tone as 'neutral' | 'success' | 'danger' | 'warning'} />
+                    {label}
+                    <span className="font-medium tabular-nums text-[var(--text)]">{value}</span>
+                  </span>
+                ))}
+                {metrics.total_runs > recent_runs.length && (
+                  <span className="text-[var(--text-subtle)]">Showing the latest {recent_runs.length}</span>
+                )}
               </div>
-              {isAdminOrOwner && (
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    setMemberActionError(null);
-                    setAssignModalOpen(true);
-                  }}
-                >
-                  <UserPlus className="h-4 w-4" />
-                  Assign Members
-                </Button>
-              )}
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Workflow</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Trigger</TableHead>
+                    <TableHead>Started</TableHead>
+                    <TableHead>Duration</TableHead>
+                    <TableHead className="text-right">Tokens</TableHead>
+                    <TableHead className="text-right">Cost</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {recent_runs.map((r) => (
+                    <TableRow key={r.id}>
+                      <TableCell>
+                        <p className="font-medium">{r.workflow_name || 'Department workflow'}</p>
+                        {r.error ? (
+                          <p className="max-w-sm truncate text-xs text-[var(--danger)]" title={r.error}>
+                            {r.error}
+                          </p>
+                        ) : (
+                          <p className="font-mono text-xs text-[var(--text-subtle)]">
+                            {r.trace_id.slice(0, 10)}
+                          </p>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={runTone(r.status)}>{statusLabel(r.status)}</Badge>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-[var(--text-muted)]">
+                        {statusLabel(r.trigger_source)}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-[var(--text-muted)]">
+                        {r.started_at ? new Date(r.started_at).toLocaleString() : 'Not started'}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap tabular-nums text-[var(--text-muted)]">
+                        {formatDuration(r.started_at, r.finished_at) ?? '–'}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-[var(--text-muted)]">
+                        {r.total_tokens.toLocaleString()}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-[var(--text-muted)]">
+                        ${Number(r.cost_usd).toFixed(4)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
             </div>
+          )}
+        </TabsContent>
 
-            {memberActionError && <Alert kind="error">{memberActionError}</Alert>}
+        <TabsContent value="members">
+          <Card className="overflow-hidden">
+            <PanelHeader
+              title="Members"
+              count={members.length}
+              description={`Department roles override company roles inside ${dept.name}.`}
+              action={
+                isAdminOrOwner ? (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setMemberActionError(null);
+                      setAssignModalOpen(true);
+                    }}
+                  >
+                    <UserPlus className="h-4 w-4" />
+                    Assign members
+                  </Button>
+                ) : undefined
+              }
+            />
+
+            {memberActionError && (
+              <div className="px-4 pt-4 sm:px-5">
+                <Alert kind="error">{memberActionError}</Alert>
+              </div>
+            )}
 
             {members.length === 0 ? (
-              <EmptyState
-                icon={Users}
-                title="No members assigned"
-                description="Assign company members to grant access to this department."
-              />
+              <PanelEmpty icon={Users} title="No members assigned">
+                Assign company members to give them access to this department.
+              </PanelEmpty>
             ) : (
               <div className="divide-y divide-[var(--border)]">
-                {members.map((m) => (
-                  <div
-                    key={m.user_id}
-                    className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div>
-                      <div className="text-sm font-medium text-[var(--text)]">
-                        {m.full_name || m.email}
+                {members.map((m) => {
+                  const isTargetCompanyAdmin = m.role === 'owner' || m.role === 'admin';
+                  const displayRole = isTargetCompanyAdmin ? m.role : m.effective_role;
+                  const isOtherDeptAdmin =
+                    !isAdminOrOwner &&
+                    m.effective_role === 'admin' &&
+                    m.user_id !== currentUserId;
+
+                  return (
+                    <div
+                      key={m.user_id}
+                      className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <Avatar name={m.full_name || m.email} />
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-medium text-[var(--text)]">
+                            {m.full_name || m.email}
+                          </div>
+                          <div className="truncate text-xs text-[var(--text-muted)]">{m.email}</div>
+                        </div>
                       </div>
-                      <div className="text-xs text-[var(--text-muted)]">{m.email}</div>
+
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        {displayRole === 'reviewer' ? (
+                          <Tooltip content="Reviewers approve, edit, or reject AI proposals in Department Approvals.">
+                            <span>
+                              <RoleBadge role={displayRole} />
+                            </span>
+                          </Tooltip>
+                        ) : (
+                          <RoleBadge role={displayRole} />
+                        )}
+
+                        {isTargetCompanyAdmin ? (
+                          <Badge variant="neutral" size="xs">
+                            Company {m.role}
+                          </Badge>
+                        ) : (
+                          isDeptAdmin && (
+                            <select
+                              aria-label={`Department role for ${m.email}`}
+                              value={m.effective_role}
+                              disabled={updateMemberRole.isPending || isOtherDeptAdmin}
+                              onChange={async (e) => {
+                                setMemberActionError(null);
+                                try {
+                                  await updateMemberRole.mutateAsync({
+                                    userId: m.user_id,
+                                    role: e.target.value as DepartmentRole,
+                                  });
+                                  toast({ title: 'Department role updated', variant: 'success' });
+                                } catch (err) {
+                                  setMemberActionError(getErrorMessage(err));
+                                }
+                              }}
+                              className="h-8 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[13px] text-[var(--text)] focus:border-[var(--primary)] focus:outline-none focus:ring-[3px] focus:ring-[var(--primary-glow)] disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              {isAdminOrOwner ? (
+                                <option value="admin">Department admin</option>
+                              ) : (
+                                m.effective_role === 'admin' && (
+                                  <option value="admin" hidden disabled>
+                                    Department admin
+                                  </option>
+                                )
+                              )}
+                              <option value="builder">Builder</option>
+                              <option value="reviewer">Reviewer</option>
+                              <option value="viewer">Viewer</option>
+                            </select>
+                          )
+                        )}
+
+                        {isAdminOrOwner && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Remove ${m.email} from department`}
+                            onClick={async () => {
+                              setMemberActionError(null);
+                              try {
+                                await removeMember.mutateAsync(m.user_id);
+                                toast({
+                                  title: 'Member removed from department',
+                                  variant: 'success',
+                                });
+                              } catch (err) {
+                                setMemberActionError(getErrorMessage(err));
+                              }
+                            }}
+                            className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        )}
+                      </div>
                     </div>
-
-                    <div className="flex items-center gap-2.5 flex-wrap">
-                      {m.effective_role === 'reviewer' ? (
-                        <Tooltip content="Reviewers approve, edit, or reject AI proposals in the Review Inbox.">
-                          <span>
-                            <RoleBadge role={m.effective_role} />
-                          </span>
-                        </Tooltip>
-                      ) : (
-                        <RoleBadge role={m.effective_role} />
-                      )}
-
-                      {isDeptAdmin && (
-                        <select
-                          aria-label={`Department role for ${m.email}`}
-                          value={m.effective_role}
-                          disabled={updateMemberRole.isPending}
-                          onChange={async (e) => {
-                            setMemberActionError(null);
-                            try {
-                              await updateMemberRole.mutateAsync({
-                                userId: m.user_id,
-                                role: e.target.value as DepartmentRole,
-                              });
-                              toast({ title: 'Department role updated', variant: 'success' });
-                            } catch (err) {
-                              setMemberActionError(getErrorMessage(err));
-                            }
-                          }}
-                          className="h-8 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs text-[var(--text)] focus:border-[var(--primary)] focus:outline-none"
-                        >
-                          <option value="admin">Dept Admin</option>
-                          <option value="builder">Dept Builder</option>
-                          <option value="reviewer">Dept Reviewer</option>
-                          <option value="viewer">Dept Viewer</option>
-                        </select>
-                      )}
-
-                      {isAdminOrOwner && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          aria-label={`Remove ${m.email} from department`}
-                          onClick={async () => {
-                            setMemberActionError(null);
-                            try {
-                              await removeMember.mutateAsync(m.user_id);
-                              toast({ title: 'Member removed from department', variant: 'success' });
-                            } catch (err) {
-                              setMemberActionError(getErrorMessage(err));
-                            }
-                          }}
-                          className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </Card>
         </TabsContent>
 
         <TabsContent value="connections">
-          <Card className="space-y-4 p-5">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <h3 className="text-sm font-semibold text-[var(--text)]">
-                  Department Connections
-                </h3>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Dedicated mailboxes and integrations scoped exclusively to {dept.name}.
-                </p>
-              </div>
-              {isDeptAdmin && (
-                <Button size="sm" onClick={() => setConnectModalOpen(true)}>
-                  <Plus className="h-4 w-4" />
-                  Connect Department App
-                </Button>
-              )}
-            </div>
+          <Card className="overflow-hidden">
+            <PanelHeader
+              title="Connections"
+              count={connections.length}
+              description={`Mailboxes and apps used only by ${dept.name}.`}
+              action={
+                isDeptAdmin ? (
+                  <Button size="sm" onClick={() => setConnectModalOpen(true)}>
+                    <Plus className="h-4 w-4" />
+                    Connect department app
+                  </Button>
+                ) : undefined
+              }
+            />
 
             {connections.length === 0 ? (
-              <EmptyState
-                icon={Plug}
-                title="No department connections"
-                description={`Connect a Gmail mailbox or Slack channel dedicated to ${dept.name}.`}
-              />
+              <PanelEmpty icon={Plug} title="No department connections">
+                Connect a Gmail mailbox or Slack channel for {dept.name}.
+              </PanelEmpty>
             ) : (
               <div className="divide-y divide-[var(--border)]">
-                {connections.map((c) => (
-                  <div
-                    key={c.id}
-                    className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-semibold uppercase text-[var(--text)]">
-                          {c.provider}
-                        </span>
-                        <span className="font-mono text-xs text-[var(--text-muted)]">
-                          {c.external_account_id}
-                        </span>
-                        <Badge
-                          variant={c.status === 'CONNECTED' ? 'success' : 'warning'}
-                          size="xs"
-                        >
-                          {c.status}
-                        </Badge>
+                {connections.map((c) => {
+                  const canSyncKb =
+                    canWriteWorkflows && KB_SYNCABLE_PROVIDERS.has(c.provider.toLowerCase());
+                  const isConnected =
+                    c.status === 'CONNECTED' || c.status.toLowerCase() === 'healthy';
+
+                  return (
+                    <div
+                      key={c.id}
+                      className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+                    >
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-medium text-[var(--text)]">
+                            {formatProvider(c.provider)}
+                          </span>
+                          <span className="text-[13px] text-[var(--text-muted)]">
+                            {c.external_account_id}
+                          </span>
+                          <Badge variant={isConnected ? 'success' : 'warning'}>
+                            {statusLabel(c.status)}
+                          </Badge>
+                        </div>
+                        <p className="mt-0.5 text-xs text-[var(--text-subtle)]">
+                          {c.last_synced_at ? `Synced ${timeAgo(c.last_synced_at)}` : 'Never synced'}
+                        </p>
+                        {c.last_error && (
+                          <p className="mt-1 text-xs text-[var(--danger)]">{c.last_error}</p>
+                        )}
                       </div>
-                      {c.last_error && (
-                        <p className="mt-1 text-xs text-[var(--danger)]">{c.last_error}</p>
+
+                      {(canSyncKb || isDeptAdmin) && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {canSyncKb && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              loading={syncingConnId === c.id}
+                              onClick={() => void handleSyncToKb(c.id, c.provider)}
+                            >
+                              <BookOpen className="h-3.5 w-3.5" />
+                              Sync to knowledge base
+                            </Button>
+                          )}
+                          {isDeptAdmin && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                loading={pollingConnId === c.id}
+                                onClick={() => void handlePollConnection(c.id)}
+                              >
+                                Poll
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                                onClick={() =>
+                                  setDisconnectTarget({
+                                    id: c.id,
+                                    label: c.external_account_id || formatProvider(c.provider),
+                                  })
+                                }
+                              >
+                                Disconnect
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                aria-label={`Delete ${c.external_account_id || c.provider}`}
+                                onClick={() =>
+                                  setDeleteConnTarget({
+                                    id: c.id,
+                                    label: c.external_account_id || formatProvider(c.provider),
+                                  })
+                                }
+                              >
+                                <Trash2 className="h-4 w-4 text-[var(--danger)]" />
+                              </Button>
+                            </>
+                          )}
+                        </div>
                       )}
                     </div>
-
-                    {isDeptAdmin && (
-                      <div className="flex items-center gap-2">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() =>
-                            pollConn.mutate(c.id, { onSettled: () => void refetch() })
-                          }
-                        >
-                          Poll
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
-                          onClick={() =>
-                            setDisconnectTarget({
-                              id: c.id,
-                              label: c.external_account_id || c.provider,
-                            })
-                          }
-                        >
-                          Disconnect
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          aria-label={`Delete ${c.external_account_id || c.provider}`}
-                          onClick={() =>
-                            deleteConn.mutate(c.id, { onSuccess: () => void refetch() })
-                          }
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </Card>
@@ -810,7 +1210,7 @@ export default function DepartmentDetailPage() {
           />
         </TabsContent>
 
-        {(isDeptAdmin || myRole === 'reviewer' || isAdminOrOwner) && (
+        {canSeeApprovals && (
           <TabsContent value="approvals">
             <DeptApprovalsPanel departmentId={departmentId} />
           </TabsContent>
@@ -820,7 +1220,7 @@ export default function DepartmentDetailPage() {
       <Dialog
         open={assignModalOpen}
         onOpenChange={setAssignModalOpen}
-        title={`Assign Members to ${dept.name}`}
+        title={`Assign members to ${dept.name}`}
       >
         {unassignedCompanyMembers.length === 0 ? (
           <p className="py-4 text-xs text-[var(--text-muted)]">
@@ -834,7 +1234,7 @@ export default function DepartmentDetailPage() {
                 return (
                   <label
                     key={m.user_id}
-                    className="flex items-center justify-between rounded-[var(--radius-md)] px-2 py-2 text-xs hover:bg-[var(--surface-muted)] cursor-pointer"
+                    className="flex items-center justify-between rounded-[var(--radius-md)] px-2 py-2 text-[13px] hover:bg-[var(--surface-muted)] cursor-pointer"
                   >
                     <div className="flex items-center gap-2.5">
                       <input
@@ -860,7 +1260,7 @@ export default function DepartmentDetailPage() {
             </div>
 
             <Select
-              label="Department Role (optional override)"
+              label="Department role (optional override)"
               value={assignRole}
               onChange={(e) => setAssignRole(e.target.value as DepartmentRole | '')}
             >
@@ -871,15 +1271,16 @@ export default function DepartmentDetailPage() {
               <option value="viewer">Department Viewer</option>
             </Select>
 
-            {assignMembers.isError && (
-              <Alert kind="error">{getErrorMessage(assignMembers.error)}</Alert>
+            {(memberActionError || assignMembers.isError) && (
+              <Alert kind="error">
+                {memberActionError || getErrorMessage(assignMembers.error)}
+              </Alert>
             )}
 
             <div className="flex justify-end gap-2">
               <Button
                 type="button"
                 variant="ghost"
-                size="sm"
                 onClick={() => setAssignModalOpen(false)}
               >
                 Cancel
@@ -890,7 +1291,7 @@ export default function DepartmentDetailPage() {
                 disabled={selectedUserIds.length === 0}
                 loading={assignMembers.isPending}
               >
-                Assign Selected ({selectedUserIds.length})
+                Assign selected ({selectedUserIds.length})
               </Button>
             </div>
           </form>
@@ -900,7 +1301,7 @@ export default function DepartmentDetailPage() {
       <Dialog
         open={connectModalOpen}
         onOpenChange={setConnectModalOpen}
-        title={`Connect App for ${dept.name}`}
+        title={`Connect an app to ${dept.name}`}
       >
         <form onSubmit={handleDirectConnect} className="space-y-4">
           {directConnect.isError && (
@@ -920,13 +1321,12 @@ export default function DepartmentDetailPage() {
             <option value="google_calendar">Google Calendar</option>
             <option value="google_sheets">Google Sheets</option>
             <option value="slack">Slack (Department Channel)</option>
-            <option value="hubspot">HubSpot (CRM & Tickets)</option>
-            <option value="stripe">Stripe</option>
+            <option value="hubspot">HubSpot (CRM &amp; Tickets)</option>
             <option value="zoho_books">Zoho Books (Finance)</option>
           </Select>
 
           <Input
-            label="Account Identifier"
+            label="Account identifier"
             required
             placeholder="e.g. support@company.com"
             value={connAccount}
@@ -934,7 +1334,7 @@ export default function DepartmentDetailPage() {
           />
 
           <Input
-            label="Access Token / App Password"
+            label="Access token or app password"
             type="password"
             showPasswordToggle
             required
@@ -943,7 +1343,7 @@ export default function DepartmentDetailPage() {
             onChange={(e) => setConnToken(e.target.value)}
           />
 
-          <div className="flex items-center justify-between pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
             <Button
               type="button"
               variant="outline"
@@ -951,29 +1351,29 @@ export default function DepartmentDetailPage() {
               loading={authorizeConn.isPending}
               onClick={() => handleOAuthConnect(connProvider)}
             >
-              Connect via OAuth
+              Connect with OAuth
             </Button>
             <div className="flex gap-2">
               <Button
                 type="button"
                 variant="ghost"
-                size="sm"
                 onClick={() => setConnectModalOpen(false)}
               >
                 Cancel
               </Button>
               <Button type="submit" size="sm" loading={directConnect.isPending}>
-                Save Connection
+                Save connection
               </Button>
             </div>
           </div>
         </form>
       </Dialog>
 
-      <Dialog open={wfModalOpen} onOpenChange={setWfModalOpen} title={`New Workflow in ${dept.name}`}>
+      <Dialog open={wfModalOpen} onOpenChange={setWfModalOpen} title={`New workflow in ${dept.name}`}>
         <form onSubmit={handleCreateDeptWorkflow} className="space-y-4">
+          {wfCreateError && <Alert kind="error">{wfCreateError}</Alert>}
           <Input
-            label="Workflow Name"
+            label="Workflow name"
             required
             placeholder="e.g. Inbound Triage"
             value={wfName}
@@ -985,7 +1385,7 @@ export default function DepartmentDetailPage() {
             value={wfDesc}
             onChange={(e) => setWfDesc(e.target.value)}
           />
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <Button
               type="button"
               variant="ghost"
@@ -995,22 +1395,23 @@ export default function DepartmentDetailPage() {
                 setActiveTab('templates');
               }}
             >
-              Browse Templates
+              Browse templates
             </Button>
             <div className="flex justify-end gap-2">
               <Button type="button" variant="ghost" size="sm" onClick={() => setWfModalOpen(false)}>
                 Cancel
               </Button>
               <Button type="submit" size="sm" loading={createWorkflow.isPending}>
-                Create &amp; Open Builder
+                Create and open builder
               </Button>
             </div>
           </div>
         </form>
       </Dialog>
 
-      <Dialog open={editModalOpen} onOpenChange={setEditModalOpen} title="Edit Department">
+      <Dialog open={editModalOpen} onOpenChange={setEditModalOpen} title="Edit department">
         <form onSubmit={handleSaveEdit} className="space-y-4">
+          {editError && <Alert kind="error">{editError}</Alert>}
           <Input
             label="Name"
             required
@@ -1022,8 +1423,32 @@ export default function DepartmentDetailPage() {
             value={editDesc}
             onChange={(e) => setEditDesc(e.target.value)}
           />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Select
+              label="Department type"
+              value={editDeptType}
+              onChange={(e) => setEditDeptType(e.target.value as DepartmentType)}
+            >
+              {DEPT_TYPE_CHOICES.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </Select>
+            <Select
+              label="Timezone"
+              value={editTimezone}
+              onChange={(e) => setEditTimezone(e.target.value)}
+            >
+              {timezoneOptions.map((tz) => (
+                <option key={tz} value={tz}>
+                  {tz}
+                </option>
+              ))}
+            </Select>
+          </div>
           <Input
-            label="Monthly AI Cost Cap (USD)"
+            label="Monthly AI cost cap (USD)"
             type="number"
             min="0"
             step="0.01"
@@ -1031,16 +1456,96 @@ export default function DepartmentDetailPage() {
             value={editCap}
             onChange={(e) => setEditCap(e.target.value)}
           />
+
+          <fieldset className="space-y-2.5 rounded-[var(--radius-lg)] border border-[var(--border)] p-4">
+            <legend className="px-1 text-[13px] font-medium text-[var(--text)]">
+              Governance
+            </legend>
+            <label className="flex cursor-pointer items-center gap-2.5 text-[13px] text-[var(--text)]">
+              <input
+                type="checkbox"
+                checked={editSettings.require_human_review}
+                onChange={(e) =>
+                  setEditSettings((prev) => ({
+                    ...prev,
+                    require_human_review: e.target.checked,
+                  }))
+                }
+              />
+              Require human review on low-confidence AI outputs
+            </label>
+            <label className="flex cursor-pointer items-center gap-2.5 text-[13px] text-[var(--text)]">
+              <input
+                type="checkbox"
+                checked={editSettings.mandatory_human_approval}
+                onChange={(e) =>
+                  setEditSettings((prev) => ({
+                    ...prev,
+                    mandatory_human_approval: e.target.checked,
+                  }))
+                }
+              />
+              Mandatory human approval gate before external actions
+            </label>
+            <label className="flex cursor-pointer items-center gap-2.5 text-[13px] text-[var(--text)]">
+              <input
+                type="checkbox"
+                checked={editSettings.financial_policy_strict}
+                onChange={(e) =>
+                  setEditSettings((prev) => ({
+                    ...prev,
+                    financial_policy_strict: e.target.checked,
+                  }))
+                }
+              />
+              Strict financial policy enforcement
+            </label>
+            <label className="flex cursor-pointer items-center gap-2.5 text-[13px] text-[var(--text)]">
+              <input
+                type="checkbox"
+                checked={editSettings.auto_triage_enabled}
+                onChange={(e) =>
+                  setEditSettings((prev) => ({
+                    ...prev,
+                    auto_triage_enabled: e.target.checked,
+                  }))
+                }
+              />
+              Enable automated inbound triage
+            </label>
+          </fieldset>
+
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" size="sm" onClick={() => setEditModalOpen(false)}>
               Cancel
             </Button>
             <Button type="submit" size="sm" loading={updateDept.isPending}>
-              Save Changes
+              Save changes
             </Button>
           </div>
         </form>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(confirmStatusAction)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmStatusAction(null);
+        }}
+        title={
+          confirmStatusAction === 'archive' ? 'Archive department?' : 'Deactivate department?'
+        }
+        description={
+          confirmStatusAction === 'archive'
+            ? `Archiving ${dept.name} pauses published workflows and makes the department read-only until reactivated.`
+            : `Deactivating ${dept.name} temporarily pauses active workflows in this department.`
+        }
+        confirmLabel={confirmStatusAction === 'archive' ? 'Archive department' : 'Deactivate'}
+        variant={confirmStatusAction === 'archive' ? 'danger' : 'primary'}
+        loading={Boolean(statusLoadingAction)}
+        onConfirm={() => {
+          if (confirmStatusAction) void handleStatusAction(confirmStatusAction);
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(disconnectTarget)}
@@ -1049,9 +1554,57 @@ export default function DepartmentDetailPage() {
         }}
         title="Disconnect connection?"
         description={`Disconnecting ${disconnectTarget?.label ?? 'this service'} will erase stored credentials and automatically pause any published workflows in ${dept.name} that use it.`}
-        confirmLabel="Disconnect & Pause Workflows"
+        confirmLabel="Disconnect and pause workflows"
         loading={revokeConn.isPending}
         onConfirm={handleConfirmDisconnect}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteConnTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteConnTarget(null);
+        }}
+        title="Delete connection permanently?"
+        description={
+          deleteConnTarget
+            ? `Permanently delete ${deleteConnTarget.label} from ${dept.name}? Published workflows using it will be paused.`
+            : ''
+        }
+        confirmLabel="Delete Connection"
+        variant="danger"
+        loading={deleteConn.isPending}
+        onConfirm={handleConfirmDeleteConnection}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteWfTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteWfTarget(null);
+        }}
+        title="Delete workflow?"
+        description={
+          deleteWfTarget
+            ? `Remove "${deleteWfTarget.name}" from ${dept.name}?`
+            : ''
+        }
+        confirmLabel="Delete workflow"
+        variant="danger"
+        loading={deleteWorkflow.isPending}
+        onConfirm={async () => {
+          if (!deleteWfTarget) return;
+          try {
+            await deleteWorkflow.mutateAsync(deleteWfTarget.id);
+            toast({ title: `Deleted "${deleteWfTarget.name}"`, variant: 'success' });
+            setDeleteWfTarget(null);
+            void refetch();
+          } catch (err) {
+            toast({
+              title: 'Could not delete workflow',
+              description: getErrorMessage(err),
+              variant: 'danger',
+            });
+          }
+        }}
       />
     </div>
   );

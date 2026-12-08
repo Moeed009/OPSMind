@@ -1,0 +1,89 @@
+html[data-surface='workspace'] {
+  --font-ws: var(--font-sans);
+  --font-ws-mono: var(--font-mono);
+}
+html.dark[data-surface='workspace'] {
+  --primary-foreground: #fffaf3;
+}
+
+html[data-surface='workspace'] body {
+  font-family: var(--font-ws);
+}
+html[data-surface='workspace'] :is(h1, h2, h3, .font-display) {
+  font-family: var(--font-display);
+  letter-spacing: -0.022em;
+}
+html[data-surface='workspace'] :is(.font-mono, code, pre) {
+  font-family: var(--font-ws-mono);
+  letter-spacing: 0;
+}
+html[data-surface='workspace'] ::selection {
+  background: var(--primary-glow);
+}
+html[data-surface='workspace'] ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+html[data-surface='workspace'] ::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-subtle) 32%, transparent);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+html[data-surface='workspace'] ::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--text-subtle) 60%, transparent);
+}
+html[data-surface='workspace'] input:is([type='checkbox'], [type='radio']) {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  accent-color: var(--primary-solid);
+}
+
+@keyframes ws-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes ws-pop {
+  from {
+    opacity: 0;
+    scale: 0.98;
+  }
+}
+@keyframes ws-slide-left {
+  from {
+    transform: translateX(-100%);
+  }
+}
+@keyframes ws-slide-right {
+  from {
+    transform: translateX(100%);
+  }
+}
+html[data-surface='workspace'] .ws-fade {
+  animation: ws-fade 140ms ease-out;
+}
+html[data-surface='workspace'] .ws-pop {
+  animation: ws-pop 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+html[data-surface='workspace'] .ws-slide-left {
+  animation: ws-slide-left 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+html[data-surface='workspace'] .ws-slide-right {
+  animation: ws-slide-right 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+html[data-surface='workspace'] .react-flow__edge-path {
+  transition: stroke-width 120ms;
+}
+html[data-surface='workspace'] .react-flow__edge:is(.selected, :hover) .react-flow__edge-path {
+  stroke-width: 3 !important;
+}
+html[data-surface='workspace'] .react-flow__attribution {
+  background: transparent;
+  color: var(--text-subtle);
+}
+html[data-surface='workspace'] .react-flow__controls {
+  border-radius: var(--radius-lg) !important;
+  box-shadow: var(--shadow-sm) !important;
+}

@@ -1,4 +1,3 @@
-"""OpsMind Modular AI Integration Layer."""
 from app.ai.exceptions import (
     AIAuthenticationError,
     AIError,
