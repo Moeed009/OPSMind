@@ -6,7 +6,6 @@ import logging
 import time
 import uuid
 from typing import Any
-from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -38,7 +37,6 @@ from app.schemas.auth import (
     SignupRequest,
     SignupResponse,
 )
-from app.services.email import get_effective_email_config, send_password_reset_email
 from app.services.platform_guard import assert_not_super_admin, is_super_admin_identity
 from app.services.supabase_auth import SupabaseAuthError, SupabaseAuthService
 
@@ -505,59 +503,18 @@ def request_password_reset(payload: PasswordResetRequest, request: Request) -> M
             message="If an account exists for this email, password reset instructions will be sent."
         )
 
-    email_dispatched = False
-    config = get_effective_email_config()
-
-    if config.is_configured and settings.supabase_service_role_key:
-        try:
-            service = SupabaseAuthService()
-            redirect_target = f"{settings.frontend_url.rstrip('/')}/reset-password"
-            link_data = service.generate_recovery_link(email, redirect_to=redirect_target)
-            props = (
-                link_data.get("properties")
-                if isinstance(link_data.get("properties"), dict)
-                else {}
-            )
-            hashed_token = link_data.get("hashed_token") or props.get("hashed_token")
-            if hashed_token:
-                query = urlencode({"token_hash": str(hashed_token), "type": "recovery"})
-                reset_url = f"{settings.frontend_url.rstrip('/')}/reset-password?{query}"
-                success, err = send_password_reset_email(email, reset_url)
-                if success and "simulated" not in err.lower():
-                    email_dispatched = True
-                else:
-                    logger.info(
-                        "Custom SMTP not active or simulated (%s), delegating to Supabase recovery mailer",
-                        err,
-                    )
-            else:
-                logger.warning("Supabase generate_link did not return a hashed_token")
-        except SupabaseAuthError as exc:
-            if exc.status_code == 429:
-                raise _provider_error(exc, operation="reset") from None
-            if exc.status_code in (400, 404, 422) and "not found" in exc.message.lower():
-                email_dispatched = True
-            else:
-                logger.warning(
-                    "Supabase admin generate_link failed (status=%s), falling back to recover",
-                    exc.status_code,
-                )
-        except Exception as exc:
-            logger.warning("Failed during custom SMTP recovery link generation: %s", exc)
-
-    if not email_dispatched:
-        try:
-            SupabaseAuthService().request_password_reset(email)
-        except RuntimeError as exc:
-            logger.error("Supabase reset service unavailable: %s", exc)
-        except SupabaseAuthError as exc:
-            logger.warning(
-                "Supabase reset request returned status %s: %s",
-                exc.status_code,
-                exc.message,
-            )
-            if exc.status_code == 429:
-                raise _provider_error(exc, operation="reset") from None
+    try:
+        SupabaseAuthService().request_password_reset(email)
+    except RuntimeError as exc:
+        logger.error("Supabase reset service unavailable: %s", exc)
+    except SupabaseAuthError as exc:
+        logger.warning(
+            "Supabase reset request returned status %s: %s",
+            exc.status_code,
+            exc.message,
+        )
+        if exc.status_code == 429:
+            raise _provider_error(exc, operation="reset") from None
 
     return MessageResponse(
         message="If an account exists for this email, password reset instructions will be sent."
