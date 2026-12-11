@@ -225,8 +225,10 @@ def _poll_composio_managed_connection(tenant_id: uuid.UUID, connection_id: uuid.
 @shared_task(
     name="opsmind.poll_connector",
     bind=True,
-    max_retries=2,
+    max_retries=1,
     default_retry_delay=10,
+    time_limit=60,
+    soft_time_limit=45,
 )
 def poll_connector_task(self, tenant_id_str: str, connection_id_str: str) -> dict[str, Any]:
     from app.api.v1.connectors import _build_service

@@ -30,14 +30,17 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     task_acks_late=True,
     task_reject_on_worker_lost=True,
+    broker_connection_retry_on_startup=True,
     beat_schedule={
         "poll-all-active-connectors": {
             "task": "opsmind.poll_all_connectors",
             "schedule": 120.0,
+            "options": {"expires": 115},
         },
         "schedule-department-workflows": {
             "task": "opsmind.schedule_department_workflows",
             "schedule": 60.0,
+            "options": {"expires": 55},
         },
         "platform-monitor": {
             "task": "opsmind.platform_monitor",
@@ -47,10 +50,12 @@ celery_app.conf.update(
         "process-storage-cleanup": {
             "task": "opsmind.process_storage_cleanup",
             "schedule": 60.0,
+            "options": {"expires": 55},
         },
         "reembed-missing-chunks": {
             "task": "opsmind.reembed_missing_chunks",
             "schedule": 900.0,
+            "options": {"expires": 850},
         },
     },
 )
