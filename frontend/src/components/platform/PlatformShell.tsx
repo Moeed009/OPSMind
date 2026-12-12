@@ -68,7 +68,7 @@ export default function PlatformShell() {
 
   useEffect(() => {
     const previous = document.title;
-    document.title = 'Platform admin - OpsMind';
+    document.title = 'Platform admin - Coreflow';
     return () => {
       document.title = previous;
     };
@@ -88,7 +88,7 @@ export default function PlatformShell() {
             <ShieldCheck className="h-4 w-4" />
           </div>
           <div className="min-w-0">
-            <span className="block font-display text-[15px] font-bold tracking-tight">OpsMind</span>
+            <span className="block font-display text-[15px] font-bold tracking-tight">Coreflow</span>
             <span className="block font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-[#ff9a7d]">
               Platform admin
             </span>
@@ -109,7 +109,7 @@ export default function PlatformShell() {
           <div className="flex h-14 items-center justify-between gap-3 px-4 sm:px-6">
             <div className="flex items-center gap-2 md:hidden">
               <ShieldCheck className="h-4 w-4 text-[var(--warning)]" />
-              <span className="text-sm font-bold">OpsMind</span>
+              <span className="text-sm font-bold">Coreflow</span>
             </div>
             <Badge variant="warning" size="xs" className="hidden uppercase md:inline-flex">
               Platform admin

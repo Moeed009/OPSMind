@@ -56,7 +56,7 @@ const PLANS: Array<{
     id: 'free',
     name: 'Free',
     price: '$0',
-    description: 'For trying out OpsMind automation workflows.',
+    description: 'For trying out Coreflow automation workflows.',
     features: [
       'Up to 3 active workflows',
       'Up to 3 team members',

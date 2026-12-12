@@ -21,7 +21,7 @@ export function Brand({ className = '' }: { className?: string }) {
   return (
     <span className={`inline-flex items-center gap-2.5 ${className}`}>
       <BrandMark />
-      <span className="font-display text-[15px] font-semibold text-[var(--text)]">OpsMind</span>
+      <span className="font-display text-[15px] font-semibold text-[var(--text)]">Coreflow</span>
     </span>
   );
 }

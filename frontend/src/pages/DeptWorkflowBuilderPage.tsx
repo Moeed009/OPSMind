@@ -1779,7 +1779,7 @@ export default function DeptWorkflowBuilderPage() {
           if (!open) setCopilotError(null);
         }}
         title="AI Workflow Copilot"
-        description="Describe your workflow in plain English (or Roman Urdu) and OpsMind will build a validated canvas graph for you."
+        description="Describe your workflow in plain English (or Roman Urdu) and Coreflow will build a validated canvas graph for you."
       >
         <div className="space-y-4">
           {copilotError && <Alert kind="error">{copilotError}</Alert>}

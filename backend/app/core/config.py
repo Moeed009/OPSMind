@@ -8,7 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=(".env", "backend/.env"), extra="ignore")
 
-    app_name: str = "OpsMind"
+    app_name: str = "Coreflow"
     environment: str = "development"
     debug: bool = False
     api_prefix: str = ""
@@ -35,7 +35,7 @@ class Settings(BaseSettings):
 
     superadmin_email: str = ""
     superadmin_password: str = ""
-    superadmin_full_name: str = "OpsMind Platform Super Admin"
+    superadmin_full_name: str = "Coreflow Platform Super Admin"
     superadmin_jwt_secret: str = ""
     superadmin_access_cookie_name: str = "opsmind_sa_at"
     superadmin_refresh_cookie_name: str = "opsmind_sa_rt"
@@ -122,7 +122,7 @@ class Settings(BaseSettings):
     smtp_username: str = ""
     smtp_password: str = ""
     smtp_from_email: str = "noreply@opsmind.internal"
-    smtp_from_name: str = "OpsMind"
+    smtp_from_name: str = "Coreflow"
     smtp_use_tls: bool = True
     smtp_use_ssl: bool = False
     resend_api_key: str = ""

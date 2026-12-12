@@ -170,21 +170,21 @@ def send_test_email(payload: TestEmailRequest, tc: AdminContext) -> TestEmailRes
 
     display_host = html.escape(config.smtp_host, quote=True) if has_custom_smtp else "System Default"
     display_port = str(config.smtp_port) if has_custom_smtp else "Default"
-    safe_from_name = html.escape(config.from_name or "OpsMind", quote=True)
+    safe_from_name = html.escape(config.from_name or "Coreflow", quote=True)
     safe_from_email = (
         html.escape(config.from_email or "", quote=True) if has_custom_smtp else "system-default"
     )
     safe_tls = html.escape(str(bool(config.use_tls)), quote=True)
 
-    subject = "OpsMind SMTP Email Test"
+    subject = "Coreflow SMTP Email Test"
     html_content = f"""
     <!DOCTYPE html>
     <html>
       <body style="font-family: sans-serif; padding: 24px; color: #1e293b;">
         <div style="max-width: 500px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px;">
-          <h2 style="color: #4f46e5; margin-top: 0;">OpsMind SMTP Connection Verified!</h2>
+          <h2 style="color: #4f46e5; margin-top: 0;">Coreflow SMTP Connection Verified!</h2>
           <p style="font-size: 14px; color: #475569;">
-            This is a test email sent from your OpsMind workspace to verify that your outgoing SMTP email configuration is active and working properly.
+            This is a test email sent from your Coreflow workspace to verify that your outgoing SMTP email configuration is active and working properly.
           </p>
           <div style="background: #f1f5f9; padding: 12px; border-radius: 8px; font-size: 12px; color: #334155;">
             <strong>SMTP Host:</strong> {display_host}<br>
@@ -193,13 +193,13 @@ def send_test_email(payload: TestEmailRequest, tc: AdminContext) -> TestEmailRes
             <strong>TLS Enabled:</strong> {safe_tls}
           </div>
           <p style="font-size: 11px; color: #94a3b8; margin-top: 20px;">
-            Sent automatically by OpsMind Operations Engine.
+            Sent automatically by Coreflow Operations Engine.
           </p>
         </div>
       </body>
     </html>
     """
-    text_content = "OpsMind SMTP Email Test - Outgoing email connection verified successfully!"
+    text_content = "Coreflow SMTP Email Test - Outgoing email connection verified successfully!"
 
     success, message = email_service.send_email(
         to_email=payload.recipient_email,

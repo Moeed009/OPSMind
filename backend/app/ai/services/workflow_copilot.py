@@ -207,8 +207,8 @@ def _build_copilot_system_prompt(
     actions_doc = "\n".join(f"  - {k}: {v}" for k, v in SUPPORTED_ACTIONS.items())
     conn_str = ", ".join(connected_providers) if connected_providers else "none connected yet"
     return (
-        "You are OpsMind AI Workflow Copilot. Convert the user's natural-language automation request "
-        "(which may be in English or Roman Urdu) into a valid OpsMind WorkflowDefinition JSON object.\n\n"
+        "You are Coreflow AI Workflow Copilot. Convert the user's natural-language automation request "
+        "(which may be in English or Roman Urdu) into a valid Coreflow WorkflowDefinition JSON object.\n\n"
         f"Department: {dept_name} (type: {dept_type})\n"
         f"Connected providers in this department: {conn_str}\n\n"
         "Respond ONLY with a single JSON object matching this exact top-level structure:\n"

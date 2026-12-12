@@ -26,7 +26,7 @@ class EmailSettingUpdate(BaseModel):
     smtp_username: str | None = None
     smtp_password: str | None = None
     from_email: str = "noreply@opsmind.internal"
-    from_name: str = "OpsMind"
+    from_name: str = "Coreflow"
     use_tls: bool = True
     use_ssl: bool = False
     is_active: bool = True
