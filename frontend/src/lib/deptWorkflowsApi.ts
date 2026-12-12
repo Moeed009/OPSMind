@@ -448,3 +448,22 @@ export function useReplayDeptRun(deptId: string, wfId: string) {
     },
   });
 }
+
+export interface WorkflowCopilotResponse {
+  definition: DeptWorkflowDefinition;
+  summary: string;
+  suggested_name?: string | null;
+  provider: string;
+  model: string;
+  latency_ms: number;
+}
+
+export function useGenerateWorkflowCopilot(deptId: string) {
+  return useMutation({
+    mutationFn: (payload: { prompt: string; current_definition?: DeptWorkflowDefinition | null }) =>
+      api<WorkflowCopilotResponse>(`/departments/${deptId}/ai/copilot/generate`, {
+        method: 'POST',
+        body: payload,
+      }),
+  });
+}

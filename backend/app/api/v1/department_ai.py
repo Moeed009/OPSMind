@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from app.ai.exceptions import AIError
 from app.ai.rate_limit import RedisRateLimiter
 from app.ai.services.dept_ai_service import AiContext, DepartmentAiService
+from app.ai.services.workflow_copilot import WorkflowCopilotService
 from app.api.deps import CurrentUser, TenantCtx
 from app.core.config import get_settings
 from app.db.enums import Role
@@ -78,6 +79,22 @@ class AiProviderStatusOut(BaseModel):
     fallback: str
 
 
+class WorkflowCopilotRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str = Field(min_length=8, max_length=2000)
+    current_definition: dict[str, Any] | None = None
+
+
+class WorkflowCopilotResponse(BaseModel):
+    definition: dict[str, Any]
+    summary: str
+    suggested_name: str | None = None
+    provider: str
+    model: str
+    latency_ms: int
+
+
 @router.get("/ai/providers/status", response_model=AiProviderStatusOut)
 def get_ai_providers_status(user: CurrentUser) -> AiProviderStatusOut:
     del user
@@ -141,6 +158,51 @@ async def test_department_ai(
         latency_ms=res.latency_ms,
         input_tokens=res.input_tokens,
         output_tokens=res.output_tokens,
+    )
+
+
+@router.post(
+    "/departments/{department_id}/ai/copilot/generate",
+    response_model=WorkflowCopilotResponse,
+)
+async def generate_workflow_with_copilot(
+    department_id: uuid.UUID,
+    payload: WorkflowCopilotRequest,
+    tc: TenantCtx,
+) -> WorkflowCopilotResponse:
+    _require_dept_role(
+        tc.db,
+        tenant_id=tc.tenant_id,
+        user_id=tc.user.id,
+        tenant_role=tc.role,
+        department_id=department_id,
+        allowed_roles={Role.OWNER, Role.ADMIN, Role.BUILDER},
+        require_active_dept=True,
+    )
+    try:
+        _user_test_limiter.acquire(f"copilot:{tc.user.id}", 15)
+    except AIError as exc:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(exc)) from exc
+
+    copilot = WorkflowCopilotService()
+    try:
+        res = await copilot.generate(
+            tc.db,
+            tenant_id=tc.tenant_id,
+            department_id=department_id,
+            prompt=payload.prompt,
+            current_definition=payload.current_definition,
+        )
+    except AIError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+
+    return WorkflowCopilotResponse(
+        definition=res.definition,
+        summary=res.summary,
+        suggested_name=res.suggested_name,
+        provider=res.provider,
+        model=res.model,
+        latency_ms=res.latency_ms,
     )
 
 
