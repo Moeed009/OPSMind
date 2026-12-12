@@ -63,11 +63,98 @@ def _redact_dict(data: Any) -> dict[str, Any]:
     return {"preview": redact_preview(data, max_chars=250)}
 
 
-def _build_approval_payload(context: dict[str, Any]) -> dict[str, Any]:
+def _resolve_social_video_preview(
+    db: Session | None,
+    run: Run | None,
+    defn: WorkflowDefinition | None,
+) -> dict[str, Any] | None:
+    """Attach read-only uploaded video metadata (never a signed URL) to HITL approval payloads."""
+    if db is None or run is None or defn is None or run.department_id is None:
+        return None
+    from app.db.enums import SocialVideoStatus
+    from app.db.models.social_video import SocialVideo
+
+    target_platforms: list[str] = []
+    explicit_video_id: uuid.UUID | None = None
+    for n in defn.nodes:
+        if getattr(n, "type", None) != "action":
+            continue
+        act = str(getattr(n, "action", "") or "")
+        params = getattr(n, "params", None) or {}
+        if act not in ("facebook.create_post", "instagram.create_post"):
+            continue
+        if str(params.get("video_source") or "ai_generated").strip().lower() != "uploaded":
+            continue
+        plat = "facebook" if act.startswith("facebook.") else "instagram"
+        if plat not in target_platforms:
+            target_platforms.append(plat)
+        if explicit_video_id is None and params.get("video_id"):
+            try:
+                explicit_video_id = uuid.UUID(str(params["video_id"]))
+            except ValueError:
+                pass
+
+    if not target_platforms:
+        return None
+
+    video: SocialVideo | None = None
+    if explicit_video_id is not None:
+        video = db.scalar(
+            select(SocialVideo).where(
+                SocialVideo.tenant_id == run.tenant_id,
+                SocialVideo.department_id == run.department_id,
+                SocialVideo.id == explicit_video_id,
+                SocialVideo.status == SocialVideoStatus.READY,
+            )
+        )
+    else:
+        first_plat = target_platforms[0]
+        video = db.scalar(
+            select(SocialVideo)
+            .where(
+                SocialVideo.tenant_id == run.tenant_id,
+                SocialVideo.department_id == run.department_id,
+                SocialVideo.status == SocialVideoStatus.READY,
+                ~SocialVideo.published_platforms.has_key(first_plat),
+            )
+            .order_by(SocialVideo.created_at.asc())
+            .limit(1)
+        )
+
+    if video is None:
+        return {
+            "video_id": None,
+            "filename": None,
+            "platforms": target_platforms,
+            "queue_empty": True,
+        }
+    return {
+        "video_id": str(video.id),
+        "filename": video.filename,
+        "duration_seconds": float(video.duration_seconds),
+        "width": int(video.width),
+        "height": int(video.height),
+        "platforms": target_platforms,
+        "aspect_ratio_warning": video.aspect_ratio_warning,
+        "platform_warnings": dict(video.platform_warnings or {}),
+    }
+
+
+def _build_approval_payload(
+    context: dict[str, Any],
+    *,
+    db: Session | None = None,
+    run: Run | None = None,
+    defn: WorkflowDefinition | None = None,
+) -> dict[str, Any]:
     redacted = redact_payload(context)
-    if not isinstance(redacted, dict):
-        return {"preview": redact_preview(context, max_chars=500)}
-    return dict(redacted)
+    payload: dict[str, Any] = (
+        dict(redacted) if isinstance(redacted, dict) else {"preview": redact_preview(context, max_chars=500)}
+    )
+    sv_preview = _resolve_social_video_preview(db, run, defn)
+    if sv_preview is not None:
+        payload["social_video_preview"] = sv_preview
+    return payload
 
 
 def _build_adj(defn: WorkflowDefinition) -> tuple[dict[str, WorkflowNode], dict[str, list[tuple[str, str | None]]], list[str]]:
@@ -328,7 +415,7 @@ def _walk_from_impl(
                     node_id=node.id,
                     required_role=node.role,
                     status=WorkflowApprovalStatus.PENDING,
-                    payload=_build_approval_payload(context),
+                    payload=_build_approval_payload(context, db=db, run=run, defn=defn),
                     expires_at=expires_at,
                 )
             )
@@ -392,9 +479,22 @@ def _walk_from_impl(
                 )
                 return run
 
-            step.status = RunStepStatus.COMPLETED
-            step.output = _redact_dict(act_res.response_data or {"external_ref": act_res.external_ref})
-            context[node.id] = {"external_ref": act_res.external_ref, "ok": True}
+            from app.workflows.actions import _strip_signed_urls
+
+            safe_out = _strip_signed_urls(act_res.response_data or {"external_ref": act_res.external_ref})
+            is_skipped = isinstance(safe_out, dict) and bool(safe_out.get("skipped"))
+            step.status = RunStepStatus.SKIPPED if is_skipped else RunStepStatus.COMPLETED
+            step.output = _redact_dict(safe_out)
+            context[node.id] = (
+                {
+                    "external_ref": act_res.external_ref,
+                    "ok": True,
+                    "skipped": True,
+                    "message": str(safe_out.get("message") or safe_out.get("status") or "skipped"),
+                }
+                if is_skipped
+                else {"external_ref": act_res.external_ref, "ok": True}
+            )
             db.flush()
             done[nid] = None
             resolve(nid, None)
@@ -543,7 +643,7 @@ def _completed_steps_state(db: Session, run: Run) -> tuple[dict[str, str | None]
     existing_steps = db.scalars(select(RunStep).where(RunStep.run_id == run.id)).all()
     completed: dict[str, str | None] = {}
     for st in existing_steps:
-        if st.status != RunStepStatus.COMPLETED or st.node_id is None:
+        if st.status not in (RunStepStatus.COMPLETED, RunStepStatus.SKIPPED) or st.node_id is None:
             continue
         branch = (st.output or {}).get("branch") if st.step_type == "condition" else None
         completed[st.node_id] = str(branch) if branch is not None else None

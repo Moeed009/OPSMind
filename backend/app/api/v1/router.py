@@ -17,6 +17,7 @@ from app.api.v1 import (
     notifications,
     reviews,
     runs,
+    social_videos,
     tenants,
 )
 
@@ -34,6 +35,7 @@ router.include_router(auth.router)
 router.include_router(connectors.router)
 router.include_router(email_settings.router)
 router.include_router(runs.router)
+router.include_router(social_videos.router)
 router.include_router(reviews.router)
 router.include_router(knowledge.router)
 router.include_router(billing.router)

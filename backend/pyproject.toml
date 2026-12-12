@@ -40,6 +40,9 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = [
+    "live_db: tests requiring a live local PostgreSQL opsmind_test database (fail loudly if unreachable)",
+]
 
 [tool.ruff]
 line-length = 120

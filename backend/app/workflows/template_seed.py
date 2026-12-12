@@ -404,8 +404,10 @@ SEED_TEMPLATES: list[dict[str, Any]] = [
                     "label": "Draft Social Media Post & Video Script",
                     "prompt": (
                         "Write an engaging, concise social media post (strong hook on line 1, 2-3 punchy takeaways "
-                        "on separate lines, call-to-action, and 5 relevant hashtags) grounded in the retrieved "
-                        "company knowledge. Keep it authentic and under 1,200 characters."
+                        "on separate lines, call-to-action, and 5 relevant hashtags). Use the retrieved company "
+                        "knowledge when relevant, and always incorporate any topic or brief provided in the trigger "
+                        "input. Never refuse with 'I don't have enough information'—always produce a ready-to-publish "
+                        "post under 1,200 characters."
                     ),
                     "require_sources": False,
                     "confidence_threshold": 0.7,
@@ -443,6 +445,88 @@ SEED_TEMPLATES: list[dict[str, Any]] = [
             "edges": [
                 {"source": "retrieve_1", "target": "agent_1"},
                 {"source": "agent_1", "target": "action_linkedin"},
+                {"source": "action_linkedin", "target": "action_facebook"},
+                {"source": "action_facebook", "target": "action_instagram"},
+            ],
+        },
+    },
+    {
+        "key": "social_uploaded_video_suite",
+        "department_type": "marketing",
+        "name": "Full Social Suite (Uploaded Video + LinkedIn)",
+        "description": (
+            "1-click daily/weekly social workflow: drafts an AI caption from your Knowledge Base and brief, "
+            "pauses for human review with video preview, then publishes a LinkedIn post and your next queued "
+            "uploaded MP4 to Facebook and Instagram Reels."
+        ),
+        "category": "Social Marketing",
+        "required_connectors": ["linkedin", "facebook", "instagram"],
+        "definition": {
+            "trigger": {"type": "schedule", "mode": "daily", "time": "09:00"},
+            "nodes": [
+                {
+                    "id": "retrieve_1",
+                    "type": "retrieve",
+                    "label": "Retrieve Brand & Product Highlights",
+                    "query_template": "product features updates company highlights announcements",
+                    "top_k": 5,
+                    "include_company_shared": True,
+                    "mode": "knowledge",
+                },
+                {
+                    "id": "agent_1",
+                    "type": "agent",
+                    "label": "Draft Social Post & Video Caption",
+                    "prompt": (
+                        "Write an engaging, ready-to-publish social media post and video caption (strong hook on "
+                        "line 1, 2-3 concise takeaways, clear call-to-action, and 5 relevant hashtags). Use "
+                        "retrieved company knowledge when available and always honor any topic or brief in the "
+                        "trigger input. Keep it authentic and under 1,200 characters."
+                    ),
+                    "require_sources": False,
+                    "confidence_threshold": 0.7,
+                },
+                {
+                    "id": "approve_1",
+                    "type": "approval",
+                    "label": "Review Video & Caption",
+                    "role": "reviewer",
+                    "timeout_hours": 24,
+                },
+                {
+                    "id": "action_linkedin",
+                    "type": "action",
+                    "label": "Publish Post to LinkedIn",
+                    "action": "linkedin.create_post",
+                    "params": {"text": "{{agent_1.text}}", "visibility": "PUBLIC"},
+                },
+                {
+                    "id": "action_facebook",
+                    "type": "action",
+                    "label": "Publish Uploaded Video to Facebook",
+                    "action": "facebook.create_post",
+                    "params": {
+                        "message": "{{agent_1.text}}",
+                        "video_source": "uploaded",
+                        "selection_mode": "next_unpublished",
+                    },
+                },
+                {
+                    "id": "action_instagram",
+                    "type": "action",
+                    "label": "Publish Uploaded Reel to Instagram",
+                    "action": "instagram.create_post",
+                    "params": {
+                        "caption": "{{agent_1.text}}",
+                        "video_source": "uploaded",
+                        "selection_mode": "next_unpublished",
+                    },
+                },
+            ],
+            "edges": [
+                {"source": "retrieve_1", "target": "agent_1"},
+                {"source": "agent_1", "target": "approve_1"},
+                {"source": "approve_1", "target": "action_linkedin"},
                 {"source": "action_linkedin", "target": "action_facebook"},
                 {"source": "action_facebook", "target": "action_instagram"},
             ],
@@ -487,6 +571,11 @@ BUILTIN_EVAL_CASES: dict[str, list[dict[str, Any]]] = {
         {"name": "daily_product_post", "input": {"topic": "New product launch highlights"}},
         {"name": "weekly_case_study", "input": {"topic": "Customer success story and ROI"}},
         {"name": "brand_tip", "input": {"topic": "Weekly industry productivity tip"}},
+    ],
+    "social_uploaded_video_suite": [
+        {"name": "daily_video_post", "input": {"topic": "Product feature demo video"}},
+        {"name": "weekly_reel_post", "input": {"topic": "Customer workflow automation story"}},
+        {"name": "brand_update", "input": {"topic": "Behind the scenes team update"}},
     ],
 }
 

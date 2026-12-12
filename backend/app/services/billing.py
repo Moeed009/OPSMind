@@ -14,16 +14,18 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.db.enums import Plan, Role, SubscriptionStatus, UsageMetric, WorkflowVersionStatus
+from app.db.enums import Plan, Role, SocialVideoStatus, SubscriptionStatus, UsageMetric, WorkflowVersionStatus
 from app.db.models import (
     AuditLog,
     BillingInvoice,
     Invitation,
     Membership,
     Run,
+    SocialVideo,
     StripeWebhookEvent,
     Subscription,
     Tenant,
+    TenantLimitOverride,
     UsageRecord,
     Workflow,
     WorkflowVersion,
@@ -32,7 +34,7 @@ from app.db.rls import set_rls_context
 
 logger = logging.getLogger("opsmind.services.billing")
 
-QuotaResource = Literal["members", "active_workflows", "monthly_runs"]
+QuotaResource = Literal["members", "active_workflows", "monthly_runs", "social_videos"]
 StripeMode = Literal["test", "live", "unconfigured"]
 
 
@@ -45,6 +47,7 @@ class PlanLimits:
     max_active_workflows: int | None
     max_members: int | None
     max_monthly_runs: int | None
+    max_social_videos: int | None = None
 
 
 PLAN_LIMITS: dict[Plan, PlanLimits] = {
@@ -56,6 +59,7 @@ PLAN_LIMITS: dict[Plan, PlanLimits] = {
         max_active_workflows=3,
         max_members=3,
         max_monthly_runs=100,
+        max_social_videos=5,
     ),
     Plan.STARTER: PlanLimits(
         plan=Plan.STARTER,
@@ -65,6 +69,7 @@ PLAN_LIMITS: dict[Plan, PlanLimits] = {
         max_active_workflows=15,
         max_members=15,
         max_monthly_runs=2500,
+        max_social_videos=50,
     ),
     Plan.PRO: PlanLimits(
         plan=Plan.PRO,
@@ -74,6 +79,7 @@ PLAN_LIMITS: dict[Plan, PlanLimits] = {
         max_active_workflows=None,
         max_members=None,
         max_monthly_runs=None,
+        max_social_videos=None,
     ),
 }
 
@@ -255,6 +261,35 @@ def enforce_plan_limit(
                 f"Your {limits.display_name} plan monthly limit of {limits.max_monthly_runs} workflow runs "
                 f"has been reached. Upgrade your plan in Settings to continue running workflows.",
             )
+    elif resource == "social_videos":
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+            {"k": f"social_video_quota:{tenant_id}"},
+        )
+        override = db.scalar(
+            select(TenantLimitOverride).where(TenantLimitOverride.tenant_id == tenant_id)
+        )
+        effective_max = (
+            override.max_social_videos
+            if override is not None and override.max_social_videos is not None
+            else limits.max_social_videos
+        )
+        if effective_max is not None:
+            active_videos = int(
+                db.scalar(
+                    select(func.count(SocialVideo.id)).where(
+                        SocialVideo.tenant_id == tenant_id,
+                        SocialVideo.status != SocialVideoStatus.DELETED,
+                    )
+                )
+                or 0
+            )
+            if active_videos >= effective_max:
+                raise HTTPException(
+                    status.HTTP_402_PAYMENT_REQUIRED,
+                    f"Your {limits.display_name} plan allows up to {effective_max} uploaded social videos. "
+                    f"Delete an existing video or upgrade your plan in Settings.",
+                )
 
 
 def run_quota_available(db: Session, tenant_id: uuid.UUID) -> bool:

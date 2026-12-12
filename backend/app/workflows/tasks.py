@@ -470,6 +470,13 @@ def process_storage_cleanup_task() -> dict[str, int]:
     return process_storage_cleanup(_beat_engine())
 
 
+@shared_task(name="opsmind.cleanup_expired_social_videos")
+def cleanup_expired_social_videos_task() -> dict[str, int]:
+    from app.services.social_video_cleanup import cleanup_expired_social_videos
+
+    return cleanup_expired_social_videos(_beat_engine())
+
+
 @shared_task(name="opsmind.reembed_missing_chunks")
 def reembed_missing_chunks_task(batch_size: int = 100) -> dict[str, Any]:
     from sqlalchemy.orm import Session

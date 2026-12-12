@@ -140,3 +140,9 @@ class UsageMetric(StrEnum):
     AI_TOKENS = "ai_tokens"
     CONNECTOR_CALLS = "connector_calls"
     STORAGE_BYTES = "storage_bytes"
+
+
+class SocialVideoStatus(StrEnum):
+    READY = "ready"
+    FAILED = "failed"
+    DELETED = "deleted"

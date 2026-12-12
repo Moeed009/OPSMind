@@ -57,5 +57,10 @@ celery_app.conf.update(
             "schedule": 900.0,
             "options": {"expires": 850},
         },
+        "cleanup-expired-social-videos": {
+            "task": "opsmind.cleanup_expired_social_videos",
+            "schedule": 86400.0,
+            "options": {"expires": 3600},
+        },
     },
 )

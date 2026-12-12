@@ -34,6 +34,7 @@ from app.db.models.review_task import ReviewTask
 from app.db.models.run import Run
 from app.db.models.run_cancel_request import RunCancelRequest
 from app.db.models.run_step import RunStep
+from app.db.models.social_video import SocialVideo
 from app.db.models.storage_cleanup_job import StorageCleanupJob
 from app.db.models.stripe_webhook_event import StripeWebhookEvent
 from app.db.models.subscription import Subscription
@@ -81,6 +82,7 @@ __all__ = [
     "TenantLimitOverride",
     "PlatformHeartbeat",
     "RunCancelRequest",
+    "SocialVideo",
     "StorageCleanupJob",
     "RunStep",
     "StripeWebhookEvent",

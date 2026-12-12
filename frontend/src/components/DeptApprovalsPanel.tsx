@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   Bot,
   CheckCircle2,
@@ -7,13 +8,16 @@ import {
   ChevronUp,
   Code2,
   Edit3,
+  Film,
   MessageSquare,
+  Play,
   RotateCcw,
   ShieldAlert,
   XCircle,
 } from 'lucide-react';
 import { getErrorMessage } from '../lib/api';
 import { useDecideDeptApproval, useDeptApprovals, type DeptApprovalOut } from '../lib/deptWorkflowsApi';
+import { fetchSocialVideoPreviewUrl, formatVideoDuration } from '../lib/socialVideosApi';
 import {
   Badge,
   Button,
@@ -80,6 +84,17 @@ function parseStepValue(val: unknown): Record<string, unknown> | null {
   return null;
 }
 
+interface SocialVideoPreviewMeta {
+  videoId: string | null;
+  filename: string | null;
+  durationSeconds: number | null;
+  width: number | null;
+  height: number | null;
+  platforms: string[];
+  aspectRatioWarning: string | null;
+  queueEmpty: boolean;
+}
+
 interface ParsedApprovalSummary {
   subject: string | null;
   body: string | null;
@@ -93,6 +108,7 @@ interface ParsedApprovalSummary {
   matchCount: number | null;
   sources: string[];
   query: string | null;
+  socialVideoPreview: SocialVideoPreviewMeta | null;
 }
 
 function formatFieldLabel(key: string): string {
@@ -121,6 +137,22 @@ function summarizeApprovalPayload(payload: Record<string, unknown>): ParsedAppro
   let matchCount: number | null = null;
   let sources: string[] = [];
   let query: string | null = null;
+  let socialVideoPreview: SocialVideoPreviewMeta | null = null;
+
+  if (payload.social_video_preview && typeof payload.social_video_preview === 'object') {
+    const sv = payload.social_video_preview as Record<string, unknown>;
+    socialVideoPreview = {
+      videoId: typeof sv.video_id === 'string' ? sv.video_id : null,
+      filename: typeof sv.filename === 'string' ? sv.filename : null,
+      durationSeconds: typeof sv.duration_seconds === 'number' ? sv.duration_seconds : null,
+      width: typeof sv.width === 'number' ? sv.width : null,
+      height: typeof sv.height === 'number' ? sv.height : null,
+      platforms: Array.isArray(sv.platforms) ? sv.platforms.map(String) : [],
+      aspectRatioWarning:
+        typeof sv.aspect_ratio_warning === 'string' ? sv.aspect_ratio_warning : null,
+      queueEmpty: Boolean(sv.queue_empty),
+    };
+  }
 
   if (payload.ai_output && typeof payload.ai_output === 'object') {
     const aiOut = payload.ai_output as Record<string, unknown>;
@@ -199,6 +231,7 @@ function summarizeApprovalPayload(payload: Record<string, unknown>): ParsedAppro
     matchCount,
     sources,
     query,
+    socialVideoPreview,
   };
 }
 
@@ -227,6 +260,26 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
   const [rawOpen, setRawOpen] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<Record<string, boolean>>({});
   const [editedDrafts, setEditedDrafts] = useState<Record<string, string>>({});
+  const [videoPreviewUrlById, setVideoPreviewUrlById] = useState<Record<string, string>>({});
+  const [videoPreviewLoadingById, setVideoPreviewLoadingById] = useState<Record<string, boolean>>({});
+  const [videoPreviewErrorById, setVideoPreviewErrorById] = useState<Record<string, string>>({});
+
+  async function loadApprovalVideoPreview(approvalId: string, videoId: string) {
+    setVideoPreviewLoadingById((prev) => ({ ...prev, [approvalId]: true }));
+    setVideoPreviewErrorById((prev) => {
+      const next = { ...prev };
+      delete next[approvalId];
+      return next;
+    });
+    try {
+      const res = await fetchSocialVideoPreviewUrl(departmentId, videoId);
+      setVideoPreviewUrlById((prev) => ({ ...prev, [approvalId]: res.url }));
+    } catch (err) {
+      setVideoPreviewErrorById((prev) => ({ ...prev, [approvalId]: getErrorMessage(err) }));
+    } finally {
+      setVideoPreviewLoadingById((prev) => ({ ...prev, [approvalId]: false }));
+    }
+  }
 
   async function handleDecision(
     approvalId: string,
@@ -390,6 +443,84 @@ export function DeptApprovalsPanel({ departmentId }: DeptApprovalsPanelProps) {
                   )}
                   {!summary.subject && !summary.body && summary.query && (
                     <p className="text-[13px] text-[var(--text-muted)]">{summary.query}</p>
+                  )}
+                </div>
+              )}
+
+              {summary.socialVideoPreview && (
+                <div className="space-y-2.5 rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--surface-muted)]/50 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text)]">
+                      <Film className="h-3.5 w-3.5 text-[var(--primary)]" />
+                      Uploaded video to publish
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {summary.socialVideoPreview.platforms.map((plat) => (
+                        <Badge key={plat} variant="neutral" className="capitalize">
+                          {plat}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+
+                  {summary.socialVideoPreview.queueEmpty || !summary.socialVideoPreview.videoId ? (
+                    <p className="text-xs text-[var(--text-muted)]">
+                      No unpublished uploaded video is currently in the queue. Approving will skip
+                      publishing.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+                        <span className="font-medium text-[var(--text)]">
+                          {summary.socialVideoPreview.filename ?? 'Uploaded MP4'}
+                        </span>
+                        <span>
+                          {summary.socialVideoPreview.width && summary.socialVideoPreview.height
+                            ? `${summary.socialVideoPreview.width}x${summary.socialVideoPreview.height}`
+                            : ''}
+                          {summary.socialVideoPreview.durationSeconds != null
+                            ? ` · ${formatVideoDuration(summary.socialVideoPreview.durationSeconds)}`
+                            : ''}
+                        </span>
+                      </div>
+
+                      {summary.socialVideoPreview.aspectRatioWarning && (
+                        <div className="flex items-start gap-1.5 rounded-[var(--radius-md)] bg-[var(--warning)]/10 px-2.5 py-1.5 text-xs text-[var(--text)]">
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
+                          <span>{summary.socialVideoPreview.aspectRatioWarning}</span>
+                        </div>
+                      )}
+
+                      {videoPreviewUrlById[item.id] ? (
+                        <video
+                          src={videoPreviewUrlById[item.id]}
+                          controls
+                          playsInline
+                          className="max-h-72 w-full rounded-[var(--radius-md)] bg-black"
+                        />
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          loading={Boolean(videoPreviewLoadingById[item.id])}
+                          onClick={() =>
+                            void loadApprovalVideoPreview(
+                              item.id,
+                              summary.socialVideoPreview!.videoId!,
+                            )
+                          }
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          Load video preview
+                        </Button>
+                      )}
+
+                      {videoPreviewErrorById[item.id] && (
+                        <p className="text-xs text-[var(--danger)]">
+                          {videoPreviewErrorById[item.id]}
+                        </p>
+                      )}
+                    </div>
                   )}
                 </div>
               )}

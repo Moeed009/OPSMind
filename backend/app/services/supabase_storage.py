@@ -155,6 +155,127 @@ def delete_storage_batch(
     return None if resp.status_code < 400 else f"http_{resp.status_code}"
 
 
+def build_social_video_storage_path(
+    *,
+    tenant_id: uuid.UUID,
+    department_id: uuid.UUID,
+    video_id: uuid.UUID,
+) -> str:
+    return f"social-videos/{tenant_id}/{department_id}/{video_id}.mp4"
+
+
+def upload_social_video_file(
+    *,
+    tenant_id: uuid.UUID,
+    department_id: uuid.UUID,
+    video_id: uuid.UUID,
+    file_path: Path,
+    http_client: httpx.Client | None = None,
+) -> str:
+    """Stream an MP4 from a temp file to private Supabase Storage and return its UUID-based object path."""
+    settings = get_settings()
+    base_url = (settings.supabase_url or "").rstrip("/")
+    service_key = (settings.supabase_service_role_key or "").strip()
+    bucket = (settings.supabase_knowledge_bucket or "knowledge-docs").strip()
+    if not base_url or not service_key:
+        raise StorageUploadError(
+            "Supabase Storage credentials (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY) are not configured."
+        )
+
+    object_path = build_social_video_storage_path(
+        tenant_id=tenant_id,
+        department_id=department_id,
+        video_id=video_id,
+    )
+    upload_url = f"{base_url}/storage/v1/object/{bucket}/{object_path}"
+    headers = {
+        "Authorization": f"Bearer {service_key}",
+        "apikey": service_key,
+        "Content-Type": "video/mp4",
+        "x-upsert": "true",
+    }
+
+    def _file_chunks():
+        with file_path.open("rb") as fh:
+            while chunk := fh.read(1024 * 1024):
+                yield chunk
+
+    resolved_client = http_client if http_client is not None else _default_storage_http_client
+    try:
+        if resolved_client is not None:
+            resp = resolved_client.post(upload_url, content=_file_chunks(), headers=headers, timeout=120.0)
+        else:
+            with httpx.Client(timeout=120.0) as client:
+                resp = client.post(upload_url, content=_file_chunks(), headers=headers)
+    except Exception as exc:
+        raise StorageUploadError(f"Video upload transport error: {type(exc).__name__}") from exc
+
+    if resp.status_code >= 400:
+        raise StorageUploadError(f"Video upload failed (HTTP {resp.status_code}).")
+    return object_path
+
+
+def create_signed_storage_url(
+    object_path: str,
+    *,
+    expires_in: int | None = None,
+    http_client: httpx.Client | None = None,
+) -> str:
+    """Generate a short-lived signed HTTPS URL on demand. Never store or log the returned URL."""
+    settings = get_settings()
+    base_url = (settings.supabase_url or "").rstrip("/")
+    service_key = (settings.supabase_service_role_key or "").strip()
+    bucket = (settings.supabase_knowledge_bucket or "knowledge-docs").strip()
+    if not base_url or not service_key:
+        raise StorageUploadError(
+            "Supabase Storage credentials (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY) are not configured."
+        )
+    ttl = int(expires_in if expires_in is not None else settings.social_video_signed_url_ttl_seconds)
+    cleaned = object_path.strip().lstrip("/")
+    if not cleaned:
+        raise StorageUploadError("Storage object path is required.")
+
+    sign_url = f"{base_url}/storage/v1/object/sign/{bucket}/{cleaned}"
+    headers = {
+        "Authorization": f"Bearer {service_key}",
+        "apikey": service_key,
+        "Content-Type": "application/json",
+    }
+    resolved_client = http_client if http_client is not None else _default_storage_http_client
+    try:
+        if resolved_client is not None:
+            resp = resolved_client.post(sign_url, json={"expiresIn": ttl}, headers=headers, timeout=15.0)
+        else:
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(sign_url, json={"expiresIn": ttl}, headers=headers)
+    except Exception as exc:
+        raise StorageUploadError(f"Signed URL transport error: {type(exc).__name__}") from exc
+
+    if resp.status_code >= 400:
+        raise StorageUploadError(f"Could not sign storage URL (HTTP {resp.status_code}).")
+
+    body = resp.json() if resp.content else {}
+    signed = str(body.get("signedURL") or body.get("signedUrl") or "").strip()
+    if not signed:
+        raise StorageUploadError("Supabase Storage did not return a signed URL.")
+    if signed.startswith("http://") or signed.startswith("https://"):
+        return signed
+    if signed.startswith("/storage/v1/"):
+        return f"{base_url}{signed}"
+    return f"{base_url}/storage/v1/{signed.lstrip('/')}"
+
+
+def delete_social_video_object(
+    storage_path: str | None,
+    *,
+    http_client: httpx.Client | None = None,
+) -> bool:
+    return delete_knowledge_doc_from_supabase_storage(
+        storage_path=storage_path,
+        http_client=http_client,
+    )
+
+
 def upload_social_video_and_get_url(
     *,
     tenant_id: uuid.UUID,

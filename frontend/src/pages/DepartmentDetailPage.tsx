@@ -59,6 +59,7 @@ import {
 } from '../components/kit';
 import { DeptApprovalsPanel } from '../components/DeptApprovalsPanel';
 import { DeptTemplateGallery } from '../components/DeptTemplateGallery';
+import { SocialVideosPanel } from '../components/SocialVideosPanel';
 import { getErrorMessage } from '../lib/api';
 import {
   useAuthorize,
@@ -125,7 +126,7 @@ interface DeptGovernanceSettings {
 const MENU_ITEM =
   'flex h-8 cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 text-[13px] text-[var(--text)] outline-none data-[highlighted]:bg-[var(--surface-muted)]';
 
-const TAB_VALUES = ['overview', 'runs', 'members', 'connections', 'templates', 'approvals'];
+const TAB_VALUES = ['overview', 'runs', 'members', 'connections', 'templates', 'videos', 'approvals'];
 
 export default function DepartmentDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -517,9 +518,12 @@ export default function DepartmentDetailPage() {
   const statusVariant =
     dept.status === 'active' ? 'success' : dept.status === 'inactive' ? 'warning' : 'neutral';
 
+  const isMarketing = dept.department_type === 'marketing';
   const canSeeApprovals = isDeptAdmin || myRole === 'reviewer' || isAdminOrOwner;
   const activeTab =
-    TAB_VALUES.includes(requestedTab) && (requestedTab !== 'approvals' || canSeeApprovals)
+    TAB_VALUES.includes(requestedTab) &&
+    (requestedTab !== 'approvals' || canSeeApprovals) &&
+    (requestedTab !== 'videos' || isMarketing)
       ? requestedTab
       : 'overview';
   const aiSpend = Number(metrics.ai_cost_usd);
@@ -687,6 +691,7 @@ export default function DepartmentDetailPage() {
           <TabsTrigger value="members">Members ({members.length})</TabsTrigger>
           <TabsTrigger value="connections">Connections ({connections.length})</TabsTrigger>
           <TabsTrigger value="templates">Templates</TabsTrigger>
+          {isMarketing && <TabsTrigger value="videos">Videos</TabsTrigger>}
           {canSeeApprovals && (
             <TabsTrigger value="approvals">
               <span className="inline-flex items-center gap-1.5">
@@ -1242,6 +1247,12 @@ export default function DepartmentDetailPage() {
             onUsed={(wf) => navigate(`/departments/${departmentId}/workflows/${wf.id}`)}
           />
         </TabsContent>
+
+        {isMarketing && (
+          <TabsContent value="videos">
+            <SocialVideosPanel departmentId={departmentId} canWrite={canWriteWorkflows} />
+          </TabsContent>
+        )}
 
         {canSeeApprovals && (
           <TabsContent value="approvals">

@@ -219,10 +219,18 @@ export default function DeptWorkflowBuilderPage() {
   const [preflightResult, setPreflightResult] = useState<DeptWorkflowEvalOut | null>(null);
   const [runNowOpen, setRunNowOpen] = useState(false);
   const [runNowRecipient, setRunNowRecipient] = useState('');
-  const [runNowSubject, setRunNowSubject] = useState('Duplicate invoice refund request for $400');
-  const [runNowBody, setRunNowBody] = useState(
-    'Hi team, I was charged twice 5 days ago on order #ORD-901 and need a $400 refund. What is your refund SLA and eligibility?',
-  );
+  const [runNowSubject, setRunNowSubject] = useState<string | null>(null);
+  const [runNowBody, setRunNowBody] = useState<string | null>(null);
+  const [runNowForceRepublish, setRunNowForceRepublish] = useState(false);
+  const isMarketingDept = dashQuery.data?.department.department_type === 'marketing';
+  const effectiveRunNowSubject =
+    runNowSubject ??
+    (isMarketingDept ? 'Weekly Product & Brand Highlight' : 'Duplicate invoice refund request for $400');
+  const effectiveRunNowBody =
+    runNowBody ??
+    (isMarketingDept
+      ? 'Share an engaging update highlighting our latest workflow automation features and invite followers to try it out.'
+      : 'Hi team, I was charged twice 5 days ago on order #ORD-901 and need a $400 refund. What is your refund SLA and eligibility?');
   const [issuesOpen, setIssuesOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [copilotPrompt, setCopilotPrompt] = useState('');
@@ -1069,6 +1077,7 @@ export default function DeptWorkflowBuilderPage() {
                 params={selectedNode.params ?? {}}
                 disabled={!isCanvasEditable}
                 previousNodeIds={previousNodeIds}
+                departmentId={deptId}
                 onChange={(params) => patchSelectedNode({ params })}
               />
             </div>
@@ -1497,29 +1506,46 @@ export default function DeptWorkflowBuilderPage() {
         description="These values stand in for the incoming message. Any connected actions will really run."
       >
         <div className="space-y-4">
+          {!isMarketingDept && (
+            <Input
+              label="Sender email"
+              hint="{{trigger.from_email}}, used for replies"
+              type="email"
+              value={runNowRecipient}
+              onChange={(e) => setRunNowRecipient(e.target.value)}
+              placeholder="name@company.com"
+            />
+          )}
           <Input
-            label="Sender email"
-            hint="{{trigger.from_email}}, used for replies"
-            type="email"
-            value={runNowRecipient}
-            onChange={(e) => setRunNowRecipient(e.target.value)}
-            placeholder="name@company.com"
-          />
-          <Input
-            label="Subject or question"
-            hint="{{trigger.subject}}, {{trigger.question}}"
-            value={runNowSubject}
+            label={isMarketingDept ? 'Post topic' : 'Subject or question'}
+            hint={isMarketingDept ? '{{trigger.topic}}, {{trigger.subject}}' : '{{trigger.subject}}, {{trigger.question}}'}
+            value={effectiveRunNowSubject}
             onChange={(e) => setRunNowSubject(e.target.value)}
-            placeholder="Duplicate invoice refund request"
+            placeholder={isMarketingDept ? 'New product launch or weekly tip' : 'Duplicate invoice refund request'}
           />
           <Textarea
-            label="Message"
+            label={isMarketingDept ? 'Post brief & key points' : 'Message'}
             hint="{{trigger.body}}"
             rows={4}
-            value={runNowBody}
+            value={effectiveRunNowBody}
             onChange={(e) => setRunNowBody(e.target.value)}
-            placeholder="Customer email or policy question"
+            placeholder={
+              isMarketingDept
+                ? 'Key highlights or call-to-action for LinkedIn, Facebook, and Instagram'
+                : 'Customer email or policy question'
+            }
           />
+          {isMarketingDept && (
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text-muted)]">
+              <input
+                type="checkbox"
+                checked={runNowForceRepublish}
+                onChange={(e) => setRunNowForceRepublish(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-[var(--border)] accent-[var(--primary)]"
+              />
+              Force republish (allow re-posting an already-published or expired-claim video)
+            </label>
+          )}
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setRunNowOpen(false)}>
               Cancel
@@ -1530,12 +1556,14 @@ export default function DeptWorkflowBuilderPage() {
               onClick={() =>
                 void handleLifecycle(async () => {
                   const res = await lifecycle.runNow.mutateAsync({
-                    from_email: runNowRecipient.trim() || undefined,
-                    to_email: runNowRecipient.trim() || undefined,
-                    subject: runNowSubject.trim(),
-                    body: runNowBody.trim(),
-                    question: `${runNowSubject.trim()} ${runNowBody.trim()}`.trim(),
-                    text: `${runNowSubject.trim()} ${runNowBody.trim()}`.trim(),
+                    from_email: !isMarketingDept ? runNowRecipient.trim() || undefined : undefined,
+                    to_email: !isMarketingDept ? runNowRecipient.trim() || undefined : undefined,
+                    subject: effectiveRunNowSubject.trim(),
+                    topic: isMarketingDept ? effectiveRunNowSubject.trim() : undefined,
+                    body: effectiveRunNowBody.trim(),
+                    question: `${effectiveRunNowSubject.trim()} ${effectiveRunNowBody.trim()}`.trim(),
+                    text: `${effectiveRunNowSubject.trim()} ${effectiveRunNowBody.trim()}`.trim(),
+                    force_republish: isMarketingDept && runNowForceRepublish ? true : undefined,
                   });
                   setRunNowOpen(false);
                   setSelectedRunId(res.id);
