@@ -83,6 +83,21 @@ const FIELDS: Record<string, ActionField[]> = {
     text('worksheet_name', 'Worksheet name', { placeholder: 'Sheet1', aliases: ['sheet_name'] }),
     { key: 'values', label: 'Row values (comma-separated)', kind: 'list', aliases: ['row'] },
   ],
+  'linkedin.create_post': [
+    { key: 'text', label: 'Post content', kind: 'textarea', aliases: ['commentary', 'body'] },
+    text('visibility', 'Visibility', { placeholder: 'PUBLIC', hint: 'PUBLIC or CONNECTIONS' }),
+    text('author', 'Author URN (optional)', { hint: 'Auto-resolved from connected LinkedIn profile when empty.' }),
+  ],
+  'facebook.create_post': [
+    { key: 'message', label: 'Post message', kind: 'textarea', aliases: ['text', 'body'] },
+    text('page_id', 'Facebook Page ID (optional)', { hint: 'Auto-resolved from your first managed Page when empty.' }),
+    text('link', 'Link URL (optional)', { placeholder: 'https://...' }),
+  ],
+  'instagram.create_post': [
+    { key: 'caption', label: 'Post caption', kind: 'textarea', aliases: ['text', 'body'] },
+    text('image_url', 'Public image URL', { placeholder: 'https://.../post.jpg' }),
+    text('ig_user_id', 'Instagram Business ID (optional)', { hint: 'Auto-resolved from connected account when empty.' }),
+  ],
 };
 
 const FALLBACK: ActionField[] = [

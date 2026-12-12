@@ -36,7 +36,7 @@ class Connection(UUIDPrimaryKeyMixin, TimestampMixin, TenantScopedMixin, Base):
         ),
         tenant_fk("department_id", "departments", ondelete="SET NULL"),
         CheckConstraint(
-            "provider IN ('gmail', 'google_drive', 'google_calendar', 'google_sheets', 'slack', 'hubspot', 'zoho_books') "
+            "provider IN ('gmail', 'google_drive', 'google_calendar', 'google_sheets', 'slack', 'hubspot', 'zoho_books', 'linkedin', 'facebook', 'instagram') "
             "OR (status = 'revoked' AND credentials_ciphertext IS NULL)",
             name="provider",
         ),

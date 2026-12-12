@@ -108,6 +108,24 @@ ACTION_REGISTRY: dict[str, ActionSpec] = {
         available=True,
         dispatcher_action="sheets.search_rows",
     ),
+    "linkedin.create_post": ActionSpec(
+        key="linkedin.create_post",
+        provider="linkedin",
+        available=True,
+        dispatcher_action="linkedin.create_post",
+    ),
+    "facebook.create_post": ActionSpec(
+        key="facebook.create_post",
+        provider="facebook",
+        available=True,
+        dispatcher_action="facebook.create_post",
+    ),
+    "instagram.create_post": ActionSpec(
+        key="instagram.create_post",
+        provider="instagram",
+        available=True,
+        dispatcher_action="instagram.create_post",
+    ),
 }
 
 

@@ -87,6 +87,13 @@ DEPARTMENT_TEMPLATES: dict[str, dict[str, Any]] = {
         "recommended_providers": ["slack", "google_drive", "gmail"],
         "default_settings": {"require_human_review": False, "auto_triage_enabled": True},
     },
+    "marketing": {
+        "name": "Social Marketing",
+        "code": "marketing",
+        "description": "Draft, review, and automatically publish daily or weekly posts across LinkedIn, Facebook, and Instagram.",
+        "recommended_providers": ["linkedin", "facebook", "instagram"],
+        "default_settings": {"require_human_review": False, "auto_triage_enabled": True},
+    },
 }
 
 

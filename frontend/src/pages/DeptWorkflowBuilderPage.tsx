@@ -301,6 +301,15 @@ export default function DeptWorkflowBuilderPage() {
     if (connectedProviders.has('google_sheets')) {
       out.push({ value: 'sheets.append_row', label: 'Google Sheets: Append Row (Read-Only Export)' });
     }
+    if (connectedProviders.has('linkedin')) {
+      out.push({ value: 'linkedin.create_post', label: 'LinkedIn: Create Post' });
+    }
+    if (connectedProviders.has('facebook')) {
+      out.push({ value: 'facebook.create_post', label: 'Facebook: Create Page Post' });
+    }
+    if (connectedProviders.has('instagram')) {
+      out.push({ value: 'instagram.create_post', label: 'Instagram: Create Post' });
+    }
     return out;
   }, [connectedProviders]);
 

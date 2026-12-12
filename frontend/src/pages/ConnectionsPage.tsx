@@ -52,6 +52,9 @@ const PROVIDERS = [
   { value: 'slack', label: 'Slack' },
   { value: 'hubspot', label: 'HubSpot (CRM & Tickets)' },
   { value: 'zoho_books', label: 'Zoho Books' },
+  { value: 'linkedin', label: 'LinkedIn (Social Marketing)' },
+  { value: 'facebook', label: 'Facebook (Social Marketing)' },
+  { value: 'instagram', label: 'Instagram (Social Marketing)' },
 ];
 
 function statusVariant(status: ConnectionStatus): 'success' | 'danger' | 'warning' | 'neutral' {

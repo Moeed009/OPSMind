@@ -1,4 +1,13 @@
-import { Building2, Cog, Headset, Landmark, Scale, TrendingUp, type LucideIcon } from 'lucide-react';
+import {
+  Building2,
+  Cog,
+  Headset,
+  Landmark,
+  Megaphone,
+  Scale,
+  TrendingUp,
+  type LucideIcon,
+} from 'lucide-react';
 
 const ICONS: Record<string, LucideIcon> = {
   support: Headset,
@@ -6,6 +15,7 @@ const ICONS: Record<string, LucideIcon> = {
   finance: Landmark,
   legal: Scale,
   operations: Cog,
+  marketing: Megaphone,
 };
 
 export function departmentIcon(type: string | null | undefined): LucideIcon {

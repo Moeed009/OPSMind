@@ -65,6 +65,7 @@ class DepartmentType(StrEnum):
     FINANCE = "finance"
     LEGAL = "legal"
     OPERATIONS = "operations"
+    MARKETING = "marketing"
 
 
 class DepartmentRole(StrEnum):

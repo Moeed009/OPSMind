@@ -32,6 +32,7 @@ const DEPT_TYPE_CHOICES: { value: DepartmentType; label: string }[] = [
   { value: 'sales', label: 'Sales & CRM' },
   { value: 'legal', label: 'Legal & Compliance' },
   { value: 'operations', label: 'Internal Operations' },
+  { value: 'marketing', label: 'Social Marketing' },
 ];
 
 const TIMEZONE_CHOICES = [
