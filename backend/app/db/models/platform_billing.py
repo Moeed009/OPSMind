@@ -30,7 +30,8 @@ class TenantLimitOverride(TenantScopedMixin, Base):
         UniqueConstraint("tenant_id"),
         CheckConstraint(
             "coalesce(max_members, 0) >= 0 AND coalesce(max_active_workflows, 0) >= 0 "
-            "AND coalesce(max_monthly_runs, 0) >= 0 AND coalesce(monthly_ai_cost_cap_usd, 0) >= 0",
+            "AND coalesce(max_monthly_runs, 0) >= 0 AND coalesce(monthly_ai_cost_cap_usd, 0) >= 0 "
+            "AND coalesce(max_social_videos, 0) >= 0",
             name="non_negative",
         ),
     )
@@ -39,6 +40,7 @@ class TenantLimitOverride(TenantScopedMixin, Base):
     max_members: Mapped[int | None] = mapped_column(Integer)
     max_active_workflows: Mapped[int | None] = mapped_column(Integer)
     max_monthly_runs: Mapped[int | None] = mapped_column(Integer)
+    max_social_videos: Mapped[int | None] = mapped_column(Integer)
     monthly_ai_cost_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
     updated_by: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("platform_admins.id", ondelete="SET NULL")

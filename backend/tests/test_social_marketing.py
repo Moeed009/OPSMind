@@ -155,3 +155,55 @@ def test_copilot_generates_social_marketing_schedule_workflow(monkeypatch):
     assert validated.trigger.mode == "daily"
     actions = {n.action for n in validated.nodes if n.type == "action"}
     assert actions == {"linkedin.create_post", "facebook.create_post", "instagram.create_post"}
+
+
+def test_social_uploaded_video_suite_template_is_valid():
+    assert "social_uploaded_video_suite" in APPROVED_TEMPLATE_KEYS
+    assert "social_uploaded_video_suite" in BUILTIN_EVAL_CASES
+    seed = next(t for t in SEED_TEMPLATES if t["key"] == "social_uploaded_video_suite")
+    validated = WorkflowDefinition.model_validate(seed["definition"])
+    assert validated.trigger.type == "schedule"
+    assert any(n.type == "approval" for n in validated.nodes)
+    by_action = {n.action: n for n in validated.nodes if n.type == "action"}
+    assert set(by_action.keys()) == {"linkedin.create_post", "facebook.create_post", "instagram.create_post"}
+    assert by_action["facebook.create_post"].params["video_source"] == "uploaded"
+    assert by_action["facebook.create_post"].params["selection_mode"] == "next_unpublished"
+    assert by_action["instagram.create_post"].params["video_source"] == "uploaded"
+    assert by_action["instagram.create_post"].params["selection_mode"] == "next_unpublished"
+
+
+def test_copilot_generates_uploaded_video_social_workflow(monkeypatch):
+    class UnavailableProvider:
+        provider_name = "groq"
+
+        def is_configured(self) -> bool:
+            return False
+
+        async def generate(self, **kwargs):
+            raise AIProviderUnavailableError("No provider")
+
+    class FakeDb:
+        def scalar(self, _stmt):
+            return SimpleNamespace(name="Social Marketing", department_type="marketing")
+
+        def scalars(self, _stmt):
+            return SimpleNamespace(all=lambda: ["linkedin", "facebook", "instagram"])
+
+    monkeypatch.setattr("app.ai.services.workflow_copilot.require_ai_mode", lambda db: "default")
+    svc = WorkflowCopilotService(providers={"groq": UnavailableProvider()})
+    res = asyncio.run(
+        svc.generate(
+            FakeDb(),
+            tenant_id=uuid.uuid4(),
+            department_id=uuid.uuid4(),
+            prompt="Daily apni uploaded MP4 video Facebook aur Instagram par aur text LinkedIn par post krein with review",
+        )
+    )
+    validated = WorkflowDefinition.model_validate(res.definition)
+    by_action = {n.action: n for n in validated.nodes if n.type == "action"}
+    assert by_action["facebook.create_post"].params.get("video_source") == "uploaded"
+    assert by_action["facebook.create_post"].params.get("selection_mode") == "next_unpublished"
+    assert by_action["instagram.create_post"].params.get("video_source") == "uploaded"
+    assert by_action["instagram.create_post"].params.get("selection_mode") == "next_unpublished"
+    assert any(n.type == "approval" for n in validated.nodes)
+

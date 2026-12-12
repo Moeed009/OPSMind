@@ -41,8 +41,8 @@ SUPPORTED_ACTIONS: dict[str, str] = {
     "google_drive.upload_file": "Upload a file to Google Drive (params: name, content)",
     "sheets.append_row": "Append a row to Google Sheets (params: spreadsheet_id, range, values)",
     "linkedin.create_post": "Publish a LinkedIn text post (params: text, visibility)",
-    "facebook.create_post": "Publish a Facebook Page text or AI-generated video post (params: message, post_type: 'video'|'text', auto_generate_video: true, video_url, page_id)",
-    "instagram.create_post": "Publish an Instagram AI-generated Reels video or image post (params: caption, media_type: 'REELS'|'IMAGE', auto_generate_video: true, video_url, image_url, ig_user_id)",
+    "facebook.create_post": "Publish a Facebook Page text, AI-generated video, or user-uploaded MP4 post (params: message, video_source: 'ai_generated'|'uploaded', selection_mode: 'next_unpublished'|'specific', video_id, post_type: 'video'|'text', auto_generate_video: true, page_id)",
+    "instagram.create_post": "Publish an Instagram AI-generated Reels video, user-uploaded MP4 Reel, or image post (params: caption, video_source: 'ai_generated'|'uploaded', selection_mode: 'next_unpublished'|'specific', video_id, media_type: 'REELS'|'IMAGE', auto_generate_video: true, image_url, ig_user_id)",
 }
 
 _PROVIDER_ACTIONS: dict[str, list[str]] = {
@@ -261,6 +261,10 @@ def _offline_generate_workflow(prompt: str, connected_providers: list[str]) -> C
     use_slack = "slack" in lower or ("slack" in connected_providers and is_schedule)
 
     if is_social:
+        use_uploaded_video = any(
+            k in lower
+            for k in ("upload", "own video", "my video", "mp4", "apni video", "khud ki video", "queue")
+        )
         trigger_cfg: dict[str, Any] = (
             {"type": "schedule", "mode": "weekly", "time": "09:00", "weekdays": [0]}
             if "weekly" in lower
@@ -310,25 +314,41 @@ def _offline_generate_workflow(prompt: str, connected_providers: list[str]) -> C
                 social_nodes.append({
                     "id": nid,
                     "type": "action",
-                    "label": "Publish AI Video to Facebook",
+                    "label": "Publish Uploaded Video to Facebook" if use_uploaded_video else "Publish AI Video to Facebook",
                     "action": "facebook.create_post",
-                    "params": {
-                        "message": "{{agent_1.text}}",
-                        "post_type": "video",
-                        "auto_generate_video": True,
-                    },
+                    "params": (
+                        {
+                            "message": "{{agent_1.text}}",
+                            "video_source": "uploaded",
+                            "selection_mode": "next_unpublished",
+                        }
+                        if use_uploaded_video
+                        else {
+                            "message": "{{agent_1.text}}",
+                            "post_type": "video",
+                            "auto_generate_video": True,
+                        }
+                    ),
                 })
             else:
                 social_nodes.append({
                     "id": nid,
                     "type": "action",
-                    "label": "Publish AI Reel to Instagram",
+                    "label": "Publish Uploaded Reel to Instagram" if use_uploaded_video else "Publish AI Reel to Instagram",
                     "action": "instagram.create_post",
-                    "params": {
-                        "caption": "{{agent_1.text}}",
-                        "media_type": "REELS",
-                        "auto_generate_video": True,
-                    },
+                    "params": (
+                        {
+                            "caption": "{{agent_1.text}}",
+                            "video_source": "uploaded",
+                            "selection_mode": "next_unpublished",
+                        }
+                        if use_uploaded_video
+                        else {
+                            "caption": "{{agent_1.text}}",
+                            "media_type": "REELS",
+                            "auto_generate_video": True,
+                        }
+                    ),
                 })
             social_edges.append({"source": prev_id, "target": nid})
             prev_id = nid

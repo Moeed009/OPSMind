@@ -5,9 +5,10 @@ import concurrent.futures
 import json
 import logging
 import re
+import time
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -34,6 +35,11 @@ SLACK_CHANNELS_URL = "https://slack.com/api/conversations.list"
 
 
 class ActionError(Exception):
+    pass
+
+
+class DefinitePrePublishError(ActionError):
+    """Raised only when a publish definitively did NOT occur on the external platform."""
     pass
 
 
@@ -105,6 +111,29 @@ def _build_zoho_connector() -> ZohoBooksConnector:
         settings.zoho_client_id or "placeholder_client_id",
         settings.zoho_client_secret or "placeholder_secret",
     )
+
+
+def _strip_signed_urls(value: Any) -> Any:
+    """Recursively strip Supabase signed URLs / token query params before persisting responses."""
+    if isinstance(value, str):
+        if "/object/sign/" in value or ("token=" in value and "http" in value.lower()):
+            return "[REDACTED_SIGNED_URL]"
+        return value
+    if isinstance(value, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in value.items():
+            kl = str(k).lower()
+            if kl in ("signed_url", "signedurl") or (
+                kl in ("video_url", "file_url")
+                and isinstance(v, str)
+                and ("/object/sign/" in v or "token=" in v)
+            ):
+                continue
+            cleaned[k] = _strip_signed_urls(v)
+        return cleaned
+    if isinstance(value, list):
+        return [_strip_signed_urls(item) for item in value]
+    return value
 
 
 def _sanitize_request_for_log(action_type: str, config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
@@ -1407,6 +1436,481 @@ class ActionDispatcher:
         )
 
     @classmethod
+    def _resolve_uploaded_social_video(
+        cls,
+        db: Session,
+        *,
+        tenant_id: uuid.UUID,
+        department_id: uuid.UUID | None,
+        platform: str,
+        config: dict[str, Any],
+    ) -> Any:
+        from app.db.enums import SocialVideoStatus
+        from app.db.models.social_video import SocialVideo
+
+        if department_id is None:
+            raise ActionError("Uploaded social videos require a department-scoped workflow.")
+
+        selection_mode = str(
+            config.get("selection_mode")
+            or ("specific" if config.get("video_id") else "next_unpublished")
+        ).strip().lower()
+
+        if selection_mode == "specific":
+            raw_vid = str(config.get("video_id") or "").strip()
+            if not raw_vid:
+                raise ActionError("selection_mode='specific' requires a 'video_id'.")
+            try:
+                vid_uuid = uuid.UUID(raw_vid)
+            except ValueError as exc:
+                raise ActionError("Invalid 'video_id' format.") from exc
+            video = db.scalar(
+                select(SocialVideo)
+                .where(
+                    SocialVideo.tenant_id == tenant_id,
+                    SocialVideo.department_id == department_id,
+                    SocialVideo.id == vid_uuid,
+                    SocialVideo.status == SocialVideoStatus.READY,
+                )
+                .with_for_update()
+            )
+            if video is None:
+                raise ActionError("Selected uploaded video was not found or has been deleted.")
+            return video
+
+        if selection_mode == "next_unpublished":
+            return db.scalar(
+                select(SocialVideo)
+                .where(
+                    SocialVideo.tenant_id == tenant_id,
+                    SocialVideo.department_id == department_id,
+                    SocialVideo.status == SocialVideoStatus.READY,
+                    ~SocialVideo.published_platforms.has_key(platform),
+                )
+                .order_by(SocialVideo.created_at.asc())
+                .limit(1)
+                .with_for_update(skip_locked=True)
+            )
+
+        raise ActionError(f"Unsupported selection_mode '{selection_mode}'. Use 'specific' or 'next_unpublished'.")
+
+    @classmethod
+    def _prepare_uploaded_social_video_url(cls, video: Any, platform: str) -> str:
+        from app.services.social_video_validator import VideoProbeResult, validate_video_for_platform
+        from app.services.supabase_storage import StorageUploadError, create_signed_storage_url
+
+        settings = get_settings()
+        probe = VideoProbeResult(
+            container="mp4",
+            video_codec=str(video.video_codec),
+            audio_codec=video.audio_codec,
+            width=int(video.width),
+            height=int(video.height),
+            duration_seconds=float(video.duration_seconds),
+        )
+        is_valid, errors = validate_video_for_platform(probe, int(video.size_bytes), platform, settings)
+        if not is_valid:
+            raise DefinitePrePublishError(
+                f"Uploaded video '{video.filename}' is not valid for {platform}: {'; '.join(errors)}"
+            )
+
+        ttl = int(settings.social_video_signed_url_ttl_seconds)
+        try:
+            signed_url = create_signed_storage_url(video.storage_path, expires_in=ttl)
+        except StorageUploadError as exc:
+            msg = str(exc).lower()
+            if "404" in msg or "400" in msg or "not found" in msg or "missing" in msg:
+                raise DefinitePrePublishError(
+                    "Uploaded video file is missing from storage; please re-upload."
+                ) from exc
+            raise DefinitePrePublishError(f"Could not access uploaded video in storage: {exc}") from exc
+        if not signed_url:
+            raise DefinitePrePublishError("Uploaded video file is missing from storage; please re-upload.")
+        return signed_url
+
+    @classmethod
+    def _commit_and_restore_rls(cls, db: Session, tenant_id: uuid.UUID) -> None:
+        """Commit a short claim transaction so FOR UPDATE locks are released before network I/O."""
+        if hasattr(db, "commit"):
+            db.commit()
+        if isinstance(db, Session):
+            from app.db.rls import set_rls_context
+
+            set_rls_context(db, tenant_id=tenant_id)
+
+    @classmethod
+    def _claim_social_video_for_publish(
+        cls,
+        db: Session,
+        *,
+        tenant_id: uuid.UUID,
+        video: Any,
+        platform: str,
+        run_id: uuid.UUID,
+        force_republish: bool,
+    ) -> None:
+        now = datetime.now(UTC)
+        existing = dict(video.published_platforms) if isinstance(video.published_platforms, dict) else {}
+        prev = existing.get(platform)
+        if isinstance(prev, dict) and prev.get("status") == "publishing":
+            exp_raw = prev.get("claim_expires_at")
+            exp_dt = None
+            if isinstance(exp_raw, str):
+                try:
+                    exp_dt = datetime.fromisoformat(exp_raw)
+                except ValueError:
+                    exp_dt = None
+            if exp_dt is not None and exp_dt > now:
+                # NEVER override an active (unexpired) claim, even if force_republish=True.
+                raise ActionError(
+                    f"Video '{video.filename}' is currently being published to {platform} by another run."
+                )
+            if not force_republish:
+                raise ActionError(
+                    f"Previous publish attempt for '{video.filename}' on {platform} did not confirm completion "
+                    f"(status=publishing expired). Verify on {platform} and re-run with force_republish=true if not posted."
+                )
+
+        settings = get_settings()
+        claim_ttl = max(180, int(settings.instagram_container_poll_timeout_seconds) + 120)
+        existing[platform] = {
+            "status": "publishing",
+            "run_id": str(run_id),
+            "claimed_at": now.isoformat(),
+            "claim_expires_at": (now + timedelta(seconds=claim_ttl)).isoformat(),
+        }
+        video.published_platforms = existing
+        db.flush()
+        cls._commit_and_restore_rls(db, tenant_id)
+
+    @classmethod
+    def _release_social_video_claim(
+        cls,
+        db: Session,
+        *,
+        tenant_id: uuid.UUID,
+        department_id: uuid.UUID | None,
+        video: Any,
+        platform: str,
+        run_id: uuid.UUID,
+    ) -> None:
+        from app.db.models.social_video import SocialVideo
+
+        target = video
+        if isinstance(db, Session) and department_id is not None:
+            fresh = db.scalar(
+                select(SocialVideo)
+                .where(
+                    SocialVideo.tenant_id == tenant_id,
+                    SocialVideo.department_id == department_id,
+                    SocialVideo.id == video.id,
+                )
+                .with_for_update()
+            )
+            if fresh is not None:
+                target = fresh
+        existing = dict(target.published_platforms) if isinstance(target.published_platforms, dict) else {}
+        entry = existing.get(platform)
+        if isinstance(entry, dict) and entry.get("status") == "publishing" and entry.get("run_id") == str(run_id):
+            existing.pop(platform, None)
+            target.published_platforms = existing
+            db.flush()
+
+    @classmethod
+    def _record_social_video_published(
+        cls,
+        db: Session,
+        *,
+        tenant_id: uuid.UUID,
+        department_id: uuid.UUID | None,
+        video: Any,
+        platform: str,
+        post_id: str,
+        run_id: uuid.UUID | None,
+    ) -> None:
+        from app.db.models.audit_log import AuditLog
+        from app.db.models.social_video import SocialVideo
+
+        target = video
+        if isinstance(db, Session) and department_id is not None:
+            fresh = db.scalar(
+                select(SocialVideo)
+                .where(
+                    SocialVideo.tenant_id == tenant_id,
+                    SocialVideo.department_id == department_id,
+                    SocialVideo.id == video.id,
+                )
+                .with_for_update()
+            )
+            if fresh is not None:
+                target = fresh
+
+        now = datetime.now(UTC)
+        existing = dict(target.published_platforms) if isinstance(target.published_platforms, dict) else {}
+        existing[platform] = {
+            "status": "published",
+            "post_id": post_id,
+            "published_at": now.isoformat(),
+            "run_id": str(run_id) if run_id else None,
+        }
+        target.published_platforms = existing
+        target.last_published_at = now
+        db.add(
+            AuditLog(
+                tenant_id=tenant_id,
+                actor_user_id=None,
+                action="social_video.published",
+                entity_type="social_video",
+                entity_id=str(target.id),
+                details={
+                    "department_id": str(department_id) if department_id else None,
+                    "platform": platform,
+                    "post_id": post_id,
+                    "run_id": str(run_id) if run_id else None,
+                },
+            )
+        )
+        db.flush()
+
+    @classmethod
+    def _best_effort_reconcile_published_post(
+        cls,
+        *,
+        tenant_id: uuid.UUID,
+        department_id: uuid.UUID | None,
+        video_id: uuid.UUID,
+        platform: str,
+        post_id: str,
+        run_id: uuid.UUID | None,
+        run_step_id: uuid.UUID | None = None,
+        connection_id: uuid.UUID | None = None,
+        action_type: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> bool:
+        """Best-effort separate DB transaction when external publish succeeded but main finalize failed."""
+        from app.db.models.audit_log import AuditLog
+        from app.db.models.social_video import SocialVideo
+        from app.db.rls import set_rls_context
+        from app.db.session import get_session_factory
+
+        try:
+            with get_session_factory()() as sep_db, sep_db.begin():
+                set_rls_context(sep_db, tenant_id=tenant_id)
+                now = datetime.now(UTC)
+                vid = sep_db.scalar(
+                    select(SocialVideo)
+                    .where(
+                        SocialVideo.tenant_id == tenant_id,
+                        SocialVideo.id == video_id,
+                    )
+                    .with_for_update()
+                )
+                if vid is not None:
+                    existing = dict(vid.published_platforms) if isinstance(vid.published_platforms, dict) else {}
+                    existing[platform] = {
+                        "status": "published",
+                        "post_id": post_id,
+                        "published_at": now.isoformat(),
+                        "run_id": str(run_id) if run_id else None,
+                        "reconciled": True,
+                    }
+                    vid.published_platforms = existing
+                    vid.last_published_at = now
+                if idempotency_key and action_type and run_id is not None:
+                    safe_resp = {
+                        "ok": True,
+                        "provider": platform,
+                        "post_id": post_id,
+                        "video_id": str(video_id),
+                        "video_source": "uploaded",
+                        "reconciled": True,
+                    }
+                    existing_log = sep_db.scalar(
+                        select(ActionLog).where(
+                            ActionLog.tenant_id == tenant_id,
+                            ActionLog.idempotency_key == idempotency_key,
+                        )
+                    )
+                    if existing_log is not None:
+                        existing_log.status = ActionStatus.SUCCEEDED
+                        existing_log.external_ref = post_id
+                        existing_log.response = safe_resp
+                        existing_log.error = None
+                        existing_log.executed_at = now
+                    else:
+                        sep_db.add(
+                            ActionLog(
+                                tenant_id=tenant_id,
+                                run_id=run_id,
+                                run_step_id=run_step_id,
+                                connection_id=connection_id,
+                                action_type=action_type,
+                                idempotency_key=idempotency_key,
+                                status=ActionStatus.SUCCEEDED,
+                                request={"video_id": str(video_id), "platform": platform},
+                                response=safe_resp,
+                                external_ref=post_id,
+                                attempts=1,
+                                error=None,
+                                executed_at=now,
+                            )
+                        )
+                sep_db.add(
+                    AuditLog(
+                        tenant_id=tenant_id,
+                        actor_user_id=None,
+                        action="social_video.published_reconciled",
+                        entity_type="social_video",
+                        entity_id=str(video_id),
+                        details={
+                            "department_id": str(department_id) if department_id else None,
+                            "platform": platform,
+                            "post_id": post_id,
+                            "run_id": str(run_id) if run_id else None,
+                        },
+                    )
+                )
+            return True
+        except Exception as rec_exc:  # noqa: BLE001
+            logger.error(
+                "Best-effort reconciliation failed for published social video: "
+                "tenant_id=%s department_id=%s video_id=%s platform=%s post_id=%s run_id=%s err=%s",
+                tenant_id,
+                department_id,
+                video_id,
+                platform,
+                post_id,
+                run_id,
+                type(rec_exc).__name__,
+            )
+            return False
+
+    @classmethod
+    def _finalize_uploaded_social_publish(
+        cls,
+        db: Session,
+        *,
+        tenant_id: uuid.UUID,
+        department_id: uuid.UUID | None,
+        video: Any,
+        platform: str,
+        post_id: str,
+        run_id: uuid.UUID | None,
+        run_step_id: uuid.UUID | None = None,
+        connection_id: uuid.UUID | None = None,
+        action_type: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> None:
+        try:
+            cls._record_social_video_published(
+                db,
+                tenant_id=tenant_id,
+                department_id=department_id,
+                video=video,
+                platform=platform,
+                post_id=post_id,
+                run_id=run_id,
+            )
+        except Exception as exc:
+            logger.error(
+                "Social video published externally but DB finalize failed: "
+                "tenant_id=%s department_id=%s video_id=%s platform=%s post_id=%s run_id=%s err=%s",
+                tenant_id,
+                department_id,
+                video.id,
+                platform,
+                post_id,
+                run_id,
+                type(exc).__name__,
+            )
+            reconciled = cls._best_effort_reconcile_published_post(
+                tenant_id=tenant_id,
+                department_id=department_id,
+                video_id=video.id,
+                platform=platform,
+                post_id=post_id,
+                run_id=run_id,
+                run_step_id=run_step_id,
+                connection_id=connection_id,
+                action_type=action_type,
+                idempotency_key=idempotency_key,
+            )
+            if not reconciled:
+                raise ActionError(
+                    f"Post was published to {platform} (post_id={post_id}) but finalizing the local record failed; "
+                    "verify on platform and reconcile manually."
+                ) from exc
+
+    @classmethod
+    def _extract_instagram_status_code(cls, st_res: Any) -> tuple[str, list[str]]:
+        """Tolerantly extract Instagram container status_code from Composio response shapes."""
+        if not isinstance(st_res, dict):
+            return "", []
+        st_resp = st_res.get("response") if isinstance(st_res.get("response"), dict) else st_res
+        candidates: list[dict[str, Any]] = []
+        if isinstance(st_resp.get("data"), dict):
+            candidates.append(st_resp["data"])
+            if isinstance(st_resp["data"].get("data"), dict):
+                candidates.append(st_resp["data"]["data"])
+        candidates.append(st_resp)
+        for obj in candidates:
+            for key in ("status_code", "status", "media_status"):
+                val = obj.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip().upper(), sorted(str(k) for k in obj.keys())
+        top_keys = sorted(str(k) for k in (candidates[0].keys() if candidates else []))
+        return "", top_keys
+
+    @classmethod
+    def _poll_instagram_container_status(
+        cls,
+        composio_service: Any,
+        *,
+        composio_uid: str,
+        creation_id: str,
+    ) -> None:
+        settings = get_settings()
+        timeout_s = max(1, int(settings.instagram_container_poll_timeout_seconds))
+        interval_s = max(0.01, float(settings.instagram_container_poll_interval_seconds))
+        deadline = time.monotonic() + timeout_s
+        poll_attempts = 0
+        missing_key_attempts = 0
+
+        while True:
+            poll_attempts += 1
+            st_res = composio_service.execute_tool(
+                user_id=composio_uid,
+                tool_slug="INSTAGRAM_GET_POST_STATUS",
+                arguments={"creation_id": creation_id},
+            )
+            st_resp = st_res.get("response") or {}
+            if st_res.get("error") or st_resp.get("error") or st_resp.get("successful") is False:
+                raise DefinitePrePublishError(
+                    f"Instagram container status check failed: {st_resp.get('error') or st_res.get('error')}"
+                )
+            code, seen_keys = cls._extract_instagram_status_code(st_res)
+            if not code:
+                missing_key_attempts += 1
+                logger.warning(
+                    "INSTAGRAM_GET_POST_STATUS response missing expected status_code key "
+                    "(attempt=%d, keys=%s); treating as IN_PROGRESS until timeout.",
+                    poll_attempts,
+                    seen_keys,
+                )
+            if code in ("FINISHED", "PUBLISHED"):
+                return
+            if code in ("ERROR", "EXPIRED"):
+                raise DefinitePrePublishError(
+                    f"Instagram Reels container processing failed (status={code}, attempts={poll_attempts})."
+                )
+            if time.monotonic() >= deadline:
+                raise DefinitePrePublishError(
+                    f"Timed out after {timeout_s}s waiting for Instagram Reels container to finish processing "
+                    f"(attempts={poll_attempts}, missing_status_key_attempts={missing_key_attempts})."
+                )
+            time.sleep(min(interval_s, max(0.0, deadline - time.monotonic())))
+
+    @classmethod
     def _run_facebook(
         cls,
         db: Session,
@@ -1415,6 +1919,11 @@ class ActionDispatcher:
         config: dict[str, Any],
         context: dict[str, Any],
         department_id: uuid.UUID | None = None,
+        *,
+        resolved_video: Any = None,
+        run_id: uuid.UUID | None = None,
+        run_step_id: uuid.UUID | None = None,
+        idempotency_key: str | None = None,
     ) -> tuple[uuid.UUID | None, str | None, dict[str, Any]]:
         if action_type != "facebook.create_post":
             raise ActionError(f"Unsupported Facebook action: {action_type}")
@@ -1454,6 +1963,67 @@ class ActionDispatcher:
             except Exception as exc:
                 logger.warning("Could not auto-resolve Facebook page_id: %s", exc)
 
+        video_source = str(config.get("video_source") or "ai_generated").strip().lower()
+        if video_source == "uploaded":
+            if resolved_video is None:
+                resolved_video = cls._resolve_uploaded_social_video(
+                    db,
+                    tenant_id=tenant_id,
+                    department_id=department_id or conn.department_id,
+                    platform="facebook",
+                    config=config,
+                )
+            if resolved_video is None:
+                return conn.id, None, {
+                    "ok": True,
+                    "skipped": True,
+                    "status": "skipped: no unpublished uploaded videos in queue",
+                    "message": "skipped: no unpublished uploaded videos in queue",
+                    "provider": "facebook",
+                    "video_source": "uploaded",
+                }
+            signed_url = cls._prepare_uploaded_social_video_url(resolved_video, "facebook")
+            video_args: dict[str, Any] = {
+                "description": message[:5000],
+                "file_url": signed_url,
+            }
+            if page_id:
+                video_args["page_id"] = page_id
+            res = composio_service.execute_tool(
+                user_id=composio_uid,
+                tool_slug="FACEBOOK_CREATE_VIDEO_POST",
+                arguments=video_args,
+            )
+            resp = res.get("response") or {}
+            if res.get("error") or resp.get("error") or resp.get("successful") is False:
+                raise DefinitePrePublishError(
+                    f"Facebook video post failed: {resp.get('error') or res.get('error')}"
+                )
+            data = resp.get("data") or {}
+            ext_id = str(data.get("id") or data.get("post_id") or f"fb_{uuid.uuid4().hex[:10]}")
+            cls._finalize_uploaded_social_publish(
+                db,
+                tenant_id=tenant_id,
+                department_id=department_id or conn.department_id,
+                video=resolved_video,
+                platform="facebook",
+                post_id=ext_id,
+                run_id=run_id,
+                run_step_id=run_step_id,
+                connection_id=conn.id,
+                action_type=action_type,
+                idempotency_key=idempotency_key,
+            )
+            return conn.id, ext_id, {
+                "ok": True,
+                "provider": "facebook",
+                "post_id": ext_id,
+                "video_id": str(resolved_video.id),
+                "video_source": "uploaded",
+                "media_type": "video",
+                "preview": message[:180],
+            }
+
         wants_video = (
             str(config.get("post_type") or "").strip().lower() == "video"
             or bool(config.get("auto_generate_video"))
@@ -1464,7 +2034,7 @@ class ActionDispatcher:
             video_url = cls._ensure_social_video_url(
                 tenant_id, conn.department_id, message, config.get("video_url")
             )
-            video_args: dict[str, Any] = {
+            video_args = {
                 "description": message[:5000],
                 "file_url": video_url,
             }
@@ -1524,6 +2094,11 @@ class ActionDispatcher:
         config: dict[str, Any],
         context: dict[str, Any],
         department_id: uuid.UUID | None = None,
+        *,
+        resolved_video: Any = None,
+        run_id: uuid.UUID | None = None,
+        run_step_id: uuid.UUID | None = None,
+        idempotency_key: str | None = None,
     ) -> tuple[uuid.UUID | None, str | None, dict[str, Any]]:
         if action_type != "instagram.create_post":
             raise ActionError(f"Unsupported Instagram action: {action_type}")
@@ -1561,6 +2136,92 @@ class ActionDispatcher:
             except Exception as exc:
                 logger.warning("Could not auto-resolve Instagram ig_user_id: %s", exc)
 
+        video_source = str(config.get("video_source") or "ai_generated").strip().lower()
+        if video_source == "uploaded":
+            if resolved_video is None:
+                resolved_video = cls._resolve_uploaded_social_video(
+                    db,
+                    tenant_id=tenant_id,
+                    department_id=department_id or conn.department_id,
+                    platform="instagram",
+                    config=config,
+                )
+            if resolved_video is None:
+                return conn.id, None, {
+                    "ok": True,
+                    "skipped": True,
+                    "status": "skipped: no unpublished uploaded videos in queue",
+                    "message": "skipped: no unpublished uploaded videos in queue",
+                    "provider": "instagram",
+                    "video_source": "uploaded",
+                }
+            signed_url = cls._prepare_uploaded_social_video_url(resolved_video, "instagram")
+            container_args: dict[str, Any] = {
+                "caption": caption[:2200],
+                "media_type": "REELS",
+                "video_url": signed_url,
+            }
+            if ig_user_id:
+                container_args["ig_user_id"] = ig_user_id
+            c_res = composio_service.execute_tool(
+                user_id=composio_uid,
+                tool_slug="INSTAGRAM_CREATE_MEDIA_CONTAINER",
+                arguments=container_args,
+            )
+            c_resp = c_res.get("response") or {}
+            if c_res.get("error") or c_resp.get("error") or c_resp.get("successful") is False:
+                raise DefinitePrePublishError(
+                    f"Instagram media container failed: {c_resp.get('error') or c_res.get('error')}"
+                )
+            c_data = c_resp.get("data") or {}
+            creation_id = str(c_data.get("id") or c_data.get("creation_id") or "").strip()
+            if not creation_id:
+                raise DefinitePrePublishError("Instagram media container did not return a creation_id.")
+
+            cls._poll_instagram_container_status(
+                composio_service,
+                composio_uid=composio_uid,
+                creation_id=creation_id,
+            )
+
+            pub_args: dict[str, Any] = {"creation_id": creation_id}
+            if ig_user_id:
+                pub_args["ig_user_id"] = ig_user_id
+            p_res = composio_service.execute_tool(
+                user_id=composio_uid,
+                tool_slug="INSTAGRAM_CREATE_POST",
+                arguments=pub_args,
+            )
+            p_resp = p_res.get("response") or {}
+            if p_res.get("error") or p_resp.get("error") or p_resp.get("successful") is False:
+                raise DefinitePrePublishError(
+                    f"Instagram publish failed: {p_resp.get('error') or p_res.get('error')}"
+                )
+            p_data = p_resp.get("data") or {}
+            ext_id = str(p_data.get("id") or creation_id or f"ig_{uuid.uuid4().hex[:10]}")
+            cls._finalize_uploaded_social_publish(
+                db,
+                tenant_id=tenant_id,
+                department_id=department_id or conn.department_id,
+                video=resolved_video,
+                platform="instagram",
+                post_id=ext_id,
+                run_id=run_id,
+                run_step_id=run_step_id,
+                connection_id=conn.id,
+                action_type=action_type,
+                idempotency_key=idempotency_key,
+            )
+            return conn.id, ext_id, {
+                "ok": True,
+                "provider": "instagram",
+                "post_id": ext_id,
+                "video_id": str(resolved_video.id),
+                "video_source": "uploaded",
+                "media_type": "REELS",
+                "preview": caption[:180],
+            }
+
         image_url = str(config.get("image_url") or "").strip()
         wants_video = (
             str(config.get("media_type") or "").strip().upper() == "REELS"
@@ -1569,7 +2230,7 @@ class ActionDispatcher:
             or not image_url
         )
 
-        container_args: dict[str, Any] = {"caption": caption[:2200]}
+        container_args = {"caption": caption[:2200]}
         if ig_user_id:
             container_args["ig_user_id"] = ig_user_id
 
@@ -1596,7 +2257,7 @@ class ActionDispatcher:
         c_data = c_resp.get("data") or {}
         creation_id = str(c_data.get("id") or c_data.get("creation_id") or "").strip()
 
-        pub_args: dict[str, Any] = {"creation_id": creation_id}
+        pub_args = {"creation_id": creation_id}
         if ig_user_id:
             pub_args["ig_user_id"] = ig_user_id
         p_res = composio_service.execute_tool(
@@ -1611,7 +2272,7 @@ class ActionDispatcher:
             )
         p_data = p_resp.get("data") or {}
         ext_id = str(p_data.get("id") or creation_id or f"ig_{uuid.uuid4().hex[:10]}")
-        out_payload: dict[str, Any] = {
+        out_payload = {
             "ok": True,
             "provider": "instagram",
             "post_id": ext_id,
@@ -1680,29 +2341,6 @@ class ActionDispatcher:
         context: dict[str, Any],
         department_id: uuid.UUID | None = None,
     ) -> ActionResult:
-        idempotency_key = (
-            config.get("idempotency_key")
-            or f"{run_id}:{run_step_id or 'step'}:{action_type}"
-        )
-        now = datetime.now(UTC)
-
-        existing_log = db.scalar(
-            select(ActionLog).where(
-                ActionLog.tenant_id == tenant_id,
-                ActionLog.idempotency_key == idempotency_key,
-            )
-        )
-
-        if existing_log and existing_log.status == ActionStatus.SUCCEEDED:
-            logger.info("Action already executed idempotently: key=%s", idempotency_key)
-            return ActionResult(
-                success=True,
-                action_type=action_type,
-                external_ref=existing_log.external_ref,
-                response_data=existing_log.response,
-                idempotent_replay=True,
-            )
-
         provider = config.get("provider") or (
             "google_sheets"
             if action_type.startswith("sheets.")
@@ -1736,6 +2374,110 @@ class ActionDispatcher:
                 )
             )
         )
+
+        resolved_social_video: Any = None
+        is_uploaded_social = (
+            provider in ("facebook", "instagram")
+            and str(config.get("video_source") or "ai_generated").strip().lower() == "uploaded"
+        )
+        if is_uploaded_social:
+            try:
+                resolved_social_video = cls._resolve_uploaded_social_video(
+                    db,
+                    tenant_id=tenant_id,
+                    department_id=department_id,
+                    platform=provider,
+                    config=config,
+                )
+            except ActionError as exc:
+                return ActionResult(
+                    success=False,
+                    action_type=action_type,
+                    error=str(exc),
+                )
+            if resolved_social_video is None:
+                return ActionResult(
+                    success=True,
+                    action_type=action_type,
+                    response_data={
+                        "ok": True,
+                        "skipped": True,
+                        "status": "skipped: no unpublished uploaded videos in queue",
+                        "message": "skipped: no unpublished uploaded videos in queue",
+                        "provider": provider,
+                        "video_source": "uploaded",
+                    },
+                )
+            trigger_ctx = context.get("trigger") if isinstance(context.get("trigger"), dict) else {}
+            force_republish_flag = bool(config.get("force_republish")) or bool(
+                trigger_ctx.get("force_republish")
+            )
+            is_replay_or_force = force_republish_flag or bool(
+                trigger_ctx.get("_replay_of_run_id")
+            )
+            base_sv_key = f"social_video:{tenant_id}:{department_id}:{resolved_social_video.id}:{action_type}"
+            idempotency_key = (
+                f"{base_sv_key}:run:{run_id}" if is_replay_or_force else base_sv_key
+            )
+        else:
+            force_republish_flag = False
+            idempotency_key = (
+                config.get("idempotency_key")
+                or f"{run_id}:{run_step_id or 'step'}:{action_type}"
+            )
+
+        now = datetime.now(UTC)
+
+        existing_log = db.scalar(
+            select(ActionLog).where(
+                ActionLog.tenant_id == tenant_id,
+                ActionLog.idempotency_key == idempotency_key,
+            )
+        )
+
+        if existing_log and existing_log.status == ActionStatus.SUCCEEDED:
+            logger.info("Action already executed idempotently: key=%s", idempotency_key)
+            if is_uploaded_social and resolved_social_video is not None:
+                return ActionResult(
+                    success=True,
+                    action_type=action_type,
+                    external_ref=existing_log.external_ref,
+                    response_data={
+                        "skipped": True,
+                        "status": "skipped: already published",
+                        "message": "skipped: already published",
+                        "video_id": str(resolved_social_video.id),
+                        "provider": provider,
+                        "post_id": existing_log.external_ref,
+                    },
+                    idempotent_replay=True,
+                )
+            return ActionResult(
+                success=True,
+                action_type=action_type,
+                external_ref=existing_log.external_ref,
+                response_data=existing_log.response,
+                idempotent_replay=True,
+            )
+
+        claimed_social_video = False
+        if is_uploaded_social and resolved_social_video is not None:
+            try:
+                cls._claim_social_video_for_publish(
+                    db,
+                    tenant_id=tenant_id,
+                    video=resolved_social_video,
+                    platform=provider,
+                    run_id=run_id,
+                    force_republish=force_republish_flag,
+                )
+                claimed_social_video = True
+            except ActionError as exc:
+                return ActionResult(
+                    success=False,
+                    action_type=action_type,
+                    error=str(exc),
+                )
 
         connection_id: uuid.UUID | None = None
         external_ref: str | None = None
@@ -1774,11 +2516,29 @@ class ActionDispatcher:
                 )
             elif provider == "facebook":
                 connection_id, external_ref, response_payload = cls._run_facebook(
-                    db, tenant_id, action_type, config, context=context, department_id=department_id
+                    db,
+                    tenant_id,
+                    action_type,
+                    config,
+                    context=context,
+                    department_id=department_id,
+                    resolved_video=resolved_social_video,
+                    run_id=run_id,
+                    run_step_id=run_step_id,
+                    idempotency_key=idempotency_key,
                 )
             elif provider == "instagram":
                 connection_id, external_ref, response_payload = cls._run_instagram(
-                    db, tenant_id, action_type, config, context=context, department_id=department_id
+                    db,
+                    tenant_id,
+                    action_type,
+                    config,
+                    context=context,
+                    department_id=department_id,
+                    resolved_video=resolved_social_video,
+                    run_id=run_id,
+                    run_step_id=run_step_id,
+                    idempotency_key=idempotency_key,
                 )
             elif provider in ("email", "gmail"):
                 connection_id, external_ref, response_payload = cls._run_email(
@@ -1790,12 +2550,29 @@ class ActionDispatcher:
             success = False
             error_msg = str(exc)
             logger.error("Failed to execute action %s: %s", action_type, exc)
+            # Release 'publishing' claim ONLY on definite pre-publish failures.
+            # Ambiguous failures (timeouts, connection drops, mid-call exceptions)
+            # keep the claim so retries cannot silently double-post.
+            if (
+                claimed_social_video
+                and resolved_social_video is not None
+                and isinstance(exc, DefinitePrePublishError)
+            ):
+                cls._release_social_video_claim(
+                    db,
+                    tenant_id=tenant_id,
+                    department_id=department_id,
+                    video=resolved_social_video,
+                    platform=provider,
+                    run_id=run_id,
+                )
 
+        safe_response_payload = _strip_signed_urls(response_payload)
         attempts = 1
         if existing_log:
             existing_log.status = ActionStatus.SUCCEEDED if success else ActionStatus.FAILED
             existing_log.attempts += 1
-            existing_log.response = response_payload
+            existing_log.response = safe_response_payload
             existing_log.external_ref = external_ref or existing_log.external_ref
             existing_log.connection_id = connection_id or existing_log.connection_id
             existing_log.error = error_msg
@@ -1812,8 +2589,8 @@ class ActionDispatcher:
                     action_type=action_type,
                     idempotency_key=idempotency_key,
                     status=ActionStatus.SUCCEEDED if success else ActionStatus.FAILED,
-                    request=_sanitize_request_for_log(action_type, config, context),
-                    response=response_payload,
+                    request=_strip_signed_urls(_sanitize_request_for_log(action_type, config, context)),
+                    response=safe_response_payload,
                     external_ref=external_ref,
                     attempts=attempts,
                     error=error_msg,
@@ -1826,7 +2603,7 @@ class ActionDispatcher:
             success=success,
             action_type=action_type,
             external_ref=external_ref,
-            response_data=response_payload,
+            response_data=safe_response_payload,
             error=error_msg,
             idempotent_replay=False,
         )

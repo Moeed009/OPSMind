@@ -130,6 +130,30 @@ class Settings(BaseSettings):
     brevo_api_key: str = ""
     brevo_from_email: str = ""
 
+    # Uploaded social video limits. Verify per-platform specs against Meta's official docs:
+    # - Instagram Reels API: https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media
+    # - Facebook Reels / Video API: https://developers.facebook.com/docs/video-api/guides/reels-publishing
+    # Check Supabase per-file limit in Supabase Dashboard -> Storage -> Settings -> File size limit (50 MB default on Free).
+    social_video_max_size_mb: int = 50
+    social_video_signed_url_ttl_seconds: int = 900
+    social_video_retention_days: int = 30
+    facebook_video_max_size_mb: int = 100
+    facebook_video_min_duration_seconds: float = 3.0
+    facebook_video_max_duration_seconds: float = 90.0
+    facebook_video_min_width: int = 540
+    facebook_video_min_height: int = 960
+    facebook_video_max_width: int = 1920
+    facebook_video_max_height: int = 1920
+    instagram_reel_max_size_mb: int = 100
+    instagram_reel_min_duration_seconds: float = 3.0
+    instagram_reel_max_duration_seconds: float = 90.0
+    instagram_reel_min_width: int = 540
+    instagram_reel_min_height: int = 960
+    instagram_reel_max_width: int = 1920
+    instagram_reel_max_height: int = 1920
+    instagram_container_poll_timeout_seconds: int = 90
+    instagram_container_poll_interval_seconds: float = 5.0
+
     @model_validator(mode="after")
     def _require_secure_cookies_in_production(self) -> "Settings":
         import os
