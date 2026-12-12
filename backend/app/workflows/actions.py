@@ -1385,6 +1385,28 @@ class ActionDispatcher:
         return conn.id, ext_id, {"ok": True, "provider": "linkedin", "post_id": ext_id, "preview": post_text[:180]}
 
     @classmethod
+    def _ensure_social_video_url(
+        cls,
+        tenant_id: uuid.UUID,
+        department_id: uuid.UUID | None,
+        post_text: str,
+        explicit_video_url: Any = None,
+    ) -> str:
+        url = str(explicit_video_url or "").strip()
+        if url:
+            return url
+        from app.services.social_video import generate_social_reel_mp4
+        from app.services.supabase_storage import upload_social_video_and_get_url
+
+        mp4_bytes = generate_social_reel_mp4(post_text)
+        return upload_social_video_and_get_url(
+            tenant_id=tenant_id,
+            department_id=department_id,
+            filename="social_reel.mp4",
+            data=mp4_bytes,
+        )
+
+    @classmethod
     def _run_facebook(
         cls,
         db: Session,
@@ -1432,23 +1454,66 @@ class ActionDispatcher:
             except Exception as exc:
                 logger.warning("Could not auto-resolve Facebook page_id: %s", exc)
 
-        args: dict[str, Any] = {"message": message[:5000]}
-        if page_id:
-            args["page_id"] = page_id
-        if config.get("link"):
-            args["link"] = str(config["link"]).strip()
-
-        res = composio_service.execute_tool(
-            user_id=composio_uid,
-            tool_slug="FACEBOOK_CREATE_POST",
-            arguments=args,
+        wants_video = (
+            str(config.get("post_type") or "").strip().lower() == "video"
+            or bool(config.get("auto_generate_video"))
+            or bool(str(config.get("video_url") or "").strip())
         )
-        resp = res.get("response") or {}
+        video_url: str | None = None
+        if wants_video:
+            video_url = cls._ensure_social_video_url(
+                tenant_id, conn.department_id, message, config.get("video_url")
+            )
+            video_args: dict[str, Any] = {
+                "description": message[:5000],
+                "file_url": video_url,
+            }
+            if page_id:
+                video_args["page_id"] = page_id
+            res = composio_service.execute_tool(
+                user_id=composio_uid,
+                tool_slug="FACEBOOK_CREATE_VIDEO_POST",
+                arguments=video_args,
+            )
+            resp = res.get("response") or {}
+            if res.get("error") or resp.get("error") or resp.get("successful") is False:
+                # Fallback to standard Page post attaching the generated video URL
+                fallback_args: dict[str, Any] = {"message": message[:5000], "link": video_url}
+                if page_id:
+                    fallback_args["page_id"] = page_id
+                res = composio_service.execute_tool(
+                    user_id=composio_uid,
+                    tool_slug="FACEBOOK_CREATE_POST",
+                    arguments=fallback_args,
+                )
+                resp = res.get("response") or {}
+        else:
+            args: dict[str, Any] = {"message": message[:5000]}
+            if page_id:
+                args["page_id"] = page_id
+            if config.get("link"):
+                args["link"] = str(config["link"]).strip()
+            res = composio_service.execute_tool(
+                user_id=composio_uid,
+                tool_slug="FACEBOOK_CREATE_POST",
+                arguments=args,
+            )
+            resp = res.get("response") or {}
+
         if res.get("error") or resp.get("error") or resp.get("successful") is False:
             raise ActionError(f"Facebook post failed: {resp.get('error') or res.get('error')}")
         data = resp.get("data") or {}
         ext_id = str(data.get("id") or data.get("post_id") or f"fb_{uuid.uuid4().hex[:10]}")
-        return conn.id, ext_id, {"ok": True, "provider": "facebook", "post_id": ext_id, "preview": message[:180]}
+        out_payload: dict[str, Any] = {
+            "ok": True,
+            "provider": "facebook",
+            "post_id": ext_id,
+            "media_type": "video" if wants_video else "text",
+            "preview": message[:180],
+        }
+        if video_url:
+            out_payload["video_url"] = video_url
+        return conn.id, ext_id, out_payload
 
     @classmethod
     def _run_instagram(
@@ -1496,11 +1561,27 @@ class ActionDispatcher:
             except Exception as exc:
                 logger.warning("Could not auto-resolve Instagram ig_user_id: %s", exc)
 
+        image_url = str(config.get("image_url") or "").strip()
+        wants_video = (
+            str(config.get("media_type") or "").strip().upper() == "REELS"
+            or bool(config.get("auto_generate_video"))
+            or bool(str(config.get("video_url") or "").strip())
+            or not image_url
+        )
+
         container_args: dict[str, Any] = {"caption": caption[:2200]}
         if ig_user_id:
             container_args["ig_user_id"] = ig_user_id
-        if config.get("image_url"):
-            container_args["image_url"] = str(config["image_url"]).strip()
+
+        video_url: str | None = None
+        if wants_video:
+            video_url = cls._ensure_social_video_url(
+                tenant_id, conn.department_id, caption, config.get("video_url")
+            )
+            container_args["media_type"] = "REELS"
+            container_args["video_url"] = video_url
+        else:
+            container_args["image_url"] = image_url
 
         c_res = composio_service.execute_tool(
             user_id=composio_uid,
@@ -1530,7 +1611,16 @@ class ActionDispatcher:
             )
         p_data = p_resp.get("data") or {}
         ext_id = str(p_data.get("id") or creation_id or f"ig_{uuid.uuid4().hex[:10]}")
-        return conn.id, ext_id, {"ok": True, "provider": "instagram", "post_id": ext_id, "preview": caption[:180]}
+        out_payload: dict[str, Any] = {
+            "ok": True,
+            "provider": "instagram",
+            "post_id": ext_id,
+            "media_type": "REELS" if wants_video else "IMAGE",
+            "preview": caption[:180],
+        }
+        if video_url:
+            out_payload["video_url"] = video_url
+        return conn.id, ext_id, out_payload
 
     _APPROVED_COMPOSIO_TOOLKIT_PREFIXES = frozenset({
         "GMAIL_",
