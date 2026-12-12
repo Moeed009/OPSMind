@@ -1314,6 +1314,224 @@ class ActionDispatcher:
         ext_id = str(data.get("id") or f"gdrive_{uuid.uuid4().hex[:10]}")
         return conn.id, ext_id, {"ok": True, "id": ext_id, "name": data.get("name") or name}
 
+    @classmethod
+    def _run_linkedin(
+        cls,
+        db: Session,
+        tenant_id: uuid.UUID,
+        action_type: str,
+        config: dict[str, Any],
+        context: dict[str, Any],
+        department_id: uuid.UUID | None = None,
+    ) -> tuple[uuid.UUID | None, str | None, dict[str, Any]]:
+        if action_type != "linkedin.create_post":
+            raise ActionError(f"Unsupported LinkedIn action: {action_type}")
+        conn = cls._active_connection(db, tenant_id, "linkedin", department_id=department_id)
+        if not conn:
+            raise ActionError("No authorized LinkedIn connection found for this department.")
+        from app.services import composio_service
+
+        if not composio_service.is_composio_configured():
+            raise ActionError("LinkedIn Composio connection requires COMPOSIO_API_KEY.")
+
+        post_text = str(
+            config.get("text")
+            or config.get("commentary")
+            or config.get("body")
+            or cls._latest_agent_text(context)
+            or ""
+        ).strip()
+        if not post_text:
+            raise ActionError("LinkedIn post text cannot be empty.")
+
+        composio_uid = (
+            f"{tenant_id}:dept:{conn.department_id}" if conn.department_id else str(tenant_id)
+        )
+        author_urn = str(config.get("author") or "").strip()
+        if not author_urn:
+            try:
+                me_res = composio_service.execute_tool(
+                    user_id=composio_uid,
+                    tool_slug="LINKEDIN_GET_MY_INFO",
+                    arguments={},
+                )
+                me_data = (me_res.get("response") or {}).get("data") or {}
+                sub = me_data.get("sub") or me_data.get("id") or me_data.get("author_id")
+                if sub:
+                    sub_str = str(sub).strip()
+                    author_urn = (
+                        sub_str if sub_str.startswith("urn:li:") else f"urn:li:person:{sub_str}"
+                    )
+            except Exception as exc:
+                logger.warning("Could not auto-resolve LinkedIn author URN: %s", exc)
+
+        args: dict[str, Any] = {
+            "commentary": post_text[:3000],
+            "visibility": str(config.get("visibility") or "PUBLIC").upper(),
+        }
+        if author_urn:
+            args["author"] = author_urn
+
+        res = composio_service.execute_tool(
+            user_id=composio_uid,
+            tool_slug="LINKEDIN_CREATE_LINKED_IN_POST",
+            arguments=args,
+        )
+        resp = res.get("response") or {}
+        if res.get("error") or resp.get("error") or resp.get("successful") is False:
+            raise ActionError(f"LinkedIn post failed: {resp.get('error') or res.get('error')}")
+        data = resp.get("data") or {}
+        ext_id = str(data.get("id") or data.get("post_id") or f"li_{uuid.uuid4().hex[:10]}")
+        return conn.id, ext_id, {"ok": True, "provider": "linkedin", "post_id": ext_id, "preview": post_text[:180]}
+
+    @classmethod
+    def _run_facebook(
+        cls,
+        db: Session,
+        tenant_id: uuid.UUID,
+        action_type: str,
+        config: dict[str, Any],
+        context: dict[str, Any],
+        department_id: uuid.UUID | None = None,
+    ) -> tuple[uuid.UUID | None, str | None, dict[str, Any]]:
+        if action_type != "facebook.create_post":
+            raise ActionError(f"Unsupported Facebook action: {action_type}")
+        conn = cls._active_connection(db, tenant_id, "facebook", department_id=department_id)
+        if not conn:
+            raise ActionError("No authorized Facebook connection found for this department.")
+        from app.services import composio_service
+
+        if not composio_service.is_composio_configured():
+            raise ActionError("Facebook Composio connection requires COMPOSIO_API_KEY.")
+
+        message = str(
+            config.get("message")
+            or config.get("text")
+            or config.get("body")
+            or cls._latest_agent_text(context)
+            or ""
+        ).strip()
+        if not message:
+            raise ActionError("Facebook post message cannot be empty.")
+
+        composio_uid = (
+            f"{tenant_id}:dept:{conn.department_id}" if conn.department_id else str(tenant_id)
+        )
+        page_id = str(config.get("page_id") or "").strip()
+        if not page_id:
+            try:
+                pages_res = composio_service.execute_tool(
+                    user_id=composio_uid,
+                    tool_slug="FACEBOOK_LIST_MANAGED_PAGES",
+                    arguments={},
+                )
+                pages_data = (pages_res.get("response") or {}).get("data") or {}
+                pages = pages_data.get("data") or pages_data.get("pages") or []
+                if isinstance(pages, list) and pages and isinstance(pages[0], dict):
+                    page_id = str(pages[0].get("id") or "").strip()
+            except Exception as exc:
+                logger.warning("Could not auto-resolve Facebook page_id: %s", exc)
+
+        args: dict[str, Any] = {"message": message[:5000]}
+        if page_id:
+            args["page_id"] = page_id
+        if config.get("link"):
+            args["link"] = str(config["link"]).strip()
+
+        res = composio_service.execute_tool(
+            user_id=composio_uid,
+            tool_slug="FACEBOOK_CREATE_POST",
+            arguments=args,
+        )
+        resp = res.get("response") or {}
+        if res.get("error") or resp.get("error") or resp.get("successful") is False:
+            raise ActionError(f"Facebook post failed: {resp.get('error') or res.get('error')}")
+        data = resp.get("data") or {}
+        ext_id = str(data.get("id") or data.get("post_id") or f"fb_{uuid.uuid4().hex[:10]}")
+        return conn.id, ext_id, {"ok": True, "provider": "facebook", "post_id": ext_id, "preview": message[:180]}
+
+    @classmethod
+    def _run_instagram(
+        cls,
+        db: Session,
+        tenant_id: uuid.UUID,
+        action_type: str,
+        config: dict[str, Any],
+        context: dict[str, Any],
+        department_id: uuid.UUID | None = None,
+    ) -> tuple[uuid.UUID | None, str | None, dict[str, Any]]:
+        if action_type != "instagram.create_post":
+            raise ActionError(f"Unsupported Instagram action: {action_type}")
+        conn = cls._active_connection(db, tenant_id, "instagram", department_id=department_id)
+        if not conn:
+            raise ActionError("No authorized Instagram connection found for this department.")
+        from app.services import composio_service
+
+        if not composio_service.is_composio_configured():
+            raise ActionError("Instagram Composio connection requires COMPOSIO_API_KEY.")
+
+        caption = str(
+            config.get("caption")
+            or config.get("text")
+            or config.get("body")
+            or cls._latest_agent_text(context)
+            or ""
+        ).strip()
+        if not caption:
+            raise ActionError("Instagram caption cannot be empty.")
+
+        composio_uid = (
+            f"{tenant_id}:dept:{conn.department_id}" if conn.department_id else str(tenant_id)
+        )
+        ig_user_id = str(config.get("ig_user_id") or "").strip()
+        if not ig_user_id:
+            try:
+                info_res = composio_service.execute_tool(
+                    user_id=composio_uid,
+                    tool_slug="INSTAGRAM_GET_USER_INFO",
+                    arguments={},
+                )
+                info_data = (info_res.get("response") or {}).get("data") or {}
+                ig_user_id = str(info_data.get("id") or info_data.get("ig_user_id") or "").strip()
+            except Exception as exc:
+                logger.warning("Could not auto-resolve Instagram ig_user_id: %s", exc)
+
+        container_args: dict[str, Any] = {"caption": caption[:2200]}
+        if ig_user_id:
+            container_args["ig_user_id"] = ig_user_id
+        if config.get("image_url"):
+            container_args["image_url"] = str(config["image_url"]).strip()
+
+        c_res = composio_service.execute_tool(
+            user_id=composio_uid,
+            tool_slug="INSTAGRAM_CREATE_MEDIA_CONTAINER",
+            arguments=container_args,
+        )
+        c_resp = c_res.get("response") or {}
+        if c_res.get("error") or c_resp.get("error") or c_resp.get("successful") is False:
+            raise ActionError(
+                f"Instagram media container failed: {c_resp.get('error') or c_res.get('error')}"
+            )
+        c_data = c_resp.get("data") or {}
+        creation_id = str(c_data.get("id") or c_data.get("creation_id") or "").strip()
+
+        pub_args: dict[str, Any] = {"creation_id": creation_id}
+        if ig_user_id:
+            pub_args["ig_user_id"] = ig_user_id
+        p_res = composio_service.execute_tool(
+            user_id=composio_uid,
+            tool_slug="INSTAGRAM_CREATE_POST",
+            arguments=pub_args,
+        )
+        p_resp = p_res.get("response") or {}
+        if p_res.get("error") or p_resp.get("error") or p_resp.get("successful") is False:
+            raise ActionError(
+                f"Instagram publish failed: {p_resp.get('error') or p_res.get('error')}"
+            )
+        p_data = p_resp.get("data") or {}
+        ext_id = str(p_data.get("id") or creation_id or f"ig_{uuid.uuid4().hex[:10]}")
+        return conn.id, ext_id, {"ok": True, "provider": "instagram", "post_id": ext_id, "preview": caption[:180]}
+
     _APPROVED_COMPOSIO_TOOLKIT_PREFIXES = frozenset({
         "GMAIL_",
         "GOOGLEDRIVE_",
@@ -1321,6 +1539,9 @@ class ActionDispatcher:
         "GOOGLESHEETS_",
         "SLACK_",
         "HUBSPOT_",
+        "LINKEDIN_",
+        "FACEBOOK_",
+        "INSTAGRAM_",
     })
 
     _DESTRUCTIVE_COMPOSIO_VERBS = ("DELETE", "TRASH", "REMOVE", "PURGE", "DESTROY", "ERASE", "EMPTY")
@@ -1337,6 +1558,9 @@ class ActionDispatcher:
         "GOOGLESHEETS_": "google_sheets",
         "SLACK_": "slack",
         "HUBSPOT_": "hubspot",
+        "LINKEDIN_": "linkedin",
+        "FACEBOOK_": "facebook",
+        "INSTAGRAM_": "instagram",
     }
 
     @classmethod
@@ -1404,7 +1628,19 @@ class ActionDispatcher:
                         else (
                             "google_drive"
                             if action_type.startswith("google_drive.")
-                            else ("slack" if "slack" in action_type else "email")
+                            else (
+                                "linkedin"
+                                if action_type.startswith("linkedin.")
+                                else (
+                                    "facebook"
+                                    if action_type.startswith("facebook.")
+                                    else (
+                                        "instagram"
+                                        if action_type.startswith("instagram.")
+                                        else ("slack" if "slack" in action_type else "email")
+                                    )
+                                )
+                            )
                         )
                     )
                 )
@@ -1441,6 +1677,18 @@ class ActionDispatcher:
             elif provider == "google_drive":
                 connection_id, external_ref, response_payload = cls._run_google_drive(
                     db, tenant_id, action_type, config, department_id=department_id
+                )
+            elif provider == "linkedin":
+                connection_id, external_ref, response_payload = cls._run_linkedin(
+                    db, tenant_id, action_type, config, context=context, department_id=department_id
+                )
+            elif provider == "facebook":
+                connection_id, external_ref, response_payload = cls._run_facebook(
+                    db, tenant_id, action_type, config, context=context, department_id=department_id
+                )
+            elif provider == "instagram":
+                connection_id, external_ref, response_payload = cls._run_instagram(
+                    db, tenant_id, action_type, config, context=context, department_id=department_id
                 )
             elif provider in ("email", "gmail"):
                 connection_id, external_ref, response_payload = cls._run_email(

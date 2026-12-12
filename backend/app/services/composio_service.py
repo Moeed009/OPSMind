@@ -23,6 +23,9 @@ PROVIDER_TO_TOOLKIT: dict[str, str] = {
     "slack": "slack",
     "hubspot": "hubspot",
     "zoho_books": "zoho_books",
+    "linkedin": "linkedin",
+    "facebook": "facebook",
+    "instagram": "instagram",
 }
 
 _SESSION_CACHE_MAX_SIZE = 512
@@ -439,7 +442,16 @@ def fetch_provider_events(user_id: str, provider: str) -> list[dict[str, Any]]:
             for i, f in enumerate(files)
             if isinstance(f, dict)
         ]
-    if provider in ("google_calendar", "google_sheets", "slack", "hubspot", "zoho_books"):
+    if provider in (
+        "google_calendar",
+        "google_sheets",
+        "slack",
+        "hubspot",
+        "zoho_books",
+        "linkedin",
+        "facebook",
+        "instagram",
+    ):
         return []
     return []
 

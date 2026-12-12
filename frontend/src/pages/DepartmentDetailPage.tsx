@@ -96,6 +96,7 @@ const DEPT_TYPE_CHOICES: { value: DepartmentType; label: string }[] = [
   { value: 'sales', label: 'Sales & CRM' },
   { value: 'legal', label: 'Legal & Compliance' },
   { value: 'operations', label: 'Internal Operations' },
+  { value: 'marketing', label: 'Social Marketing' },
 ];
 
 const TIMEZONE_CHOICES = [
@@ -1355,6 +1356,9 @@ export default function DepartmentDetailPage() {
             <option value="slack">Slack (Department Channel)</option>
             <option value="hubspot">HubSpot (CRM &amp; Tickets)</option>
             <option value="zoho_books">Zoho Books (Finance)</option>
+            <option value="linkedin">LinkedIn (Social Marketing)</option>
+            <option value="facebook">Facebook (Social Marketing)</option>
+            <option value="instagram">Instagram (Social Marketing)</option>
           </Select>
 
           <Input

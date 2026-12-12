@@ -3,7 +3,7 @@ import { api } from './api';
 import type { DepartmentRole, Role } from './types';
 
 export type DepartmentStatus = 'active' | 'inactive' | 'archived';
-export type DepartmentType = 'support' | 'sales' | 'finance' | 'legal' | 'operations';
+export type DepartmentType = 'support' | 'sales' | 'finance' | 'legal' | 'operations' | 'marketing';
 
 export const DEPARTMENT_TYPE_OPTIONS: { value: DepartmentType; label: string }[] = [
   { value: 'support', label: 'Customer Support' },
@@ -11,6 +11,7 @@ export const DEPARTMENT_TYPE_OPTIONS: { value: DepartmentType; label: string }[]
   { value: 'sales', label: 'Sales & CRM' },
   { value: 'legal', label: 'Legal & Compliance' },
   { value: 'operations', label: 'Internal Operations' },
+  { value: 'marketing', label: 'Social Marketing' },
 ];
 
 export const COMMON_TIMEZONES = [

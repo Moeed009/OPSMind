@@ -376,6 +376,70 @@ SEED_TEMPLATES: list[dict[str, Any]] = [
             ],
         },
     },
+    {
+        "key": "social_auto_post",
+        "department_type": "marketing",
+        "name": "Daily / Weekly Social Auto-Post",
+        "description": (
+            "Automatically draft a brand post from your Knowledge Base on a daily or weekly schedule "
+            "and publish it to LinkedIn, Facebook, and Instagram."
+        ),
+        "category": "Social Marketing",
+        "required_connectors": ["linkedin", "facebook", "instagram"],
+        "definition": {
+            "trigger": {"type": "schedule", "mode": "daily", "time": "09:00"},
+            "nodes": [
+                {
+                    "id": "retrieve_1",
+                    "type": "retrieve",
+                    "label": "Retrieve Brand & Product Highlights",
+                    "query_template": "product features updates company highlights announcements",
+                    "top_k": 5,
+                    "include_company_shared": True,
+                    "mode": "knowledge",
+                },
+                {
+                    "id": "agent_1",
+                    "type": "agent",
+                    "label": "Draft Social Media Post",
+                    "prompt": (
+                        "Write an engaging, concise social media post (hook, 3 key takeaways, call-to-action, "
+                        "and 5 relevant hashtags) grounded in the retrieved company knowledge. "
+                        "Keep it authentic and under 1,200 characters."
+                    ),
+                    "require_sources": False,
+                    "confidence_threshold": 0.7,
+                },
+                {
+                    "id": "action_linkedin",
+                    "type": "action",
+                    "label": "Publish to LinkedIn",
+                    "action": "linkedin.create_post",
+                    "params": {"text": "{{agent_1.text}}", "visibility": "PUBLIC"},
+                },
+                {
+                    "id": "action_facebook",
+                    "type": "action",
+                    "label": "Publish to Facebook",
+                    "action": "facebook.create_post",
+                    "params": {"message": "{{agent_1.text}}"},
+                },
+                {
+                    "id": "action_instagram",
+                    "type": "action",
+                    "label": "Publish to Instagram",
+                    "action": "instagram.create_post",
+                    "params": {"caption": "{{agent_1.text}}"},
+                },
+            ],
+            "edges": [
+                {"source": "retrieve_1", "target": "agent_1"},
+                {"source": "agent_1", "target": "action_linkedin"},
+                {"source": "action_linkedin", "target": "action_facebook"},
+                {"source": "action_facebook", "target": "action_instagram"},
+            ],
+        },
+    },
 ]
 
 APPROVED_TEMPLATE_KEYS: set[str] = {t["key"] for t in SEED_TEMPLATES}
@@ -410,6 +474,11 @@ BUILTIN_EVAL_CASES: dict[str, list[dict[str, Any]]] = {
         {"name": "pto_policy", "input": {"question": "How many annual PTO days do employees get?"}},
         {"name": "remote_work", "input": {"question": "What is the remote work stipend policy?"}},
         {"name": "unknown_policy", "input": {"question": "What is the Mars relocation allowance?"}},
+    ],
+    "social_auto_post": [
+        {"name": "daily_product_post", "input": {"topic": "New product launch highlights"}},
+        {"name": "weekly_case_study", "input": {"topic": "Customer success story and ROI"}},
+        {"name": "brand_tip", "input": {"topic": "Weekly industry productivity tip"}},
     ],
 }
 
