@@ -79,6 +79,7 @@ vi.mock('../lib/deptWorkflowsApi', () => ({
   useEvaluateDeptWorkflow: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useReplayDeptRun: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useTestDeptAi: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useGenerateWorkflowCopilot: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useDeptWorkflowTemplates: () => mockUseDeptWorkflowTemplates(),
   useUseDeptWorkflowTemplate: () => mockUseUseDeptWorkflowTemplate(),
 }));
