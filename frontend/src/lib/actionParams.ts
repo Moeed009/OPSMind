@@ -89,13 +89,16 @@ const FIELDS: Record<string, ActionField[]> = {
     text('author', 'Author URN (optional)', { hint: 'Auto-resolved from connected LinkedIn profile when empty.' }),
   ],
   'facebook.create_post': [
-    { key: 'message', label: 'Post message', kind: 'textarea', aliases: ['text', 'body'] },
+    { key: 'message', label: 'Post message / video caption', kind: 'textarea', aliases: ['text', 'body'] },
+    text('post_type', 'Post type', { placeholder: 'video', hint: 'Use "video" for AI-generated video post, or "text" for plain post.' }),
+    text('video_url', 'Video URL (optional)', { placeholder: 'Leave empty to auto-generate AI 9:16 video' }),
     text('page_id', 'Facebook Page ID (optional)', { hint: 'Auto-resolved from your first managed Page when empty.' }),
-    text('link', 'Link URL (optional)', { placeholder: 'https://...' }),
   ],
   'instagram.create_post': [
-    { key: 'caption', label: 'Post caption', kind: 'textarea', aliases: ['text', 'body'] },
-    text('image_url', 'Public image URL', { placeholder: 'https://.../post.jpg' }),
+    { key: 'caption', label: 'Reel / post caption', kind: 'textarea', aliases: ['text', 'body'] },
+    text('media_type', 'Media type', { placeholder: 'REELS', hint: 'REELS (auto-generates AI 9:16 video) or IMAGE.' }),
+    text('video_url', 'Video URL (optional)', { placeholder: 'Leave empty to auto-generate AI 9:16 Reel' }),
+    text('image_url', 'Public image URL (for IMAGE mode)', { placeholder: 'https://.../post.jpg' }),
     text('ig_user_id', 'Instagram Business ID (optional)', { hint: 'Auto-resolved from connected account when empty.' }),
   ],
 };

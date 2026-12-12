@@ -381,8 +381,8 @@ SEED_TEMPLATES: list[dict[str, Any]] = [
         "department_type": "marketing",
         "name": "Daily / Weekly Social Auto-Post",
         "description": (
-            "Automatically draft a brand post from your Knowledge Base on a daily or weekly schedule "
-            "and publish it to LinkedIn, Facebook, and Instagram."
+            "Automatically draft a brand post from your Knowledge Base on a daily or weekly schedule: "
+            "publishes a text post to LinkedIn and AI-generated 9:16 Reels videos to Facebook and Instagram."
         ),
         "category": "Social Marketing",
         "required_connectors": ["linkedin", "facebook", "instagram"],
@@ -401,11 +401,11 @@ SEED_TEMPLATES: list[dict[str, Any]] = [
                 {
                     "id": "agent_1",
                     "type": "agent",
-                    "label": "Draft Social Media Post",
+                    "label": "Draft Social Media Post & Video Script",
                     "prompt": (
-                        "Write an engaging, concise social media post (hook, 3 key takeaways, call-to-action, "
-                        "and 5 relevant hashtags) grounded in the retrieved company knowledge. "
-                        "Keep it authentic and under 1,200 characters."
+                        "Write an engaging, concise social media post (strong hook on line 1, 2-3 punchy takeaways "
+                        "on separate lines, call-to-action, and 5 relevant hashtags) grounded in the retrieved "
+                        "company knowledge. Keep it authentic and under 1,200 characters."
                     ),
                     "require_sources": False,
                     "confidence_threshold": 0.7,
@@ -413,23 +413,31 @@ SEED_TEMPLATES: list[dict[str, Any]] = [
                 {
                     "id": "action_linkedin",
                     "type": "action",
-                    "label": "Publish to LinkedIn",
+                    "label": "Publish Text Post to LinkedIn",
                     "action": "linkedin.create_post",
                     "params": {"text": "{{agent_1.text}}", "visibility": "PUBLIC"},
                 },
                 {
                     "id": "action_facebook",
                     "type": "action",
-                    "label": "Publish to Facebook",
+                    "label": "Publish AI Video Post to Facebook",
                     "action": "facebook.create_post",
-                    "params": {"message": "{{agent_1.text}}"},
+                    "params": {
+                        "message": "{{agent_1.text}}",
+                        "post_type": "video",
+                        "auto_generate_video": True,
+                    },
                 },
                 {
                     "id": "action_instagram",
                     "type": "action",
-                    "label": "Publish to Instagram",
+                    "label": "Publish AI Reel Video to Instagram",
                     "action": "instagram.create_post",
-                    "params": {"caption": "{{agent_1.text}}"},
+                    "params": {
+                        "caption": "{{agent_1.text}}",
+                        "media_type": "REELS",
+                        "auto_generate_video": True,
+                    },
                 },
             ],
             "edges": [

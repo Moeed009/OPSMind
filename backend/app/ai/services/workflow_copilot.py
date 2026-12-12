@@ -40,9 +40,9 @@ SUPPORTED_ACTIONS: dict[str, str] = {
     "google_calendar.create_event": "Schedule a Google Calendar meeting (params: summary, start_time, end_time, attendees)",
     "google_drive.upload_file": "Upload a file to Google Drive (params: name, content)",
     "sheets.append_row": "Append a row to Google Sheets (params: spreadsheet_id, range, values)",
-    "linkedin.create_post": "Publish a LinkedIn post (params: text, visibility)",
-    "facebook.create_post": "Publish a Facebook Page post (params: message, page_id, link)",
-    "instagram.create_post": "Publish an Instagram post (params: caption, image_url, ig_user_id)",
+    "linkedin.create_post": "Publish a LinkedIn text post (params: text, visibility)",
+    "facebook.create_post": "Publish a Facebook Page text or AI-generated video post (params: message, post_type: 'video'|'text', auto_generate_video: true, video_url, page_id)",
+    "instagram.create_post": "Publish an Instagram AI-generated Reels video or image post (params: caption, media_type: 'REELS'|'IMAGE', auto_generate_video: true, video_url, image_url, ig_user_id)",
 }
 
 _PROVIDER_ACTIONS: dict[str, list[str]] = {
@@ -310,17 +310,25 @@ def _offline_generate_workflow(prompt: str, connected_providers: list[str]) -> C
                 social_nodes.append({
                     "id": nid,
                     "type": "action",
-                    "label": "Publish to Facebook",
+                    "label": "Publish AI Video to Facebook",
                     "action": "facebook.create_post",
-                    "params": {"message": "{{agent_1.text}}"},
+                    "params": {
+                        "message": "{{agent_1.text}}",
+                        "post_type": "video",
+                        "auto_generate_video": True,
+                    },
                 })
             else:
                 social_nodes.append({
                     "id": nid,
                     "type": "action",
-                    "label": "Publish to Instagram",
+                    "label": "Publish AI Reel to Instagram",
                     "action": "instagram.create_post",
-                    "params": {"caption": "{{agent_1.text}}"},
+                    "params": {
+                        "caption": "{{agent_1.text}}",
+                        "media_type": "REELS",
+                        "auto_generate_video": True,
+                    },
                 })
             social_edges.append({"source": prev_id, "target": nid})
             prev_id = nid

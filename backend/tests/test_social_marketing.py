@@ -60,13 +60,16 @@ def test_social_actions_dispatch_via_composio(monkeypatch):
             return {"response": {"data": {"id": "urn:li:share:1"}}}
         if tool_slug == "FACEBOOK_LIST_MANAGED_PAGES":
             return {"response": {"data": {"data": [{"id": "page_99"}]}}}
-        if tool_slug == "FACEBOOK_CREATE_POST":
+        if tool_slug == "FACEBOOK_CREATE_VIDEO_POST":
             assert arguments["page_id"] == "page_99"
-            return {"response": {"data": {"id": "fb_post_1"}}}
+            assert arguments["file_url"] == "https://storage.test/social_reel.mp4"
+            return {"response": {"data": {"id": "fb_vid_1"}}}
         if tool_slug == "INSTAGRAM_GET_USER_INFO":
             return {"response": {"data": {"id": "ig_77"}}}
         if tool_slug == "INSTAGRAM_CREATE_MEDIA_CONTAINER":
             assert arguments["ig_user_id"] == "ig_77"
+            assert arguments["media_type"] == "REELS"
+            assert arguments["video_url"] == "https://storage.test/social_reel.mp4"
             return {"response": {"data": {"id": "container_1"}}}
         if tool_slug == "INSTAGRAM_CREATE_POST":
             assert arguments["creation_id"] == "container_1"
@@ -74,6 +77,11 @@ def test_social_actions_dispatch_via_composio(monkeypatch):
         raise AssertionError(f"Unexpected tool: {tool_slug}")
 
     monkeypatch.setattr(composio_service, "execute_tool", fake_execute_tool)
+    monkeypatch.setattr(
+        ActionDispatcher,
+        "_ensure_social_video_url",
+        classmethod(lambda cls, tid, did, txt, explicit=None: "https://storage.test/social_reel.mp4"),
+    )
 
     ctx = {"agent_1": {"text": "Coreflow automates enterprise operations safely."}}
     tid, did = uuid.uuid4(), fake_conn.department_id
@@ -81,23 +89,38 @@ def test_social_actions_dispatch_via_composio(monkeypatch):
     _, li_ref, li_res = ActionDispatcher._run_linkedin(None, tid, "linkedin.create_post", {}, ctx, did)
     assert li_ref == "urn:li:share:1" and li_res["ok"]
 
-    _, fb_ref, fb_res = ActionDispatcher._run_facebook(None, tid, "facebook.create_post", {}, ctx, did)
-    assert fb_ref == "fb_post_1" and fb_res["ok"]
+    _, fb_ref, fb_res = ActionDispatcher._run_facebook(
+        None, tid, "facebook.create_post", {"post_type": "video", "auto_generate_video": True}, ctx, did
+    )
+    assert fb_ref == "fb_vid_1" and fb_res["media_type"] == "video"
 
     _, ig_ref, ig_res = ActionDispatcher._run_instagram(
-        None, tid, "instagram.create_post", {"image_url": "https://example.com/img.jpg"}, ctx, did
+        None, tid, "instagram.create_post", {"media_type": "REELS", "auto_generate_video": True}, ctx, did
     )
-    assert ig_ref == "ig_post_1" and ig_res["ok"]
+    assert ig_ref == "ig_post_1" and ig_res["media_type"] == "REELS"
 
     assert called_tools == [
         "LINKEDIN_GET_MY_INFO",
         "LINKEDIN_CREATE_LINKED_IN_POST",
         "FACEBOOK_LIST_MANAGED_PAGES",
-        "FACEBOOK_CREATE_POST",
+        "FACEBOOK_CREATE_VIDEO_POST",
         "INSTAGRAM_GET_USER_INFO",
         "INSTAGRAM_CREATE_MEDIA_CONTAINER",
         "INSTAGRAM_CREATE_POST",
     ]
+
+
+def test_generate_social_reel_mp4_produces_valid_video_bytes():
+    from app.services.social_video import generate_social_reel_mp4
+
+    mp4_bytes = generate_social_reel_mp4(
+        "Automate your operations with Coreflow!\n"
+        "- AI Workflow Copilot builds workflows from a prompt.\n"
+        "- Human-in-the-loop approvals keep every action safe.\n"
+        "Try Coreflow today. #Coreflow #AI #Automation"
+    )
+    assert len(mp4_bytes) > 10_000
+    assert b"ftyp" in mp4_bytes[:64]
 
 
 def test_copilot_generates_social_marketing_schedule_workflow(monkeypatch):
