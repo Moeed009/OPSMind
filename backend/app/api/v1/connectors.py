@@ -331,9 +331,21 @@ async def list_connections(
     return items
 
 
+def _resolve_oauth_redirect_base(request: Request, settings: Any) -> str:
+    configured = (settings.oauth_redirect_base_url or "").strip().rstrip("/")
+    if configured and "localhost" not in configured and "127.0.0.1" not in configured:
+        return configured
+    fwd_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    if fwd_host and "localhost" not in fwd_host and "127.0.0.1" not in fwd_host:
+        proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+        return f"{proto}://{fwd_host}"
+    return configured or str(request.base_url).rstrip("/")
+
+
 @router.post("/oauth/start/{provider}")
 async def start_oauth(
     provider: str,
+    request: Request,
     tc: TenantCtx,
     service: Service,
     department_id: Annotated[str | None, Query()] = None,
@@ -359,8 +371,9 @@ async def start_oauth(
             )
         except ConnectorError as exc:
             raise _http_error(exc) from exc
+        redirect_base = _resolve_oauth_redirect_base(request, settings)
         callback_url = (
-            f"{settings.oauth_redirect_base_url.rstrip('/')}{settings.api_prefix}"
+            f"{redirect_base}{settings.api_prefix}"
             f"/connections/oauth/callback?composio=1&state={urllib.parse.quote(signed_state)}"
         )
         try:
