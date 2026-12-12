@@ -192,7 +192,7 @@ export default function AcceptInvitePage() {
   return (
     <AuthLayout
       title={`Join ${inviteInfo.tenant_name}`}
-      subtitle="You have been invited to collaborate on OpsMind."
+      subtitle="You have been invited to collaborate on Coreflow."
       footer={backLink}
     >
       <div className="space-y-4">

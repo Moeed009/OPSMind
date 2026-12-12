@@ -227,7 +227,7 @@ class ActionDispatcher:
             or context.get("resolution")
             or context.get("draft")
             or cls._latest_agent_text(context)
-            or "OpsMind automated event alert."
+            or "Coreflow automated event alert."
         )
         token = _slack_token(conn)
         if token.startswith("composio_"):
@@ -291,7 +291,7 @@ class ActionDispatcher:
         subject = (
             f"Re: {raw_subj}"
             if (raw_subj and not str(raw_subj).lower().startswith("re:"))
-            else (str(raw_subj) if raw_subj else "OpsMind Resolution Response")
+            else (str(raw_subj) if raw_subj else "Coreflow Resolution Response")
         )
         body = (
             config.get("body")
@@ -406,7 +406,7 @@ class ActionDispatcher:
                 f"{tenant_id}:dept:{department_id}" if department_id else str(tenant_id)
             )
             if action_type == "sheets.create_spreadsheet":
-                title = str(config.get("title") or config.get("body") or "OpsMind Sheet").strip()[:200]
+                title = str(config.get("title") or config.get("body") or "Coreflow Sheet").strip()[:200]
                 tool_slug = "GOOGLESHEETS_CREATE_GOOGLE_SHEET1"
                 comp_args: dict[str, Any] = {"title": title}
             elif action_type in ("sheets.append_row", "sheets.update_range"):
@@ -416,7 +416,7 @@ class ActionDispatcher:
                 sheet_name = str(config.get("worksheet_name") or config.get("sheet_name") or "Sheet1").strip()
                 raw_values = config.get("values") or config.get("row")
                 if not raw_values:
-                    body_val = str(config.get("body") or cls._latest_agent_text(context) or "OpsMind entry")
+                    body_val = str(config.get("body") or cls._latest_agent_text(context) or "Coreflow entry")
                     raw_values = [[body_val]]
                 elif isinstance(raw_values, list) and raw_values and not isinstance(raw_values[0], list):
                     raw_values = [raw_values]
@@ -1160,7 +1160,7 @@ class ActionDispatcher:
             config.get("summary")
             or config.get("title")
             or config.get("body")
-            or "OpsMind Demo Meeting"
+            or "Coreflow Demo Meeting"
         ).strip()[:200]
         description = str(
             config.get("description")

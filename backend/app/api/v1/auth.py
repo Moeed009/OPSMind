@@ -145,7 +145,7 @@ def _sync_local_user(user_data: dict[str, Any]) -> None:
         )
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Your authentication succeeded, but your OpsMind profile could not be "
+            "Your authentication succeeded, but your Coreflow profile could not be "
             "synchronized. Please try logging in again.",
         ) from exc
 

@@ -44,7 +44,7 @@ class GenerationService:
 
         if format_type == "slack":
             draft = (
-                f"*OpsMind Operational Draft*\n"
+                f"*Coreflow Operational Draft*\n"
                 f"> Request summary: {prompt.strip()[:160]}\n"
                 f"Status: Pending review before dispatch.{evidence_note}"
             )
@@ -54,7 +54,7 @@ class GenerationService:
                 "Thank you for contacting support. We have received your inquiry and reviewed the provided details."
                 f"{evidence_note}\n\n"
                 "A team member will follow up if any additional information is required.\n\n"
-                "Best regards,\nOpsMind Operations Team"
+                "Best regards,\nCoreflow Operations Team"
             )
 
         p_tokens = BaseAIProvider.estimate_tokens(prompt)
@@ -108,7 +108,7 @@ class GenerationService:
         }[format_type]
 
         sys_instruction = (
-            f"{system_prompt or 'You are OpsMind AI Operations Assistant.'}\n"
+            f"{system_prompt or 'You are Coreflow AI Operations Assistant.'}\n"
             f"{format_guidance}\n"
             "CRITICAL RULES:\n"
             "1. Only state facts supported by the input message or provided contextual evidence.\n"

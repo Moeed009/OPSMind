@@ -20,7 +20,7 @@ class EmailSetting(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     smtp_username: Mapped[str | None] = mapped_column(String(255), nullable=True)
     smtp_password: Mapped[str | None] = mapped_column(Text, nullable=True)
     from_email: Mapped[str] = mapped_column(String(255), default="noreply@opsmind.internal")
-    from_name: Mapped[str] = mapped_column(String(100), default="OpsMind")
+    from_name: Mapped[str] = mapped_column(String(100), default="Coreflow")
     use_tls: Mapped[bool] = mapped_column(Boolean, default=True)
     use_ssl: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)

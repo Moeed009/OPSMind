@@ -254,7 +254,7 @@ export default function AppShell() {
       >
         <NavLink
           to="/"
-          aria-label="OpsMind home"
+          aria-label="Coreflow home"
           className={`flex h-14 shrink-0 items-center ${sidebarCollapsed ? 'justify-center' : 'px-4'}`}
         >
           {sidebarCollapsed ? <BrandMark /> : <Brand />}

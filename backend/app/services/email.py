@@ -49,7 +49,7 @@ class EmailConfig:
     smtp_username: str = ""
     smtp_password: str = ""
     from_email: str = "noreply@opsmind.internal"
-    from_name: str = "OpsMind"
+    from_name: str = "Coreflow"
     use_tls: bool = True
     use_ssl: bool = False
     is_active: bool = True
@@ -223,7 +223,7 @@ def get_effective_email_config(
                 smtp_username=setting.smtp_username or "",
                 smtp_password=decrypt_smtp_password(setting.smtp_password, tenant_id),
                 from_email=setting.from_email or "noreply@opsmind.internal",
-                from_name=setting.from_name or "OpsMind",
+                from_name=setting.from_name or "Coreflow",
                 use_tls=setting.use_tls,
                 use_ssl=setting.use_ssl,
                 is_active=setting.is_active,
@@ -270,7 +270,7 @@ def _send_via_resend(
     text_content: str | None = None,
 ) -> tuple[bool, str]:
     safe_subject = _sanitize_header_value(subject)
-    safe_from_name = _sanitize_header_value(from_name) or "OpsMind"
+    safe_from_name = _sanitize_header_value(from_name) or "Coreflow"
     safe_from_email = _sanitize_header_value(from_email) or "onboarding@resend.dev"
     safe_to_email = _sanitize_header_value(to_email)
     payload: dict[str, Any] = {
@@ -441,7 +441,7 @@ def send_invitation_email(
     safe_role = html.escape(role or "", quote=True)
     safe_accept_url = html.escape(accept_url, quote=True)
 
-    subject = f"You have been invited to join {clean_tenant_name} on OpsMind"
+    subject = f"You have been invited to join {clean_tenant_name} on Coreflow"
     html_content = f"""
     <!DOCTYPE html>
     <html>
@@ -460,13 +460,13 @@ def send_invitation_email(
       <body>
         <div class="card">
           <div class="header">
-            <h2 style="margin: 0; font-size: 20px;">OpsMind</h2>
+            <h2 style="margin: 0; font-size: 20px;">Coreflow</h2>
             <p style="margin: 4px 0 0 0; font-size: 12px; color: #94a3b8;">AI-Native Operations Platform</p>
           </div>
           <div class="body">
             <h3 style="margin-top: 0; font-size: 18px; color: #0f172a;">You've been invited!</h3>
             <p style="font-size: 14px; line-height: 1.6; color: #475569;">
-              You have been invited to join <strong>{safe_tenant_name}</strong> on OpsMind as an 
+              You have been invited to join <strong>{safe_tenant_name}</strong> on Coreflow as an 
               <span class="badge">{safe_role}</span>.
             </p>
             <p style="font-size: 13px; color: #64748b;">
@@ -489,7 +489,7 @@ def send_invitation_email(
     """
 
     text_content = (
-        f"You have been invited to join {clean_tenant_name} on OpsMind as {role}.\n"
+        f"You have been invited to join {clean_tenant_name} on Coreflow as {role}.\n"
         f"Accept your invite here: {accept_url}\nValid for 7 days."
     )
     sent, msg = send_email(to_email, subject, html_content, text_content, config)
@@ -524,7 +524,7 @@ def send_password_reset_email(
     tenant_id: uuid.UUID | None = None,
 ) -> tuple[bool, str]:
     config = get_effective_email_config(db, tenant_id)
-    subject = "Reset your OpsMind password"
+    subject = "Reset your Coreflow password"
     safe_to_email = html.escape(to_email or "", quote=True)
     safe_reset_url = html.escape(reset_url or "", quote=True)
 
@@ -545,13 +545,13 @@ def send_password_reset_email(
       <body>
         <div class="card">
           <div class="header">
-            <h2 style="margin: 0; font-size: 20px;">OpsMind</h2>
+            <h2 style="margin: 0; font-size: 20px;">Coreflow</h2>
             <p style="margin: 4px 0 0 0; font-size: 12px; color: #94a3b8;">AI-Native Operations Platform</p>
           </div>
           <div class="body">
             <h3 style="margin-top: 0; font-size: 18px; color: #0f172a;">Password Reset Request</h3>
             <p style="font-size: 14px; line-height: 1.6; color: #475569;">
-              We received a request to reset the password for your OpsMind account (<strong>{safe_to_email}</strong>).
+              We received a request to reset the password for your Coreflow account (<strong>{safe_to_email}</strong>).
             </p>
             <p style="font-size: 13px; color: #64748b;">
               Click the button below to choose a new password:
@@ -573,7 +573,7 @@ def send_password_reset_email(
     """
 
     text_content = (
-        f"OpsMind Password Reset Request\n\n"
+        f"Coreflow Password Reset Request\n\n"
         f"Reset your password using the following link:\n{reset_url}\n\n"
         f"This link expires in 15 minutes. If you did not request this, you can ignore this email."
     )

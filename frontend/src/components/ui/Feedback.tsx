@@ -35,7 +35,7 @@ export function FullPageSpinner() {
           <Spinner className="h-6 w-6 text-white" />
         </div>
         <div className="text-center">
-          <p className="text-base font-semibold text-[var(--text)]">Loading OpsMind</p>
+          <p className="text-base font-semibold text-[var(--text)]">Loading Coreflow</p>
           <p className="text-xs text-[var(--text-subtle)]">Connecting to workspace...</p>
         </div>
       </div>
@@ -187,7 +187,7 @@ export function AuthLayout({
           <div className="flex h-9 w-9 items-center justify-center rounded-[var(--radius-lg)] bg-[#e5482a] shadow-lg shadow-[#e5482a]/25">
             <Sparkles className="h-4 w-4 text-white" />
           </div>
-          <span className="font-display text-lg font-bold tracking-tight text-white">OpsMind</span>
+          <span className="font-display text-lg font-bold tracking-tight text-white">Coreflow</span>
         </div>
 
         <div className="relative max-w-md space-y-6">
@@ -228,7 +228,7 @@ export function AuthLayout({
           </div>
         </div>
 
-        <p className="relative text-xs text-[#7f7a6e]">OpsMind Platform · Enterprise Automation</p>
+        <p className="relative text-xs text-[#7f7a6e]">Coreflow Platform · Enterprise Automation</p>
       </aside>
 
       <main
@@ -243,7 +243,7 @@ export function AuthLayout({
             <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-[var(--radius-xl)] bg-[var(--primary)] text-[var(--primary-foreground)] shadow-[var(--shadow-sm)]">
               <Sparkles className="h-5 w-5" />
             </div>
-            <span className="text-lg font-semibold tracking-tight text-[var(--text)]">OpsMind</span>
+            <span className="text-lg font-semibold tracking-tight text-[var(--text)]">Coreflow</span>
           </div>
 
           <div className="rounded-[var(--radius-2xl)] border border-[var(--border)] bg-[var(--surface)] p-7 shadow-[var(--shadow-lg)]">

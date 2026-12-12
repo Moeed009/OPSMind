@@ -1646,7 +1646,7 @@ export default function DepartmentDetailPage() {
           if (!open) setCopilotError(null);
         }}
         title="AI Workflow Copilot"
-        description={`Describe what you want to automate in ${dept.name} (English or Roman Urdu) and OpsMind will generate and open a ready-to-edit workflow.`}
+        description={`Describe what you want to automate in ${dept.name} (English or Roman Urdu) and Coreflow will generate and open a ready-to-edit workflow.`}
       >
         <div className="space-y-4">
           {copilotError && <Alert kind="error">{copilotError}</Alert>}
