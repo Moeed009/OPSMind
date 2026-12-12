@@ -16,6 +16,7 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
   UserPlus,
   Users,
@@ -52,6 +53,7 @@ import {
   TabsContent,
   TabsList,
   TabsTrigger,
+  Textarea,
   Tooltip,
   useToast,
 } from '../components/kit';
@@ -84,6 +86,7 @@ import {
   useCreateDeptWorkflow,
   useDeleteDeptWorkflow,
   useDeptApprovals,
+  useGenerateWorkflowCopilot,
   useResumeDeptWorkflow,
 } from '../lib/deptWorkflowsApi';
 
@@ -153,6 +156,7 @@ export default function DepartmentDetailPage() {
   const createWorkflow = useCreateDeptWorkflow(departmentId);
   const deleteWorkflow = useDeleteDeptWorkflow(departmentId);
   const resumeWorkflow = useResumeDeptWorkflow(departmentId);
+  const generateCopilot = useGenerateWorkflowCopilot(departmentId);
 
   const [deleteWfTarget, setDeleteWfTarget] = useState<{ id: string; name: string } | null>(null);
   const [confirmStatusAction, setConfirmStatusAction] = useState<'deactivate' | 'archive' | null>(
@@ -191,6 +195,9 @@ export default function DepartmentDetailPage() {
   const [wfName, setWfName] = useState('');
   const [wfDesc, setWfDesc] = useState('');
   const [wfCreateError, setWfCreateError] = useState<string | null>(null);
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [copilotPrompt, setCopilotPrompt] = useState('');
+  const [copilotError, setCopilotError] = useState<string | null>(null);
 
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editName, setEditName] = useState('');
@@ -701,16 +708,29 @@ export default function DepartmentDetailPage() {
                 count={workflows.length}
                 action={
                   canWriteWorkflows ? (
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setWfCreateError(null);
-                        setWfModalOpen(true);
-                      }}
-                    >
-                      <Plus className="h-4 w-4" />
-                      New workflow
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setCopilotError(null);
+                          setCopilotOpen(true);
+                        }}
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-[var(--primary)]" />
+                        AI Copilot
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          setWfCreateError(null);
+                          setWfModalOpen(true);
+                        }}
+                      >
+                        <Plus className="h-4 w-4" />
+                        New workflow
+                      </Button>
+                    </div>
                   ) : undefined
                 }
               />
@@ -720,9 +740,21 @@ export default function DepartmentDetailPage() {
                   title="No workflows in this department"
                   action={
                     canWriteWorkflows ? (
-                      <Button size="sm" variant="secondary" onClick={() => setActiveTab('templates')}>
-                        Browse templates
-                      </Button>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <Button
+                          size="sm"
+                          onClick={() => {
+                            setCopilotError(null);
+                            setCopilotOpen(true);
+                          }}
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                          Generate with AI Copilot
+                        </Button>
+                        <Button size="sm" variant="secondary" onClick={() => setActiveTab('templates')}>
+                          Browse templates
+                        </Button>
+                      </div>
                     ) : undefined
                   }
                 >
@@ -1606,6 +1638,88 @@ export default function DepartmentDetailPage() {
           }
         }}
       />
+
+      <Dialog
+        open={copilotOpen}
+        onOpenChange={(open) => {
+          setCopilotOpen(open);
+          if (!open) setCopilotError(null);
+        }}
+        title="AI Workflow Copilot"
+        description={`Describe what you want to automate in ${dept.name} (English or Roman Urdu) and OpsMind will generate and open a ready-to-edit workflow.`}
+      >
+        <div className="space-y-4">
+          {copilotError && <Alert kind="error">{copilotError}</Alert>}
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              'When an invoice email with a PDF arrives, extract vendor, amount, and red flags; require approval if flagged, then create a Zoho Books bill.',
+              'When a support email arrives, search our knowledge base, draft a reply, require approval if refund or high priority, then send a Gmail reply.',
+              'Every Monday at 09:00, gather operations summary, draft a weekly report, and post it to Slack.',
+            ].map((example) => (
+              <button
+                key={example}
+                type="button"
+                onClick={() => setCopilotPrompt(example)}
+                className="rounded-full border border-[var(--border)] bg-[var(--surface-muted)] px-2.5 py-1 text-left text-[11px] text-[var(--text-muted)] transition hover:border-[var(--primary)] hover:text-[var(--text)] cursor-pointer"
+              >
+                {example.slice(0, 62)}…
+              </button>
+            ))}
+          </div>
+          <Textarea
+            label="What should this workflow do?"
+            rows={4}
+            placeholder="e.g. When a support email arrives asking for a refund over $200, require reviewer approval before sending a Gmail reply..."
+            value={copilotPrompt}
+            onChange={(e) => setCopilotPrompt(e.target.value)}
+          />
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setCopilotOpen(false)}
+              disabled={generateCopilot.isPending || createWorkflow.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              loading={generateCopilot.isPending || createWorkflow.isPending}
+              onClick={async () => {
+                const cleanPrompt = copilotPrompt.trim();
+                if (cleanPrompt.length < 8) {
+                  setCopilotError(
+                    'Please describe what you want the workflow to do (at least 8 characters).',
+                  );
+                  return;
+                }
+                setCopilotError(null);
+                try {
+                  const res = await generateCopilot.mutateAsync({ prompt: cleanPrompt });
+                  const created = await createWorkflow.mutateAsync({
+                    name: res.suggested_name || 'AI Generated Workflow',
+                    description: res.summary,
+                    definition: res.definition,
+                  });
+                  setCopilotOpen(false);
+                  setCopilotPrompt('');
+                  toast({
+                    title: 'Workflow generated by AI Copilot',
+                    description: `${res.summary} (${res.provider} / ${res.model})`,
+                    variant: 'success',
+                  });
+                  navigate(`/departments/${departmentId}/workflows/${created.id}`);
+                } catch (err) {
+                  setCopilotError(getErrorMessage(err));
+                }
+              }}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Generate &amp; open workflow
+            </Button>
+          </div>
+        </div>
+      </Dialog>
     </div>
   );
 }

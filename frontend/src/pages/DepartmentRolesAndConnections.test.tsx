@@ -73,6 +73,7 @@ vi.mock('../lib/connectionsApi', () => ({
 vi.mock('../lib/deptWorkflowsApi', () => ({
   useAllDeptWorkflows: () => mockUseWorkflows(),
   useCreateDeptWorkflow: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useGenerateWorkflowCopilot: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useDeleteDeptWorkflow: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useResumeDeptWorkflow: () => mockUseResumeWorkflow(),
   useDeptApprovals: () => ({ data: [], isLoading: false }),
