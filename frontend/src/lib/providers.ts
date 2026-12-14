@@ -7,9 +7,6 @@ const PROVIDER_LABELS: Record<string, string> = {
   slack: 'Slack',
   hubspot: 'HubSpot',
   zoho_books: 'Zoho Books',
-  linkedin: 'LinkedIn',
-  facebook: 'Facebook',
-  instagram: 'Instagram',
 };
 
 export function formatProvider(provider: string): string {
