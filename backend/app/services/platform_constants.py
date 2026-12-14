@@ -42,7 +42,4 @@ ACTIVE_CONNECTOR_PROVIDERS: tuple[str, ...] = (
     "hubspot",
     "google_sheets",
     "zoho_books",
-    "linkedin",
-    "facebook",
-    "instagram",
 )

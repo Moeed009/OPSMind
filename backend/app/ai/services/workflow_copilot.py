@@ -40,9 +40,6 @@ SUPPORTED_ACTIONS: dict[str, str] = {
     "google_calendar.create_event": "Schedule a Google Calendar meeting (params: summary, start_time, end_time, attendees)",
     "google_drive.upload_file": "Upload a file to Google Drive (params: name, content)",
     "sheets.append_row": "Append a row to Google Sheets (params: spreadsheet_id, range, values)",
-    "linkedin.create_post": "Publish a LinkedIn text post (params: text, visibility)",
-    "facebook.create_post": "Publish a Facebook Page text, AI-generated video, or user-uploaded MP4 post (params: message, video_source: 'ai_generated'|'uploaded', selection_mode: 'next_unpublished'|'specific', video_id, post_type: 'video'|'text', auto_generate_video: true, page_id)",
-    "instagram.create_post": "Publish an Instagram AI-generated Reels video, user-uploaded MP4 Reel, or image post (params: caption, video_source: 'ai_generated'|'uploaded', selection_mode: 'next_unpublished'|'specific', video_id, media_type: 'REELS'|'IMAGE', auto_generate_video: true, image_url, ig_user_id)",
 }
 
 _PROVIDER_ACTIONS: dict[str, list[str]] = {
@@ -53,9 +50,6 @@ _PROVIDER_ACTIONS: dict[str, list[str]] = {
     "google_calendar": ["google_calendar.create_event"],
     "google_drive": ["google_drive.upload_file"],
     "google_sheets": ["sheets.append_row"],
-    "linkedin": ["linkedin.create_post"],
-    "facebook": ["facebook.create_post"],
-    "instagram": ["instagram.create_post"],
 }
 
 
@@ -254,108 +248,12 @@ def _build_copilot_system_prompt(
 def _offline_generate_workflow(prompt: str, connected_providers: list[str]) -> CopilotGenerationResult:
     """Deterministic fallback generator when LLM providers are unconfigured or offline."""
     lower = prompt.lower()
-    is_social = any(k in lower for k in ("linkedin", "facebook", "instagram", "social", "post"))
-    is_schedule = any(k in lower for k in ("weekly", "daily", "every day", "every monday", "schedule", "report", "roz"))
+    is_schedule = any(k in lower for k in ("weekly", "daily", "every day", "every monday", "schedule", "report"))
     is_invoice = any(k in lower for k in ("invoice", "bill", "zoho", "vendor", "po"))
     is_approval = any(k in lower for k in ("approv", "review", "confirm", "human", "escalat", "refund", "high"))
     use_slack = "slack" in lower or ("slack" in connected_providers and is_schedule)
 
-    if is_social:
-        use_uploaded_video = any(
-            k in lower
-            for k in ("upload", "own video", "my video", "mp4", "apni video", "khud ki video", "queue")
-        )
-        trigger_cfg: dict[str, Any] = (
-            {"type": "schedule", "mode": "weekly", "time": "09:00", "weekdays": [0]}
-            if "weekly" in lower
-            else {"type": "schedule", "mode": "daily", "time": "09:00"}
-        )
-        social_nodes: list[dict[str, Any]] = [
-            {
-                "id": "retrieve_1",
-                "type": "retrieve",
-                "label": "Retrieve Brand Knowledge",
-                "query_template": "product updates brand highlights announcements",
-                "top_k": 5,
-                "include_company_shared": True,
-                "mode": "knowledge",
-            },
-            {
-                "id": "agent_1",
-                "type": "agent",
-                "label": "Draft Social Post",
-                "prompt": f"Draft an engaging social media post with hook, key points, CTA, and hashtags for: {prompt[:300]}",
-                "require_sources": False,
-                "confidence_threshold": 0.75,
-            },
-        ]
-        social_edges: list[dict[str, Any]] = [{"source": "retrieve_1", "target": "agent_1"}]
-        prev_id = "agent_1"
-        if is_approval:
-            social_nodes.append(
-                {"id": "approve_1", "type": "approval", "label": "Marketing Review", "role": "reviewer"}
-            )
-            social_edges.append({"source": prev_id, "target": "approve_1"})
-            prev_id = "approve_1"
-        selected_platforms = [
-            p for p in ("linkedin", "facebook", "instagram") if p in lower
-        ] or ["linkedin", "facebook", "instagram"]
-        for p in selected_platforms:
-            nid = f"action_{p}"
-            if p == "linkedin":
-                social_nodes.append({
-                    "id": nid,
-                    "type": "action",
-                    "label": "Publish to LinkedIn",
-                    "action": "linkedin.create_post",
-                    "params": {"text": "{{agent_1.text}}", "visibility": "PUBLIC"},
-                })
-            elif p == "facebook":
-                social_nodes.append({
-                    "id": nid,
-                    "type": "action",
-                    "label": "Publish Uploaded Video to Facebook" if use_uploaded_video else "Publish AI Video to Facebook",
-                    "action": "facebook.create_post",
-                    "params": (
-                        {
-                            "message": "{{agent_1.text}}",
-                            "video_source": "uploaded",
-                            "selection_mode": "next_unpublished",
-                        }
-                        if use_uploaded_video
-                        else {
-                            "message": "{{agent_1.text}}",
-                            "post_type": "video",
-                            "auto_generate_video": True,
-                        }
-                    ),
-                })
-            else:
-                social_nodes.append({
-                    "id": nid,
-                    "type": "action",
-                    "label": "Publish Uploaded Reel to Instagram" if use_uploaded_video else "Publish AI Reel to Instagram",
-                    "action": "instagram.create_post",
-                    "params": (
-                        {
-                            "caption": "{{agent_1.text}}",
-                            "video_source": "uploaded",
-                            "selection_mode": "next_unpublished",
-                        }
-                        if use_uploaded_video
-                        else {
-                            "caption": "{{agent_1.text}}",
-                            "media_type": "REELS",
-                            "auto_generate_video": True,
-                        }
-                    ),
-                })
-            social_edges.append({"source": prev_id, "target": nid})
-            prev_id = nid
-        raw_def = {"trigger": trigger_cfg, "nodes": social_nodes, "edges": social_edges}
-        name = "Social Media Auto-Post"
-        summary = "Automatically drafts a brand post from your Knowledge Base on schedule and publishes to LinkedIn, Facebook, and Instagram."
-    elif is_invoice:
+    if is_invoice:
         raw_def: dict[str, Any] = {
             "trigger": {"type": "event", "source": "email.received"},
             "nodes": [

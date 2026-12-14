@@ -1,14 +1,11 @@
 import {
   BookText,
   Calendar,
-  Camera,
   FileSpreadsheet,
-  Globe,
   HardDrive,
   Hash,
   Mail,
   Plug,
-  Share2,
   UsersRound,
   type LucideIcon,
 } from 'lucide-react';
@@ -21,9 +18,6 @@ const ICONS: Record<string, LucideIcon> = {
   slack: Hash,
   hubspot: UsersRound,
   zoho_books: BookText,
-  linkedin: Share2,
-  facebook: Globe,
-  instagram: Camera,
 };
 
 export function ProviderIcon({ provider }: { provider: string }) {

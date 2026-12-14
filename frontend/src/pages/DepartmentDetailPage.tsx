@@ -59,7 +59,6 @@ import {
 } from '../components/kit';
 import { DeptApprovalsPanel } from '../components/DeptApprovalsPanel';
 import { DeptTemplateGallery } from '../components/DeptTemplateGallery';
-import { SocialVideosPanel } from '../components/SocialVideosPanel';
 import { getErrorMessage } from '../lib/api';
 import {
   useAuthorize,
@@ -97,7 +96,6 @@ const DEPT_TYPE_CHOICES: { value: DepartmentType; label: string }[] = [
   { value: 'sales', label: 'Sales & CRM' },
   { value: 'legal', label: 'Legal & Compliance' },
   { value: 'operations', label: 'Internal Operations' },
-  { value: 'marketing', label: 'Social Marketing' },
 ];
 
 const TIMEZONE_CHOICES = [
@@ -126,7 +124,7 @@ interface DeptGovernanceSettings {
 const MENU_ITEM =
   'flex h-8 cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 text-[13px] text-[var(--text)] outline-none data-[highlighted]:bg-[var(--surface-muted)]';
 
-const TAB_VALUES = ['overview', 'runs', 'members', 'connections', 'templates', 'videos', 'approvals'];
+const TAB_VALUES = ['overview', 'runs', 'members', 'connections', 'templates', 'approvals'];
 
 export default function DepartmentDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -518,12 +516,9 @@ export default function DepartmentDetailPage() {
   const statusVariant =
     dept.status === 'active' ? 'success' : dept.status === 'inactive' ? 'warning' : 'neutral';
 
-  const isMarketing = dept.department_type === 'marketing';
   const canSeeApprovals = isDeptAdmin || myRole === 'reviewer' || isAdminOrOwner;
   const activeTab =
-    TAB_VALUES.includes(requestedTab) &&
-    (requestedTab !== 'approvals' || canSeeApprovals) &&
-    (requestedTab !== 'videos' || isMarketing)
+    TAB_VALUES.includes(requestedTab) && (requestedTab !== 'approvals' || canSeeApprovals)
       ? requestedTab
       : 'overview';
   const aiSpend = Number(metrics.ai_cost_usd);
@@ -691,7 +686,6 @@ export default function DepartmentDetailPage() {
           <TabsTrigger value="members">Members ({members.length})</TabsTrigger>
           <TabsTrigger value="connections">Connections ({connections.length})</TabsTrigger>
           <TabsTrigger value="templates">Templates</TabsTrigger>
-          {isMarketing && <TabsTrigger value="videos">Videos</TabsTrigger>}
           {canSeeApprovals && (
             <TabsTrigger value="approvals">
               <span className="inline-flex items-center gap-1.5">
@@ -1248,12 +1242,6 @@ export default function DepartmentDetailPage() {
           />
         </TabsContent>
 
-        {isMarketing && (
-          <TabsContent value="videos">
-            <SocialVideosPanel departmentId={departmentId} canWrite={canWriteWorkflows} />
-          </TabsContent>
-        )}
-
         {canSeeApprovals && (
           <TabsContent value="approvals">
             <DeptApprovalsPanel departmentId={departmentId} />
@@ -1367,9 +1355,6 @@ export default function DepartmentDetailPage() {
             <option value="slack">Slack (Department Channel)</option>
             <option value="hubspot">HubSpot (CRM &amp; Tickets)</option>
             <option value="zoho_books">Zoho Books (Finance)</option>
-            <option value="linkedin">LinkedIn (Social Marketing)</option>
-            <option value="facebook">Facebook (Social Marketing)</option>
-            <option value="instagram">Instagram (Social Marketing)</option>
           </Select>
 
           <Input
