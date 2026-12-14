@@ -52,12 +52,67 @@ def upgrade() -> None:
         "AND coalesce(max_monthly_runs, 0) >= 0 AND coalesce(monthly_ai_cost_cap_usd, 0) >= 0",
     )
 
-    # 3. Clean up any existing Social Marketing departments, connections, and templates
+    # 3. Clean up any existing Social Marketing departments, connections, and templates.
+    # Detach child rows explicitly before deleting departments because composite FKs
+    # (tenant_id, department_id) ON DELETE SET NULL would attempt to null NOT NULL tenant_id.
     op.execute(
         "DELETE FROM workflow_templates WHERE key IN ('social_auto_post', 'social_uploaded_video_suite')"
     )
     op.execute(
+        "UPDATE workflow_versions SET trigger_connection_id = NULL "
+        "WHERE trigger_connection_id IN ("
+        "SELECT id FROM connections WHERE provider IN ('linkedin', 'facebook', 'instagram')"
+        ")"
+    )
+    op.execute(
+        "UPDATE workflow_versions SET status = 'archived' "
+        "WHERE workflow_id IN ("
+        "SELECT id FROM workflows WHERE department_id IN ("
+        "SELECT id FROM departments WHERE department_type = 'marketing'"
+        "))"
+    )
+    op.execute(
+        "DELETE FROM workflow_approvals "
+        "WHERE department_id IN (SELECT id FROM departments WHERE department_type = 'marketing')"
+    )
+    op.execute(
+        "UPDATE workflows SET archived_at = COALESCE(archived_at, NOW()), department_id = NULL "
+        "WHERE department_id IN (SELECT id FROM departments WHERE department_type = 'marketing')"
+    )
+    op.execute(
+        "UPDATE runs SET department_id = NULL "
+        "WHERE department_id IN (SELECT id FROM departments WHERE department_type = 'marketing')"
+    )
+    op.execute(
+        "UPDATE ai_runs SET department_id = NULL "
+        "WHERE department_id IN (SELECT id FROM departments WHERE department_type = 'marketing')"
+    )
+    op.execute(
+        "UPDATE usage_records SET department_id = NULL "
+        "WHERE department_id IN (SELECT id FROM departments WHERE department_type = 'marketing')"
+    )
+    op.execute(
+        "UPDATE notifications SET department_id = NULL "
+        "WHERE department_id IN (SELECT id FROM departments WHERE department_type = 'marketing')"
+    )
+    op.execute(
+        "UPDATE events SET department_id = NULL "
+        "WHERE department_id IN (SELECT id FROM departments WHERE department_type = 'marketing')"
+    )
+    op.execute(
+        "UPDATE documents SET department_id = NULL, scope = 'company_shared' "
+        "WHERE department_id IN (SELECT id FROM departments WHERE department_type = 'marketing')"
+    )
+    op.execute(
         "DELETE FROM connections WHERE provider IN ('linkedin', 'facebook', 'instagram')"
+    )
+    op.execute(
+        "UPDATE connections SET status = 'revoked', credentials_ciphertext = NULL, department_id = NULL "
+        "WHERE department_id IN (SELECT id FROM departments WHERE department_type = 'marketing')"
+    )
+    op.execute(
+        "DELETE FROM department_members "
+        "WHERE department_id IN (SELECT id FROM departments WHERE department_type = 'marketing')"
     )
     op.execute("DELETE FROM departments WHERE department_type = 'marketing'")
 
