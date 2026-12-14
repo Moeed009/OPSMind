@@ -43,13 +43,17 @@ def upgrade() -> None:
         "ALTER TABLE tenant_limit_overrides DROP CONSTRAINT IF EXISTS ck_tenant_limit_overrides_non_negative"
     )
     op.execute(
+        "ALTER TABLE tenant_limit_overrides DROP CONSTRAINT IF EXISTS "
+        "ck_tenant_limit_overrides_ck_tenant_limit_overrides_non_240b"
+    )
+    op.execute(
         "ALTER TABLE tenant_limit_overrides DROP COLUMN IF EXISTS max_social_videos"
     )
-    op.create_check_constraint(
-        "ck_tenant_limit_overrides_non_negative",
-        "tenant_limit_overrides",
+    op.execute(
+        "ALTER TABLE tenant_limit_overrides ADD CONSTRAINT ck_tenant_limit_overrides_non_negative CHECK ("
         "coalesce(max_members, 0) >= 0 AND coalesce(max_active_workflows, 0) >= 0 "
-        "AND coalesce(max_monthly_runs, 0) >= 0 AND coalesce(monthly_ai_cost_cap_usd, 0) >= 0",
+        "AND coalesce(max_monthly_runs, 0) >= 0 AND coalesce(monthly_ai_cost_cap_usd, 0) >= 0"
+        ")"
     )
 
     # 3. Clean up any existing Social Marketing departments, connections, and templates.
@@ -120,18 +124,20 @@ def upgrade() -> None:
     op.execute(
         "ALTER TABLE connections DROP CONSTRAINT IF EXISTS ck_connections_provider"
     )
-    op.create_check_constraint(
-        "ck_connections_provider",
-        "connections",
-        _CORE_PROVIDER_CHECK,
+    op.execute(
+        "ALTER TABLE connections DROP CONSTRAINT IF EXISTS ck_connections_ck_connections_provider"
+    )
+    op.execute(
+        f"ALTER TABLE connections ADD CONSTRAINT ck_connections_provider CHECK ({_CORE_PROVIDER_CHECK})"
     )
     op.execute(
         "ALTER TABLE departments DROP CONSTRAINT IF EXISTS ck_departments_department_type"
     )
-    op.create_check_constraint(
-        "ck_departments_department_type",
-        "departments",
-        _CORE_DEPT_CHECK,
+    op.execute(
+        "ALTER TABLE departments DROP CONSTRAINT IF EXISTS ck_departments_ck_departments_department_type"
+    )
+    op.execute(
+        f"ALTER TABLE departments ADD CONSTRAINT ck_departments_department_type CHECK ({_CORE_DEPT_CHECK})"
     )
 
 
@@ -139,16 +145,18 @@ def downgrade() -> None:
     op.execute(
         "ALTER TABLE departments DROP CONSTRAINT IF EXISTS ck_departments_department_type"
     )
-    op.create_check_constraint(
-        "ck_departments_department_type",
-        "departments",
-        _SOCIAL_DEPT_CHECK,
+    op.execute(
+        "ALTER TABLE departments DROP CONSTRAINT IF EXISTS ck_departments_ck_departments_department_type"
+    )
+    op.execute(
+        f"ALTER TABLE departments ADD CONSTRAINT ck_departments_department_type CHECK ({_SOCIAL_DEPT_CHECK})"
     )
     op.execute(
         "ALTER TABLE connections DROP CONSTRAINT IF EXISTS ck_connections_provider"
     )
-    op.create_check_constraint(
-        "ck_connections_provider",
-        "connections",
-        _SOCIAL_PROVIDER_CHECK,
+    op.execute(
+        "ALTER TABLE connections DROP CONSTRAINT IF EXISTS ck_connections_ck_connections_provider"
+    )
+    op.execute(
+        f"ALTER TABLE connections ADD CONSTRAINT ck_connections_provider CHECK ({_SOCIAL_PROVIDER_CHECK})"
     )
