@@ -2,6 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api import health
+from app.core.config import get_settings
 from app.main import app
 
 client = TestClient(app)
@@ -10,7 +11,7 @@ client = TestClient(app)
 def test_health_returns_ok():
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "app": "OpsMind"}
+    assert response.json() == {"status": "ok", "app": get_settings().app_name}
 
 
 def test_ready_when_dependencies_up(monkeypatch: pytest.MonkeyPatch):
